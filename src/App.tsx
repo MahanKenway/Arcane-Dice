@@ -221,7 +221,7 @@ export default function App() {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isVaultOpen, setIsVaultOpen] = useState(false);
-  const [isVoiceChatOpen, setIsVoiceChatOpen] = useState(false);
+  const [isVoiceChatOpen, setIsVoiceChatOpen] = useState(() => new URLSearchParams(window.location.search).has('voiceRoom'));
   const [isPhysicsReady, setIsPhysicsReady] = useState(false);
   
 
