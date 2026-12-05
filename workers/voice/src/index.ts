@@ -580,7 +580,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get("Origin");
     if (!origin || !originAllowed(origin, env)) {
-      return cors(error("This website is not allowed to use the Arcane Dice voice service.", 403, "origin_not_allowed"), origin);
+      return error("This website is not allowed to use the Arcane Dice voice service.", 403, "origin_not_allowed");
     }
 
     if (request.method === "OPTIONS") {
