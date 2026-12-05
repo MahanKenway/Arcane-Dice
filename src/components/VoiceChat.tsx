@@ -264,6 +264,18 @@ export default function VoiceChat({ onClose }: VoiceChatProps) {
   const applySnapshot = useCallback((active: ActiveSession, snapshot: RoomSnapshot) => {
     if (activeRef.current !== active) return;
     setRoom(snapshot);
+    const activeIds = new Set(snapshot.participants.map((participant) => participant.id));
+    for (const [mid, key] of active.trackOwners.entries()) {
+      const participantId = key.slice(0, key.lastIndexOf(":"));
+      if (!activeIds.has(participantId)) active.trackOwners.delete(mid);
+    }
+    setRemoteStreams((previous) => {
+      const next = new Map(previous);
+      for (const participantId of next.keys()) {
+        if (!activeIds.has(participantId)) next.delete(participantId);
+      }
+      return next;
+    });
     if (snapshot.terminated) {
       setNotice("این اتاق توسط سازنده بسته شده است.", "error");
     }
@@ -329,6 +341,10 @@ export default function VoiceChat({ onClose }: VoiceChatProps) {
       return;
     }
 
+    if (!API_BASE) {
+      setNotice("VITE_VOICE_API_URL تنظیم نشده است. ابتدا آدرس Worker را پیکربندی کن.", "error");
+      return;
+    }
     setWorking(true);
     setNotice("در حال آماده‌سازی میکروفون...");
     let localStream: MediaStream | null = null;
@@ -537,7 +553,7 @@ export default function VoiceChat({ onClose }: VoiceChatProps) {
       : "text-slate-400";
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-6">
+    <div onClick={(event) => event.stopPropagation()} className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-6">
       <div className="relative flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-violet-400/20 bg-[#090711]/95 shadow-[0_24px_100px_rgba(0,0,0,.7)]">
         <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.03] px-5 py-4 sm:px-6">
           <div className="flex items-center gap-3">
