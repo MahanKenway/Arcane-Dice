@@ -95,8 +95,6 @@ function publicSnapshot(room: RoomState, selfId?: string) {
         ? {
             key: participant.publication.key,
             kind: participant.publication.kind,
-            trackName: participant.publication.trackName,
-            producerSessionId: participant.publication.producerSessionId,
           }
         : null,
     })),
@@ -208,8 +206,6 @@ export class VoiceRoom extends DurableObject<Env> {
       roomId: this.room.roomId,
       memberToken: participant.memberToken,
       participantId: participant.id,
-      producerSessionId: participant.producerSessionId,
-      consumerSessionId: participant.consumerSessionId,
       isHost: true,
       snapshot: publicSnapshot(this.room, participant.id),
     }, 201);
@@ -249,8 +245,6 @@ export class VoiceRoom extends DurableObject<Env> {
       roomId: room.roomId,
       memberToken: participant.memberToken,
       participantId: participant.id,
-      producerSessionId: participant.producerSessionId,
-      consumerSessionId: participant.consumerSessionId,
       isHost: participant.isHost,
       snapshot: publicSnapshot(room, participant.id),
     }, 201);
