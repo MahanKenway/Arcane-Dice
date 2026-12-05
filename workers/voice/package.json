@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "wrangler dev --config wrangler.jsonc",
     "deploy": "wrangler deploy --config wrangler.jsonc",
-    "types": "wrangler types --config wrangler.jsonc"
+    "types": "wrangler types --config wrangler.jsonc",
+    "check": "wrangler deploy --dry-run --config wrangler.jsonc"
   },
   "devDependencies": {
     "wrangler": "^4.127.0"
