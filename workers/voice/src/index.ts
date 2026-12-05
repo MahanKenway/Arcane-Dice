@@ -24,6 +24,7 @@ type Subscription = {
 
 type Participant = {
   id: string;
+  memberToken?: string;
   clientId: string;
   displayName: string;
   tokenHash: string;
@@ -183,17 +184,18 @@ export class VoiceRoom extends DurableObject<Env> {
 
   private async create(input: Record<string, unknown>): Promise<Response> {
     if (this.room) throw new VoiceError("This room already exists.", 409, "room_exists");
+    const roomId = text(input.roomId, 64);
     const inviteToken = text(input.inviteToken, 256);
     const displayName = text(input.displayName, 32);
     const clientId = text(input.clientId, 80);
-    if (inviteToken.length < 32 || !displayName || !clientId) {
+    if (!safeRoomId(roomId) || inviteToken.length < 32 || !displayName || !clientId) {
       throw new VoiceError("A display name and a secure invitation token are required.", 400, "create_input_invalid");
     }
 
     const participant = await this.createParticipant(displayName, clientId, true);
     const now = Date.now();
     this.room = {
-      roomId: this.ctx.id.name ?? "arcane-room",
+      roomId,
       inviteHash: await sha256(inviteToken),
       hostId: participant.id,
       createdAt: now,
@@ -577,8 +579,8 @@ function originAllowed(origin: string, env: Env): boolean {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get("Origin");
-    if (origin && !originAllowed(origin, env)) {
-      return error("This website is not allowed to use the Arcane Dice voice service.", 403, "origin_not_allowed");
+    if (!origin || !originAllowed(origin, env)) {
+      return cors(error("This website is not allowed to use the Arcane Dice voice service.", 403, "origin_not_allowed"), origin);
     }
 
     if (request.method === "OPTIONS") {
@@ -592,6 +594,10 @@ export default {
     const url = new URL(request.url);
     try {
       if (request.method === "POST" && url.pathname === "/api/voice/rooms") {
+        const declaredLength = Number(request.headers.get("content-length") ?? 0);
+        if (declaredLength > MAX_BODY_BYTES) {
+          return cors(error("Request body is too large.", 413, "body_too_large"), origin);
+        }
         const body = await request.clone().json() as Record<string, unknown>;
         const roomId = "arcane-" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
         const namespaceId = env.ROOMS.idFromName(roomId);
@@ -599,7 +605,7 @@ export default {
         const roomRequest = new Request("https://voice-room.internal/create", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ ...body, roomId }),
         });
         const result = await stub.fetch(roomRequest);
         const payload = await result.json() as Record<string, unknown>;
@@ -624,8 +630,7 @@ export default {
       const response = await stub.fetch(proxied);
       return cors(response, origin);
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "The voice service failed.";
-      return cors(error(message, 500, "voice_internal_error"), origin);
+      return cors(error("The voice service could not complete the request.", 500, "voice_internal_error"), origin);
     }
   },
 };
