@@ -42,8 +42,6 @@ type JoinResult = {
   roomId: string;
   memberToken: string;
   participantId: string;
-  producerSessionId: string;
-  consumerSessionId: string;
   isHost: boolean;
   snapshot: RoomSnapshot;
 };
