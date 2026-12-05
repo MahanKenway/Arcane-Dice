@@ -1,0 +1,49 @@
+name: Voice feature validation
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "workers/voice/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - ".env.example"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-build:
+    name: Build Arcane Dice frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install frontend dependencies
+        run: npm ci --legacy-peer-deps
+      - name: Build frontend and API bundle
+        run: npm run build
+
+  voice-worker:
+    name: Bundle Cloudflare Voice Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Worker dependencies
+        run: npm install --prefix workers/voice
+      - name: Validate Worker bundle without deploying
+        run: npm --prefix workers/voice run check
