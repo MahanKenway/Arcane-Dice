@@ -1,0 +1,16 @@
+{
+  "name": "arcane-dice-voice-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --config wrangler.jsonc",
+    "deploy": "wrangler deploy --config wrangler.jsonc",
+    "types": "wrangler types --config wrangler.jsonc",
+    "check": "wrangler deploy --dry-run --config wrangler.jsonc",
+    "secret:app-id": "wrangler secret put REALTIME_SFU_APP_ID --config wrangler.jsonc",
+    "secret:app-secret": "wrangler secret put REALTIME_SFU_BEARER_TOKEN --config wrangler.jsonc"
+  },
+  "devDependencies": {
+    "wrangler": "^4.127.0"
+  }
+}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { History, Dices, RotateCcw, Plus, Minus, Settings2, X, Palette, Image as ImageIcon, TrendingUp, TrendingDown, Sparkles, Music, Play, Pause, Upload, Trash2, SkipBack, SkipForward, Volume2, Terminal, Binary } from 'lucide-react';
+import { History, Dices, RotateCcw, Plus, Minus, Settings2, X, Palette, Image as ImageIcon, TrendingUp, TrendingDown, Sparkles, Music, Play, Pause, Upload, Trash2, SkipBack, SkipForward, Volume2, Terminal, Binary, Mic } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils';
 import { RollResult, DiceType } from './gameLogic';
@@ -8,6 +8,7 @@ import { getNarrativeForRoll } from './narrations';
 import { PhysicsDice, PhysicsDiceRef } from './components/PhysicsDice';
 import BardicSoundscapes from './components/BardicSoundscapes';
 import ArcaneVault from './components/ArcaneVault';
+import VoiceChat from './components/VoiceChat';
 
 import pixelTavernBg from './assets/images/pixel_tavern_1782917884945.jpg';
 import pixelVoidBg from './assets/images/pixel_void_1782917906511.jpg';
@@ -220,6 +221,7 @@ export default function App() {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isVaultOpen, setIsVaultOpen] = useState(false);
+  const [isVoiceChatOpen, setIsVoiceChatOpen] = useState(() => new URLSearchParams(window.location.search).has('voiceRoom'));
   const [isPhysicsReady, setIsPhysicsReady] = useState(false);
   
 
@@ -623,7 +625,15 @@ export default function App() {
           </h1>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setIsVoiceChatOpen(true)}
+            className="flex items-center gap-2 rounded-full border border-violet-400/25 bg-violet-500/10 px-4 py-3 text-violet-200 shadow-lg backdrop-blur-md transition-all duration-300 hover:border-violet-300/50 hover:bg-violet-500/20"
+            title="Voice Room"
+          >
+            <Mic className="h-5 w-5" />
+            <span className="hidden text-xs font-semibold uppercase tracking-wider md:inline">Voice Room</span>
+          </button>
           <button 
             onClick={() => setIsSettingsOpen(true)}
             className="flex items-center justify-center w-12 h-12 bg-slate-900/60 border border-slate-700/50 hover:bg-slate-800 hover:border-slate-500 rounded-full text-slate-300 transition-all duration-300 backdrop-blur-md shadow-lg"
@@ -1535,6 +1545,8 @@ export default function App() {
         }}
         currentMaterial={material}
       />
+
+      {isVoiceChatOpen && <VoiceChat onClose={() => setIsVoiceChatOpen(false)} />}
 
     </div>
   );

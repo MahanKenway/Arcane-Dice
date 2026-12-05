@@ -53,6 +53,8 @@ Built for D&D players, Pathfinder groups, solo adventurers, and anyone who misse
 | 🎯 **All Dice Types** | d4, d6, d8, d10, d12, d20, d100 — the full polyhedral set |
 | ⚡ **Advantage/Disadvantage** | Roll with advantage or disadvantage, D&D 5e style |
 | 🏆 **Critical Detection** | Special celebrations for nat 20s, special shame for nat 1s |
+| 🎙️ **Multiplayer Voice** | Private audio-only rooms for up to 10 players, powered by Cloudflare Realtime SFU |
+
 
 <br/>
 
@@ -130,6 +132,16 @@ npm run dev
 | Build | Vite |
 | Database | Firebase Firestore |
 | Deploy | GitHub Pages |
+
+<br/>
+
+## 🎙️ Arcane Voice (Cloudflare Worker setup)
+
+The optional voice feature adds private, audio-only rooms with a 10-person limit. The frontend runs on Vercel; a separate Cloudflare Worker coordinates room membership and WebRTC signaling, while Cloudflare Realtime SFU forwards the audio.
+
+See [workers/voice/README.md](workers/voice/README.md) for SFU application setup, Worker secrets, allowed production origins, local development, and the `VITE_VOICE_API_URL` Vercel environment variable. The SFU App Secret must remain in Worker secrets and must never be exposed through a `VITE_*` variable.
+
+This first version is a standalone Voice Room. The Canvas-to-Voice automatic room binding, moderation, device selection, per-user volume, and stricter account-level abuse controls are follow-up work.
 
 <br/>
 

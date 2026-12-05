@@ -1,0 +1,3 @@
+# Create an SFU application in Cloudflare Dashboard > Realtime > Serverless SFU.
+REALTIME_SFU_APP_ID=
+REALTIME_SFU_BEARER_TOKEN=
