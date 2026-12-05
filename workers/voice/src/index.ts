@@ -5,6 +5,8 @@ interface Env {
   REALTIME_SFU_APP_ID: string;
   REALTIME_SFU_BEARER_TOKEN: string;
   APP_ORIGINS: string;
+  CREATE_ROOM_RATE_LIMITER: RateLimit;
+  JOIN_ROOM_RATE_LIMITER: RateLimit;
 }
 
 type SessionDescription = { type: "offer" | "answer"; sdp: string };
@@ -587,7 +589,12 @@ export default {
 
     const url = new URL(request.url);
     try {
+      const clientIp = (request.headers.get("CF-Connecting-IP") ?? "local").slice(0, 64);
       if (request.method === "POST" && url.pathname === "/api/voice/rooms") {
+        const limit = await env.CREATE_ROOM_RATE_LIMITER.limit({ key: clientIp });
+        if (!limit.success) {
+          return cors(error("Room creation is limited. Please try again in one minute.", 429, "room_create_rate_limited"), origin);
+        }
         const declaredLength = Number(request.headers.get("content-length") ?? 0);
         if (declaredLength > MAX_BODY_BYTES) {
           return cors(error("Request body is too large.", 413, "body_too_large"), origin);
@@ -610,6 +617,12 @@ export default {
       if (!match) return cors(error("The voice API route does not exist.", 404, "route_not_found"), origin);
       const roomId = match[1];
       const action = match[2];
+      if (request.method === "POST" && action === "join") {
+        const limit = await env.JOIN_ROOM_RATE_LIMITER.limit({ key: clientIp });
+        if (!limit.success) {
+          return cors(error("Too many room join attempts. Please try again in one minute.", 429, "room_join_rate_limited"), origin);
+        }
+      }
       if (!safeRoomId(roomId)) return cors(error("The room ID is invalid.", 400, "room_id_invalid"), origin);
       const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
       const target = new URL("https://voice-room.internal/" + action);
