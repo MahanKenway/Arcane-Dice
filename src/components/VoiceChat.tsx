@@ -507,7 +507,7 @@ export default function VoiceChat({ onClose }: VoiceChatProps) {
       }
     };
 
-    const timer = window.setInterval(() => void poll(), 5000);
+    const timer = window.setInterval(() => void poll(), 15000);
     return () => {
       disposed = true;
       window.clearInterval(timer);
