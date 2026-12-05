@@ -141,7 +141,7 @@ The optional voice feature adds private, audio-only rooms with a 10-person limit
 
 See [workers/voice/README.md](workers/voice/README.md) for SFU application setup, Worker secrets, allowed production origins, local development, and the `VITE_VOICE_API_URL` Vercel environment variable. The SFU App Secret must remain in Worker secrets and must never be exposed through a `VITE_*` variable.
 
-This first version is a standalone Voice Room. The Canvas-to-Voice automatic room binding, moderation, device selection, per-user volume, and production rate limits are follow-up work.
+This first version is a standalone Voice Room. The Canvas-to-Voice automatic room binding, moderation, device selection, per-user volume, and stricter account-level abuse controls are follow-up work.
 
 <br/>
 
