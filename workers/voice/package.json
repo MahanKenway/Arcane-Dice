@@ -1,0 +1,13 @@
+{
+  "name": "arcane-dice-voice-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --config wrangler.jsonc",
+    "deploy": "wrangler deploy --config wrangler.jsonc",
+    "types": "wrangler types --config wrangler.jsonc"
+  },
+  "devDependencies": {
+    "wrangler": "^4.127.0"
+  }
+}
