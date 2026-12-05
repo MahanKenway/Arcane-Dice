@@ -635,7 +635,7 @@ export default function App() {
             <span className="hidden text-xs font-semibold uppercase tracking-wider md:inline">Voice Room</span>
           </button>
           <button 
-            onClick={() => setIsSettingsOpen(true)
+            onClick={() => setIsSettingsOpen(true)}
             className="flex items-center justify-center w-12 h-12 bg-slate-900/60 border border-slate-700/50 hover:bg-slate-800 hover:border-slate-500 rounded-full text-slate-300 transition-all duration-300 backdrop-blur-md shadow-lg"
             title="Customization"
           >
