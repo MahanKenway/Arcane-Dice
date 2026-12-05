@@ -54,7 +54,20 @@ npm run dev
 
 Microphone access requires HTTPS in deployed environments; localhost is permitted for local development.
 
-## 4. Invite model and security
+## 4. Staying on Cloudflare's free tiers
+
+This Worker can run on Cloudflare Workers Free with the SQLite-backed Durable Object configured here; a Workers Paid subscription is not inherently required. The currently published free limits include 100,000 Worker requests/day, and SQLite-backed Durable Objects include 100,000 requests/day plus 13,000 GB-seconds/day. When a free Workers/DO limit is exceeded, additional operations fail rather than silently switching that resource to paid usage.
+
+Realtime SFU is a separate meter: Cloudflare currently includes the first 1,000 GB/month of combined SFU and TURN egress for free. Usage above that allowance is currently priced at $0.05/GB. It is not unlimited free bandwidth.
+
+The browser heartbeat is set to 15 seconds. One room kept full with 10 users continuously connected would generate about 57,600 heartbeat requests/day, before room setup and other API calls. This is below the 100,000/day request allowance, but multiple busy rooms share the account's quota. Watch account usage as adoption grows.
+
+Official pricing pages:
+- https://developers.cloudflare.com/realtime/sfu/platform/pricing/
+- https://developers.cloudflare.com/workers/platform/pricing/
+- https://developers.cloudflare.com/durable-objects/platform/pricing/
+
+## 5. Invite model and security
 
 - Create a room to receive a private invite URL.
 - The invite URL is a bearer invitation. Anyone who receives it can join; share it privately.
@@ -65,7 +78,7 @@ Microphone access requires HTTPS in deployed environments; localhost is permitte
 
 Before opening this to a large public audience, add per-IP/per-account room-creation rate limits, abuse reporting, and user-account authorization. Origin validation is not a substitute for authorization. This first iteration uses private invitation links rather than the site's account system.
 
-## 5. Current first-iteration scope
+## 6. Current first-iteration scope
 
 Included: create/join by invitation, 10-person cap, one microphone track per participant, remote audio playback, participant list, mute/unmute, heartbeat, leave, and stale participant cleanup.
 
