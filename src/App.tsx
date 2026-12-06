@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   ChevronDown,
   Network,
+  LayoutDashboard,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils';
@@ -30,6 +31,7 @@ import { PhysicsDice, PhysicsDiceRef } from './components/PhysicsDice';
 import BardicSoundscapes, { useBardicAudio } from './components/BardicSoundscapes';
 import ArcaneVault from './components/ArcaneVault';
 import A2ABridgeModal from './components/A2ABridgeModal';
+import ArcaneCanvas from './components/ArcaneCanvas';
 import {
   ArcaneTableInternalAgent,
   computeRollAttestation,
@@ -323,6 +325,7 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isVaultOpen, setIsVaultOpen] = useState(false);
   const [isA2ABridgeOpen, setIsA2ABridgeOpen] = useState(false);
+  const [isCanvasOpen, setIsCanvasOpen] = useState(false);
   const [isPhysicsReady, setIsPhysicsReady] = useState(false);
   const [campaignState, setCampaignState] = useState<DndCampaignSharedState>(() =>
     loadCampaignState()
@@ -1194,6 +1197,18 @@ export default function App() {
           >
             <History className="w-3.5 h-3.5 text-[#dfc088]" />
             <span>History</span>
+          </button>
+
+          <button
+            onClick={() => {
+              soundFx.click(soundEnabled);
+              setIsCanvasOpen(true);
+            }}
+            className="h-9 px-3.5 rounded-full flex items-center gap-2 text-xs font-sans font-medium text-slate-100 hover:bg-white/12 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Open shared Arcane Canvas"
+          >
+            <LayoutDashboard className="w-3.5 h-3.5 text-[#dfc088]" />
+            <span>Canvas</span>
           </button>
         </nav>
       </header>
@@ -2458,6 +2473,8 @@ export default function App() {
             : { ok: false }
         }
       />
+
+      <ArcaneCanvas isOpen={isCanvasOpen} onClose={() => setIsCanvasOpen(false)} />
     </div>
   );
 }

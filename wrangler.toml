@@ -1,0 +1,22 @@
+name = "arcane-dice"
+main = "worker/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
+
+[[durable_objects.bindings]]
+name = "ARCANE_ROOMS"
+class_name = "ArcaneRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ArcaneRoom"]
+
+[observability]
+enabled = true
+
+[vars]
+APP_NAME = "Arcane Dice"
