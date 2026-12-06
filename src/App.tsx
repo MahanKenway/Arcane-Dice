@@ -1,13 +1,61 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { History, Dices, RotateCcw, Plus, Minus, Settings2, X, Palette, Image as ImageIcon, TrendingUp, TrendingDown, Sparkles, Music, Play, Pause, Upload, Trash2, SkipBack, SkipForward, Volume2, Terminal, Binary } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  History,
+  Dices,
+  RotateCcw,
+  Plus,
+  Minus,
+  SlidersHorizontal,
+  X,
+  Palette,
+  Image as ImageIcon,
+  Upload,
+  Trash2,
+  Volume2,
+  VolumeX,
+  Terminal,
+  Binary,
+  ShieldCheck,
+  ShieldAlert,
+  ChevronDown,
+  Network,
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils';
+import { soundFx } from './utils/soundFx';
 import { RollResult, DiceType } from './gameLogic';
 import { DiceIcon, DiceMaterial } from './components/DiceIcons';
 import { getNarrativeForRoll } from './narrations';
 import { PhysicsDice, PhysicsDiceRef } from './components/PhysicsDice';
-import BardicSoundscapes from './components/BardicSoundscapes';
+import BardicSoundscapes, { useBardicAudio } from './components/BardicSoundscapes';
 import ArcaneVault from './components/ArcaneVault';
+import A2ABridgeModal from './components/A2ABridgeModal';
+import {
+  ArcaneTableInternalAgent,
+  computeRollAttestation,
+  loadCampaignState,
+  saveCampaignState,
+} from './a2a/internalAgent';
+import {
+  buildArcaneDiceAgentCard,
+  deriveOutcomeTier,
+  mergeCampaignState,
+  resolveDndSkill,
+  type DndCampaignSharedState,
+  type DndTableSnapshot,
+  type InternalAgentAction,
+  type PausedEquolTask,
+  type UpdateScenePayload,
+} from './a2a/dndSchema';
+import {
+  BG3CartoucheShell,
+  BG3KnotworkDivider,
+  BG3FateDiamond,
+  SigilModifier,
+  SigilFate,
+  SigilGuidance,
+  SigilPool,
+} from './components/BG3Frames';
 
 import pixelTavernBg from './assets/images/pixel_tavern_1782917884945.jpg';
 import pixelVoidBg from './assets/images/pixel_void_1782917906511.jpg';
@@ -84,19 +132,19 @@ const BACKGROUNDS = [
   { id: 'frozen', name: 'Pixel Frozen Keep', url: pixelFrozenKeepBg },
   { id: 'citadel', name: 'Pixel Floating Citadel', url: pixelFloatingCitadelBg },
   { id: 'ship', name: 'Pixel Starlight Airship', url: pixelStarlightAirshipBg },
-  { id: 'temple', name: 'Pixel Sunken Temple', url: pixelSunkenTempleBg }
+  { id: 'temple', name: 'Pixel Sunken Temple', url: pixelSunkenTempleBg },
 ];
 
 const BACKGROUND_TINTS = [
-  { id: 'slate', name: 'Dark Slate', class: 'from-slate-950 via-slate-950/80 to-slate-950/20', bgClass: 'bg-slate-950', border: 'border-slate-500' },
-  { id: 'indigo', name: 'Arcane Indigo', class: 'from-indigo-950 via-indigo-950/80 to-indigo-950/20', bgClass: 'bg-indigo-950', border: 'border-indigo-500' },
-  { id: 'rose', name: 'Blood Rose', class: 'from-rose-950 via-rose-950/80 to-rose-950/20', bgClass: 'bg-rose-950', border: 'border-rose-500' },
-  { id: 'emerald', name: 'Fey Emerald', class: 'from-emerald-950 via-emerald-950/80 to-emerald-950/20', bgClass: 'bg-emerald-950', border: 'border-emerald-500' },
-  { id: 'purple', name: 'Void Purple', class: 'from-purple-950 via-purple-950/80 to-purple-950/20', bgClass: 'bg-purple-950', border: 'border-purple-500' },
-  { id: 'none', name: 'Natural (No Tint)', class: 'from-black/80 via-black/40 to-transparent', bgClass: 'bg-black', border: 'border-white/50' },
+  { id: 'slate', name: 'Obsidian Slate', class: 'from-slate-950 via-slate-950/75 to-slate-950/25', bgClass: 'bg-slate-950' },
+  { id: 'indigo', name: 'Astral Indigo', class: 'from-indigo-950 via-indigo-950/75 to-indigo-950/25', bgClass: 'bg-indigo-950' },
+  { id: 'rose', name: 'Crimson Velvet', class: 'from-rose-950 via-rose-950/75 to-rose-950/25', bgClass: 'bg-rose-950' },
+  { id: 'emerald', name: 'Sylvan Emerald', class: 'from-emerald-950 via-emerald-950/75 to-emerald-950/25', bgClass: 'bg-emerald-950' },
+  { id: 'purple', name: 'Shadowweave', class: 'from-[#140e24] via-[#140e24]/75 to-[#140e24]/25', bgClass: 'bg-[#120d20]' },
+  { id: 'none', name: 'Natural Glass', class: 'from-black/75 via-black/35 to-transparent', bgClass: 'bg-black' },
 ];
 
-const MATERIALS: { id: DiceMaterial, name: string, color: string, hex: string, theme: string }[] = [
+const MATERIALS: { id: DiceMaterial; name: string; color: string; hex: string; theme: string }[] = [
   { id: 'prismatic', name: 'Prismatic Rainbow', color: 'bg-gradient-to-r from-red-500 via-green-500 to-blue-500', hex: '#ffffff', theme: 'default' },
   { id: 'slate', name: 'Iron Slate', color: 'bg-slate-500', hex: '#475569', theme: 'default' },
   { id: 'gold', name: 'Divine Gold', color: 'bg-yellow-500', hex: '#dfb15b', theme: 'default' },
@@ -116,12 +164,32 @@ const MATERIALS: { id: DiceMaterial, name: string, color: string, hex: string, t
   { id: 'smooth', name: 'Rose Smooth', color: 'bg-rose-500', hex: '#f43f5e', theme: 'smooth' },
   { id: 'smooth_pip', name: 'Emerald Smooth Pip', color: 'bg-emerald-500', hex: '#10b981', theme: 'smooth-pip' },
   { id: 'rolling', name: 'Gold-Flecked Rolling', color: 'bg-yellow-600', hex: '#eab308', theme: 'diceOfRolling' },
-  { id: 'holyc', name: 'HolyC Divine', color: 'bg-amber-300 shadow-[0_0_8px_#f59e0b]', hex: '#f59e0b', theme: 'default' },
+  { id: 'holyc', name: 'HolyC Divine', color: 'bg-amber-300', hex: '#f59e0b', theme: 'default' },
   { id: 'zig', name: 'Zig Safe Metal', color: 'bg-orange-500', hex: '#ea580c', theme: 'default' },
-  { id: 'cobol', name: 'COBOL Punchcard', color: 'bg-emerald-600', hex: '#22c55e', theme: 'default' }
+  { id: 'cobol', name: 'COBOL Punchcard', color: 'bg-emerald-600', hex: '#22c55e', theme: 'default' },
 ];
 
+const CHECK_PRESETS = [
+  'Charisma',
+  'Arcana',
+  'Persuasion',
+  'Perception',
+  'Stealth',
+  'Investigation',
+  'Saving Throw',
+];
+
+const DICE_TYPES: DiceType[] = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'];
+
+function createRollId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `roll_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function App() {
+  const bardicPlayer = useBardicAudio();
   const [history, setHistory] = useState<RollResult[]>([]);
   const [isRolling, setIsRolling] = useState(false);
   const [currentRoll, setCurrentRoll] = useState<RollResult | null>(null);
@@ -129,17 +197,27 @@ export default function App() {
   const [narration, setNarration] = useState('');
   const [modifier, setModifier] = useState(0);
   const [advantageMode, setAdvantageMode] = useState<'advantage' | 'disadvantage' | 'none'>('none');
+  const [isGuidanceActive, setIsGuidanceActive] = useState(false);
+  const [dcEnabled, setDcEnabled] = useState(true);
+  const [dcValue, setDcValue] = useState(15);
+  const [checkIndex, setCheckIndex] = useState(0);
+  const [customCheckLabel, setCustomCheckLabel] = useState<string | null>(null);
+  const [isCheckMenuOpen, setIsCheckMenuOpen] = useState(false);
   const [isMultiMode, setIsMultiMode] = useState(false);
   const [selectedPool, setSelectedPool] = useState<Record<DiceType, number>>({});
   const [lastRollWasPool, setLastRollWasPool] = useState(false);
-  
+  const [isDockHighlighted, setIsDockHighlighted] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem('arcane_dice_sound_fx');
+    return saved === null ? true : saved === 'true';
+  });
+
   interface CustomBg {
     id: string;
     name: string;
     url: string;
   }
 
-  // Select background from localStorage, or randomly on load
   const [bgImage, setBgImage] = useState(() => {
     const saved = localStorage.getItem('arcane_dice_bg_image');
     if (saved) return saved;
@@ -149,216 +227,306 @@ export default function App() {
   const [customBgs, setCustomBgs] = useState<CustomBg[]>(() => {
     try {
       const saved = localStorage.getItem('arcane_dice_custom_bgs');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      console.error("Failed to parse custom backgrounds", e);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed)
+        ? parsed.filter((bg): bg is CustomBg => Boolean(bg && typeof bg.id === 'string' && typeof bg.url === 'string'))
+        : [];
+    } catch {
       return [];
     }
   });
 
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+
   const handleBgUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
-      alert('لطفا یک فایل تصویر یا گیف معتبر انتخاب کنید.');
+      setUploadNotice('Please choose a valid image or GIF file.');
       return;
     }
+    setUploadNotice(null);
 
     const reader = new FileReader();
     reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
-      
+      const dataUrl = event.target?.result;
+      if (typeof dataUrl !== 'string') {
+        setUploadNotice('Could not read the selected image.');
+        return;
+      }
       const newBg: CustomBg = {
         id: `custom_${Date.now()}`,
         name: file.name.substring(0, file.name.lastIndexOf('.')) || file.name,
-        url: dataUrl
+        url: dataUrl,
       };
-
-      const updated = [newBg, ...customBgs];
-      setCustomBgs(updated);
+      setCustomBgs((prev) => {
+        const updated = [newBg, ...prev];
+        try {
+          localStorage.setItem('arcane_dice_custom_bgs', JSON.stringify(updated));
+        } catch {
+          setUploadNotice('Saved for this session (browser storage quota exceeded).');
+        }
+        return updated;
+      });
       setBgImage(newBg.url);
-      localStorage.setItem('arcane_dice_bg_image', newBg.url);
-
       try {
-        localStorage.setItem('arcane_dice_custom_bgs', JSON.stringify(updated));
-      } catch (err) {
-        console.warn("Storage quota exceeded, keeping in memory for this session", err);
+        localStorage.setItem('arcane_dice_bg_image', newBg.url);
+      } catch {
+        // Ignore storage quota error on active bg URL
       }
+    };
+    reader.onerror = () => {
+      setUploadNotice('Failed to load the selected image file.');
     };
     reader.readAsDataURL(file);
   };
 
   const handleDeleteCustomBg = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const updated = customBgs.filter(bg => bg.id !== id);
+    soundFx.click(soundEnabled);
+    const updated = customBgs.filter((bg) => bg.id !== id);
     setCustomBgs(updated);
-    
-    const deletedBg = customBgs.find(bg => bg.id === id);
+
+    const deletedBg = customBgs.find((bg) => bg.id === id);
     if (deletedBg && bgImage === deletedBg.url) {
       const randomDefault = BACKGROUNDS[Math.floor(Math.random() * BACKGROUNDS.length)].url;
       setBgImage(randomDefault);
-      localStorage.setItem('arcane_dice_bg_image', randomDefault);
+      try {
+        localStorage.setItem('arcane_dice_bg_image', randomDefault);
+      } catch {
+        // Ignore storage error
+      }
     }
 
     try {
       localStorage.setItem('arcane_dice_custom_bgs', JSON.stringify(updated));
     } catch (err) {
-      console.error("Failed to update custom backgrounds in localStorage", err);
+      console.error('Failed to update custom backgrounds in localStorage', err);
     }
   };
 
   const [material, setMaterial] = useState<DiceMaterial>('rolling');
   const [bgOpacity, setBgOpacity] = useState<number>(() => {
     const saved = localStorage.getItem('arcane_dice_bg_opacity');
-    return saved ? parseFloat(saved) : 0.35;
+    const parsed = saved ? parseFloat(saved) : NaN;
+    return Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 0.44;
   });
   const [bgTint, setBgTint] = useState(() => {
-    return localStorage.getItem('arcane_dice_bg_tint') || 'slate';
+    const saved = localStorage.getItem('arcane_dice_bg_tint');
+    return saved && BACKGROUND_TINTS.some((t) => t.id === saved) ? saved : 'purple';
   });
 
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isVaultOpen, setIsVaultOpen] = useState(false);
+  const [isA2ABridgeOpen, setIsA2ABridgeOpen] = useState(false);
   const [isPhysicsReady, setIsPhysicsReady] = useState(false);
-  
+  const [campaignState, setCampaignState] = useState<DndCampaignSharedState>(() =>
+    loadCampaignState()
+  );
+  const [pausedEquolTask, setPausedEquolTask] = useState<PausedEquolTask | null>(null);
+
+  useEffect(() => {
+    saveCampaignState(campaignState);
+  }, [campaignState]);
 
   const [shouldShake, setShouldShake] = useState(false);
-  const [particles, setParticles] = useState<{
-    id: number;
-    color: string;
-    size: number;
-    duration: number;
-    delay: number;
-    angle: number;
-    speed: number;
-  }[]>([]);
+  const [particles, setParticles] = useState<
+    {
+      id: number;
+      color: string;
+      size: number;
+      duration: number;
+      delay: number;
+      angle: number;
+      speed: number;
+    }[]
+  >([]);
+
+  const resultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const particleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dockPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearEffectTimers = useCallback(() => {
+    if (shakeTimerRef.current !== null) {
+      clearTimeout(shakeTimerRef.current);
+      shakeTimerRef.current = null;
+    }
+    if (particleTimerRef.current !== null) {
+      clearTimeout(particleTimerRef.current);
+      particleTimerRef.current = null;
+    }
+  }, []);
+
+  const triggerDockHighlight = useCallback(() => {
+    setIsDockHighlighted(true);
+    if (dockPulseTimerRef.current !== null) {
+      clearTimeout(dockPulseTimerRef.current);
+    }
+    dockPulseTimerRef.current = setTimeout(() => {
+      setIsDockHighlighted(false);
+      dockPulseTimerRef.current = null;
+    }, 650);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (resultTimerRef.current !== null) clearTimeout(resultTimerRef.current);
+      if (dockPulseTimerRef.current !== null) clearTimeout(dockPulseTimerRef.current);
+      clearEffectTimers();
+    };
+  }, [clearEffectTimers]);
 
   const triggerCriticalEffects = () => {
-    // 1. Screen Shake
+    clearEffectTimers();
     setShouldShake(true);
-    setTimeout(() => setShouldShake(false), 500);
+    shakeTimerRef.current = setTimeout(() => {
+      setShouldShake(false);
+      shakeTimerRef.current = null;
+    }, 500);
 
-    // 2. Celebratory Particles
-    const newParticles = Array.from({ length: 65 }).map((_, i) => {
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 3 + Math.random() * 9;
-      const size = 6 + Math.random() * 12;
-      const colors = [
-        '#fbbf24', // Amber/Gold
-        '#f59e0b', // Deep Gold
-        '#d97706', // Dark Gold
-        '#eab308', // Yellow
-        '#fffbeb', // Light Gold/White sheen
-        '#dfb15b', // Divine Gold hex
-      ];
-      const color = colors[Math.floor(Math.random() * colors.length)];
-      return {
-        id: Date.now() + i + Math.random(),
-        color,
-        size,
-        duration: 1.2 + Math.random() * 1.8,
-        delay: Math.random() * 0.15,
-        angle,
-        speed,
-      };
-    });
+    const colors = ['#fbbf24', '#f59e0b', '#d97706', '#eab308', '#fffbeb', '#dfb15b'];
+    const newParticles = Array.from({ length: 65 }).map((_, i) => ({
+      id: Date.now() + i + Math.random(),
+      color: colors[Math.floor(Math.random() * colors.length)],
+      size: 6 + Math.random() * 12,
+      duration: 1.2 + Math.random() * 1.8,
+      delay: Math.random() * 0.15,
+      angle: Math.random() * Math.PI * 2,
+      speed: 3 + Math.random() * 9,
+    }));
     setParticles(newParticles);
-    setTimeout(() => {
+    particleTimerRef.current = setTimeout(() => {
       setParticles([]);
+      particleTimerRef.current = null;
     }, 3200);
   };
-  const physicsDiceRef = useRef<PhysicsDiceRef>(null);
 
-  // Dynamic color cycling for Prismatic Rainbow 3D dice!
+  const physicsDiceRef = useRef<PhysicsDiceRef>(null);
+  const rollAttemptIdRef = useRef(0);
   const [rainbowColor, setRainbowColor] = useState('#ff3366');
 
   useEffect(() => {
     if (material !== 'prismatic') return;
-
-    // Smooth beautiful rainbow cycle colors utilizing all working materials' hex colors!
-    const colors = MATERIALS.filter(m => m.id !== 'prismatic').map(m => m.hex);
+    const colors = MATERIALS.filter((m) => m.id !== 'prismatic').map((m) => m.hex);
     let idx = 0;
     const interval = setInterval(() => {
       idx = (idx + 1) % colors.length;
       setRainbowColor(colors[idx]);
     }, 1500);
-
     return () => clearInterval(interval);
   }, [material]);
 
+  const lastAppliedConfigRef = useRef<{ theme: string; hex: string } | null>(null);
+
   useEffect(() => {
-    if (!isPhysicsReady || !physicsDiceRef.current) return;
-    const selectedMaterial = MATERIALS.find(m => m.id === material) || MATERIALS[0];
+    if (!isPhysicsReady || !physicsDiceRef.current || isRolling) return;
+    const selectedMaterial = MATERIALS.find((m) => m.id === material) || MATERIALS[0];
     const targetHex = material === 'prismatic' ? rainbowColor : selectedMaterial.hex;
+    const last = lastAppliedConfigRef.current;
+    if (last && last.theme === selectedMaterial.theme && last.hex === targetHex) {
+      return;
+    }
+    lastAppliedConfigRef.current = { theme: selectedMaterial.theme, hex: targetHex };
     physicsDiceRef.current.updateConfig(targetHex, selectedMaterial.theme);
-  }, [material, rainbowColor, isPhysicsReady]);
+  }, [material, rainbowColor, isPhysicsReady, isRolling]);
 
   useEffect(() => {
     const saved = localStorage.getItem('arcane_dice_history');
     if (saved) {
       try {
-        setHistory(JSON.parse(saved));
-      } catch (e) {
-        console.error("Failed to parse history");
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setHistory(parsed);
+        }
+      } catch {
+        console.error('Failed to parse history');
       }
     }
   }, []);
 
-  const saveHistory = async (newHistory: RollResult[]) => {
-    setHistory(newHistory);
-    localStorage.setItem('arcane_dice_history', JSON.stringify(newHistory.slice(0, 20))); // Keep last 20
+  const saveHistory = (updater: RollResult[] | ((prev: RollResult[]) => RollResult[])) => {
+    setHistory((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      try {
+        localStorage.setItem('arcane_dice_history', JSON.stringify(next.slice(0, 20)));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
   };
 
   const clearHistory = () => {
+    soundFx.click(soundEnabled);
     setHistory([]);
     localStorage.setItem('arcane_dice_history', JSON.stringify([]));
   };
 
   const handleRoll = async (singleDiceType?: DiceType, count: number = 1) => {
-    // We don't block the roll if 3D is not ready! We just use the mathematical fallback!
-    const is3DReady = isPhysicsReady && !!physicsDiceRef.current;
-    
-    if (is3DReady && physicsDiceRef.current) {
-      physicsDiceRef.current.clear();
+    const attemptId = ++rollAttemptIdRef.current;
+    if (resultTimerRef.current !== null) {
+      clearTimeout(resultTimerRef.current);
+      resultTimerRef.current = null;
     }
-    
+    clearEffectTimers();
+    setShouldShake(false);
+    setParticles([]);
+    setIsCheckMenuOpen(false);
+
     setCurrentRoll(null);
     setIsRolling(true);
     setNarration('');
+    soundFx.rollStart(soundEnabled);
 
     const isPoolRoll = isMultiMode && !singleDiceType;
+    const applyGuidance = isGuidanceActive;
+    const activeDc = dcEnabled ? dcValue : null;
+    const activeCheckLabel = customCheckLabel || CHECK_PRESETS[checkIndex];
 
     try {
-      const selectedMaterial = MATERIALS.find(m => m.id === material) || MATERIALS[0];
-      
+      const selectedMaterial = MATERIALS.find((m) => m.id === material) || MATERIALS[0];
+
       let notation: string | string[] = '';
-      let d100Count = 0;
+      let expectedD100Pairs = 0;
 
       if (isPoolRoll) {
-        d100Count = selectedPool.d100 || 0;
-        // Construct composite notation array from selectedPool for 3D physics engine to roll multiple groups correctly
-        const parts: string[] = [];
+        const poolMap: Record<string, number> = {};
         (Object.entries(selectedPool) as [DiceType, number][])
-          .filter(([_, count]) => count > 0)
-          .forEach(([type, count]) => {
+          .filter(([_, poolCount]) => poolCount > 0)
+          .forEach(([type, poolCount]) => {
             if (type === 'd100') {
-              parts.push(`${count}d100`);
-              parts.push(`${count}d10`);
-            } else {
-              parts.push(`${count}${type}`);
+              expectedD100Pairs += poolCount;
             }
+            poolMap[type] = (poolMap[type] || 0) + poolCount;
           });
-        notation = parts;
+        if (Object.keys(poolMap).length === 0) {
+          if (rollAttemptIdRef.current === attemptId) setIsRolling(false);
+          return;
+        }
+        if (applyGuidance) {
+          poolMap.d4 = (poolMap.d4 || 0) + 1;
+        }
+        notation = Object.entries(poolMap).map(([type, qty]) => `${qty}${type}`);
       } else {
         const diceType = singleDiceType || activeDice;
         const isAdvantageRoll = advantageMode === 'advantage';
         const isDisadvantageRoll = advantageMode === 'disadvantage';
-        const actualCount = (isAdvantageRoll || isDisadvantageRoll) ? 2 : count;
-        
+        const actualCount = isAdvantageRoll || isDisadvantageRoll ? 2 : count;
+
         if (diceType === 'd100') {
-          d100Count = actualCount;
-          notation = [`${actualCount}d100`, `${actualCount}d10`];
+          expectedD100Pairs = actualCount;
+        }
+        if (applyGuidance) {
+          if (diceType === 'd4') {
+            notation = `${actualCount + 1}d4`;
+          } else {
+            notation = [`${actualCount}${diceType}`, '1d4'];
+          }
         } else {
           notation = `${actualCount}${diceType}`;
         }
@@ -366,97 +534,103 @@ export default function App() {
       }
 
       if (!notation || (Array.isArray(notation) && notation.length === 0)) {
-        setIsRolling(false);
+        if (rollAttemptIdRef.current === attemptId) {
+          setIsRolling(false);
+        }
         return;
       }
-      
+
       let result = null;
-      if (is3DReady && physicsDiceRef.current) {
+      if (physicsDiceRef.current) {
         try {
           const targetHex = material === 'prismatic' ? rainbowColor : selectedMaterial.hex;
           result = await physicsDiceRef.current.roll(notation, targetHex, selectedMaterial.theme);
         } catch (rollErr) {
-          console.warn("3D physics roll failed, falling back to math:", rollErr);
+          console.warn('3D physics roll failed, falling back to math:', rollErr);
           result = null;
         }
-      } else {
-        console.info("3D physics engine not ready, using math roll.");
       }
-      
-      let parsedRolls: { type: DiceType; value: number }[] = [];
-      let totalSum = 0;
+
+      if (rollAttemptIdRef.current !== attemptId) {
+        return;
+      }
+
+      const rawRolls: { type: DiceType; value: number }[] = [];
 
       if (result && Array.isArray(result)) {
-        const tensRolls: any[] = [];
-        const d10Rolls: any[] = [];
-        const otherGroups: any[] = [];
-
         result.forEach((group: any) => {
           if (group) {
-            let typeStr = "";
+            let typeStr = '';
             if (group.dieType) {
               typeStr = group.dieType.toLowerCase();
             } else if (group.sides) {
               const sidesStr = String(group.sides).toLowerCase();
-              typeStr = sidesStr.startsWith("d") ? sidesStr : `d${sidesStr}`;
+              typeStr = sidesStr.startsWith('d') ? sidesStr : `d${sidesStr}`;
             } else {
-              typeStr = "d20";
+              typeStr = 'd20';
             }
             const groupType = typeStr as DiceType;
-
             const rollsList = Array.isArray(group.rolls)
               ? group.rolls
-              : (group.value !== undefined ? [{ value: group.value }] : []);
+              : group.value !== undefined
+              ? [{ value: group.value }]
+              : [];
 
-            if (groupType === 'd100') {
-              tensRolls.push(...rollsList);
-            } else if (groupType === 'd10') {
-              d10Rolls.push(...rollsList);
-            } else {
-              otherGroups.push({ type: groupType, rolls: rollsList });
-            }
-          }
-        });
-
-        // Pair d100 (tens) with d10 (units)
-        const pairedCount = Math.min(tensRolls.length, d10Rolls.length);
-        for (let i = 0; i < pairedCount; i++) {
-          const T = tensRolls[i].value;
-          const U = d10Rolls[i].value;
-          const u = U % 10;
-          let val = T + u;
-          if (T === 0 && u === 0) {
-            val = 100;
-          }
-          parsedRolls.push({
-            type: 'd100',
-            value: val
-          });
-          totalSum += val;
-        }
-
-        // Remaining d10s (if any, e.g., regular pool rolls)
-        for (let i = pairedCount; i < d10Rolls.length; i++) {
-          parsedRolls.push({
-            type: 'd10',
-            value: d10Rolls[i].value
-          });
-          totalSum += d10Rolls[i].value;
-        }
-
-        // Other groups (d4, d6, d8, d12, d20)
-        otherGroups.forEach((g) => {
-          g.rolls.forEach((r: any) => {
-            parsedRolls.push({
-              type: g.type,
-              value: r.value
+            rollsList.forEach((r: any) => {
+              rawRolls.push({
+                type: groupType,
+                value: Number(r.value),
+              });
             });
-            totalSum += r.value;
-          });
+          }
         });
       }
 
-      // Mathematical Fallback (uses high-quality random values)
+      let parsedRolls: { type: DiceType; value: number }[] = [];
+
+      if (rawRolls.length > 0) {
+        if (expectedD100Pairs > 0) {
+          const d100Tens: number[] = [];
+          const d10Ones: number[] = [];
+          const otherDice: { type: DiceType; value: number }[] = [];
+
+          rawRolls.forEach((r) => {
+            if (r.type === 'd100') {
+              d100Tens.push(r.value);
+            } else if (r.type === 'd10') {
+              d10Ones.push(r.value);
+            } else {
+              otherDice.push(r);
+            }
+          });
+
+          const pairCount = Math.min(expectedD100Pairs, d100Tens.length);
+          for (let i = 0; i < pairCount; i++) {
+            const rawTens = d100Tens[i];
+            const tens = rawTens === 100 ? 0 : rawTens;
+            const rawOnes = i < d10Ones.length ? d10Ones[i] : 0;
+            const ones = rawOnes === 10 ? 0 : rawOnes;
+            const combined = tens + ones;
+            const pct = combined === 0 ? 100 : Math.min(100, Math.max(1, combined));
+            parsedRolls.push({ type: 'd100', value: pct });
+          }
+
+          for (let i = pairCount; i < d10Ones.length; i++) {
+            const val = d10Ones[i] === 0 ? 10 : d10Ones[i];
+            parsedRolls.push({ type: 'd10', value: val });
+          }
+
+          otherDice.forEach((r) => {
+            parsedRolls.push(r);
+          });
+        } else {
+          rawRolls.forEach((r) => {
+            const normalizedVal = r.type === 'd10' && r.value === 0 ? 10 : r.value;
+            parsedRolls.push({ type: r.type, value: normalizedVal });
+          });
+        }
+      }
+
       if (parsedRolls.length === 0) {
         if (isPoolRoll) {
           (Object.entries(selectedPool) as [DiceType, number][]).forEach(([type, c]) => {
@@ -464,26 +638,44 @@ export default function App() {
             for (let i = 0; i < c; i++) {
               const val = Math.floor(Math.random() * sides) + 1;
               parsedRolls.push({ type, value: val });
-              totalSum += val;
             }
           });
+          if (applyGuidance) {
+            const gVal = Math.floor(Math.random() * 4) + 1;
+            parsedRolls.push({ type: 'd4', value: gVal });
+          }
         } else {
           const dt = singleDiceType || activeDice;
           const sides = parseInt(dt.substring(1), 10);
           const isAdvantageRoll = advantageMode === 'advantage';
           const isDisadvantageRoll = advantageMode === 'disadvantage';
-          const actualCount = (isAdvantageRoll || isDisadvantageRoll) ? 2 : count;
-          
+          const actualCount = isAdvantageRoll || isDisadvantageRoll ? 2 : count;
+
           for (let i = 0; i < actualCount; i++) {
             const val = Math.floor(Math.random() * sides) + 1;
             parsedRolls.push({ type: dt, value: val });
-            totalSum += val;
+          }
+          if (applyGuidance) {
+            const gVal = Math.floor(Math.random() * 4) + 1;
+            parsedRolls.push({ type: 'd4', value: gVal });
           }
         }
       }
 
-      let rolledValue = totalSum;
-      let finalTotal = totalSum + modifier;
+      // Extract Guidance (+1d4) cleanly from parsedRolls if Guidance was active
+      let guidanceValue = 0;
+      let primaryRolls = parsedRolls;
+      if (applyGuidance) {
+        const gIdx = parsedRolls.map((r) => r.type).lastIndexOf('d4');
+        if (gIdx !== -1) {
+          guidanceValue = parsedRolls[gIdx].value;
+          primaryRolls = parsedRolls.filter((_, idx) => idx !== gIdx);
+        }
+      }
+
+      const primarySum = primaryRolls.reduce((sum, r) => sum + r.value, 0);
+      let rolledValue = primarySum;
+      let finalTotal = primarySum + modifier + guidanceValue;
       let isCriticalSuccess = false;
       let isCriticalFailure = false;
       let displayNotation = '';
@@ -491,82 +683,123 @@ export default function App() {
 
       if (!isPoolRoll) {
         const dt = singleDiceType || activeDice;
-        const rollsOnly = parsedRolls.map(r => r.value);
+        const rollsOnly = primaryRolls.map((r) => r.value);
         const isAdvantageRoll = advantageMode === 'advantage';
         const isDisadvantageRoll = advantageMode === 'disadvantage';
-        activeMode = (isAdvantageRoll || isDisadvantageRoll) ? advantageMode : 'none';
+        activeMode = isAdvantageRoll || isDisadvantageRoll ? advantageMode : 'none';
 
         if (activeMode === 'advantage' && rollsOnly.length >= 2) {
           rolledValue = Math.max(...rollsOnly);
         } else if (activeMode === 'disadvantage' && rollsOnly.length >= 2) {
           rolledValue = Math.min(...rollsOnly);
         } else {
-          rolledValue = rollsOnly[0] || totalSum;
+          rolledValue = rollsOnly[0] ?? primarySum;
         }
 
-        finalTotal = rolledValue + modifier;
+        finalTotal = rolledValue + modifier + guidanceValue;
         isCriticalSuccess = dt === 'd20' && rolledValue === 20;
         isCriticalFailure = dt === 'd20' && rolledValue === 1;
 
         displayNotation = `${count}${dt}`;
-        if (activeMode === 'advantage') displayNotation = `${dt} with Advantage`;
-        else if (activeMode === 'disadvantage') displayNotation = `${dt} with Disadvantage`;
+        if (activeMode === 'advantage') displayNotation = `${dt} (Adv)`;
+        else if (activeMode === 'disadvantage') displayNotation = `${dt} (Dis)`;
       } else {
-        // Pool roll
         displayNotation = (Object.entries(selectedPool) as [DiceType, number][])
-          .filter(([_, count]) => count > 0)
-          .map(([type, count]) => `${count}${type}`)
+          .filter(([_, poolCount]) => poolCount > 0)
+          .map(([type, poolCount]) => `${poolCount}${type}`)
           .join(' + ');
       }
 
-      const sidesOfFirst = parseInt(parsedRolls[0]?.type.substring(1) || '20', 10);
+      const sidesOfFirst = parseInt(primaryRolls[0]?.type.substring(1) || '20', 10);
+      const dcPassed =
+        activeDc !== null
+          ? isCriticalSuccess
+            ? true
+            : isCriticalFailure
+            ? false
+            : finalTotal >= activeDc
+          : undefined;
 
-      const rollData: RollResult = {
-        id: crypto.randomUUID(),
+      const notationSuffix = [
+        applyGuidance ? '+ 1d4' : '',
+        modifier > 0 ? `+ ${modifier}` : modifier < 0 ? `- ${Math.abs(modifier)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const rollBase: RollResult = {
+        id: createRollId(),
         timestamp: Date.now(),
-        diceType: isPoolRoll ? (parsedRolls[0]?.type || 'd20') : (singleDiceType || activeDice),
-        modifier: modifier,
-        notation: displayNotation + (modifier > 0 ? ` + ${modifier}` : modifier < 0 ? ` - ${Math.abs(modifier)}` : ''),
-        rolls: parsedRolls.map(r => r.value),
+        diceType: isPoolRoll ? primaryRolls[0]?.type || 'd20' : singleDiceType || activeDice,
+        modifier,
+        notation: notationSuffix ? `${displayNotation} ${notationSuffix}` : displayNotation,
+        rolls: primaryRolls.map((r) => r.value),
         total: finalTotal,
         isCriticalSuccess,
         isCriticalFailure,
         advantageMode: activeMode,
-        allDiceRolls: parsedRolls
+        allDiceRolls: primaryRolls,
+        guidanceValue: applyGuidance ? guidanceValue : undefined,
+        dcTarget: activeDc,
+        dcPassed,
+        checkLabel: activeDc !== null ? activeCheckLabel : undefined,
       };
 
-      // Show result delay: 1000ms if 3D ran, 200ms if we used fallback
-      const showDelay = result ? 1000 : 200;
+      const rollSource: '3d-physics' | 'math-fallback' =
+        result && rawRolls.length > 0 ? '3d-physics' : 'math-fallback';
+      const attestation = await computeRollAttestation(rollBase, rollSource);
+      if (rollAttemptIdRef.current !== attemptId) return;
 
-      setTimeout(() => {
+      const rollData: RollResult = {
+        ...rollBase,
+        attestation,
+      };
+
+      const showDelay = result ? 600 : 200;
+
+      resultTimerRef.current = setTimeout(() => {
+        resultTimerRef.current = null;
+        if (rollAttemptIdRef.current !== attemptId) return;
         setCurrentRoll(rollData);
-        saveHistory([rollData, ...history]);
+        saveHistory((prev) => [rollData, ...prev]);
         setLastRollWasPool(isPoolRoll);
-        
-        // Narrative based on normalized percentage
+
         if (isPoolRoll) {
-          const maxPossible = parsedRolls.reduce((sum, r) => sum + parseInt(r.type.substring(1), 10), 0);
-          setNarration(getNarrativeForRoll(totalSum, maxPossible));
+          const maxPossible = primaryRolls.reduce(
+            (sum, r) => sum + parseInt(r.type.substring(1), 10),
+            0
+          );
+          setNarration(getNarrativeForRoll(primarySum, maxPossible));
         } else {
           setNarration(getNarrativeForRoll(rolledValue, sidesOfFirst));
         }
         setIsRolling(false);
 
         if (rollData.isCriticalSuccess) {
+          soundFx.criticalSuccess(soundEnabled);
           triggerCriticalEffects();
         } else if (rollData.isCriticalFailure) {
-          // Critical failure logic (if any)
+          soundFx.criticalFailure(soundEnabled);
+        } else if (rollData.dcPassed === true) {
+          soundFx.success(soundEnabled);
+        } else if (rollData.dcPassed === false) {
+          soundFx.failure(soundEnabled);
         }
       }, showDelay);
-
     } catch (err) {
-      console.error("Roll failed:", err);
-      setIsRolling(false);
+      console.error('Roll failed:', err);
+      if (rollAttemptIdRef.current === attemptId) {
+        setIsRolling(false);
+      }
     }
   };
 
   const handleClear = () => {
-    if (isPhysicsReady && physicsDiceRef.current) {
+    if (isRolling) return;
+    clearEffectTimers();
+    setShouldShake(false);
+    setParticles([]);
+    if (physicsDiceRef.current) {
       physicsDiceRef.current.clear();
     }
     setCurrentRoll(null);
@@ -574,12 +807,13 @@ export default function App() {
   };
 
   const handleBackgroundClick = (e: React.MouseEvent) => {
+    setIsCheckMenuOpen(false);
     const target = e.target as HTMLElement;
     if (
-      target.closest('button') || 
-      target.closest('input') || 
-      target.closest('.selection-rail') || 
-      target.closest('.settings-modal') || 
+      target.closest('button') ||
+      target.closest('input') ||
+      target.closest('.bg3-deck') ||
+      target.closest('.settings-modal') ||
       target.closest('.history-modal') ||
       target.closest('.interactive-card') ||
       target.closest('header') ||
@@ -590,527 +824,1226 @@ export default function App() {
     handleClear();
   };
 
-  const activeTint = BACKGROUND_TINTS.find(t => t.id === bgTint) || BACKGROUND_TINTS[0];
+  const handleMainStageClick = (e: React.MouseEvent) => {
+    setIsCheckMenuOpen(false);
+    const target = e.target as HTMLElement;
+    if (
+      target.closest('button') ||
+      target.closest('input') ||
+      target.closest('.result-card') ||
+      target.closest('.bg3-deck') ||
+      target.closest('.interactive-card')
+    ) {
+      return;
+    }
+    e.stopPropagation();
+    if (isRolling) return;
+    if (isMultiMode) {
+      const poolTotal = (Object.values(selectedPool) as number[]).reduce((a, b) => a + b, 0);
+      if (poolTotal > 0) {
+        handleRoll();
+      } else {
+        soundFx.click(soundEnabled);
+        triggerDockHighlight();
+      }
+      return;
+    }
+    handleRoll(activeDice);
+  };
+
+  // Global keyboard shortcuts: Escape closes active popover/drawer; Space triggers roll on stage
+  const handleRollRef = useRef(handleRoll);
+  handleRollRef.current = handleRoll;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isCheckMenuOpen) {
+          setIsCheckMenuOpen(false);
+          return;
+        }
+        if (isHistoryOpen) {
+          setIsHistoryOpen(false);
+          return;
+        }
+        if (isSettingsOpen) {
+          setIsSettingsOpen(false);
+          return;
+        }
+        return;
+      }
+
+      if (
+        e.code === 'Space' &&
+        !isVaultOpen &&
+        !isA2ABridgeOpen &&
+        !isHistoryOpen &&
+        !isSettingsOpen &&
+        !isCheckMenuOpen
+      ) {
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (
+          activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.tagName === 'BUTTON' ||
+            activeEl.tagName === 'SELECT')
+        ) {
+          return;
+        }
+        e.preventDefault();
+        if (isRolling) return;
+        if (isMultiMode) {
+          const poolTotal = (Object.values(selectedPool) as number[]).reduce((a, b) => a + b, 0);
+          if (poolTotal > 0) {
+            handleRollRef.current();
+          } else {
+            soundFx.click(soundEnabled);
+            triggerDockHighlight();
+          }
+        } else {
+          handleRollRef.current(activeDice);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isCheckMenuOpen,
+    isHistoryOpen,
+    isSettingsOpen,
+    isVaultOpen,
+    isA2ABridgeOpen,
+    isRolling,
+    isMultiMode,
+    selectedPool,
+    activeDice,
+    soundEnabled,
+    triggerDockHighlight,
+  ]);
+
+  const activeCheckDisplayLabel = customCheckLabel || CHECK_PRESETS[checkIndex];
+
+  const tableSnapshot: DndTableSnapshot = {
+    updatedAt: new Date().toISOString(),
+    checkLabel: activeCheckDisplayLabel,
+    skillMetadata: resolveDndSkill(activeCheckDisplayLabel),
+    dcEnabled,
+    dcValue,
+    activeDice,
+    isMultiMode,
+    selectedPool,
+    modifier,
+    advantageMode,
+    isGuidanceActive,
+    isRolling,
+    outcomeTier: deriveOutcomeTier(isRolling, currentRoll),
+    lastRoll: currentRoll,
+    recentHistory: history.slice(0, 10),
+    atmosphere: {
+      backdropTint: bgTint,
+      diceMaterial: material,
+    },
+    campaignState,
+  };
+
+  const tableSnapshotRef = useRef(tableSnapshot);
+  tableSnapshotRef.current = tableSnapshot;
+
+  const campaignStateRef = useRef(campaignState);
+  campaignStateRef.current = campaignState;
+
+  const internalAgentRef = useRef<ArcaneTableInternalAgent | null>(null);
+
+  const handleInternalPrepareCheck = useCallback(
+    (payload: Extract<InternalAgentAction, { type: 'prepare_check' }>['payload']) => {
+      if (typeof payload.checkLabel === 'string' && payload.checkLabel.trim()) {
+        const cleanLabel = payload.checkLabel.trim();
+        const presetIdx = CHECK_PRESETS.findIndex(
+          (p) => p.toLowerCase() === cleanLabel.toLowerCase()
+        );
+        if (presetIdx !== -1) {
+          setCheckIndex(presetIdx);
+          setCustomCheckLabel(null);
+        } else {
+          setCustomCheckLabel(cleanLabel);
+        }
+      }
+      if (typeof payload.dcEnabled === 'boolean') {
+        setDcEnabled(payload.dcEnabled);
+      }
+      if (typeof payload.dcValue === 'number' && Number.isFinite(payload.dcValue)) {
+        setDcValue(Math.min(40, Math.max(2, Math.round(payload.dcValue))));
+      }
+      if (payload.diceType && DICE_TYPES.includes(payload.diceType)) {
+        setActiveDice(payload.diceType);
+      }
+      if (typeof payload.modifier === 'number' && Number.isFinite(payload.modifier)) {
+        setModifier(Math.round(payload.modifier));
+      }
+      if (
+        payload.advantageMode === 'advantage' ||
+        payload.advantageMode === 'disadvantage' ||
+        payload.advantageMode === 'none'
+      ) {
+        setAdvantageMode(payload.advantageMode);
+      }
+      if (typeof payload.isGuidanceActive === 'boolean') {
+        setIsGuidanceActive(payload.isGuidanceActive);
+      }
+    },
+    []
+  );
+
+  const handleInternalTriggerRoll = useCallback(
+    (payload?: Extract<InternalAgentAction, { type: 'trigger_roll' }>['payload']) => {
+      if (payload?.pool && typeof payload.pool === 'object') {
+        const sanitizedPool: Record<string, number> = {};
+        for (const [die, qty] of Object.entries(payload.pool)) {
+          if (DICE_TYPES.includes(die as DiceType) && typeof qty === 'number' && qty > 0) {
+            sanitizedPool[die] = Math.min(20, Math.round(qty));
+          }
+        }
+        if (Object.keys(sanitizedPool).length > 0) {
+          setIsMultiMode(true);
+          setSelectedPool(sanitizedPool as Record<DiceType, number>);
+          setTimeout(() => {
+            handleRollRef.current();
+          }, 0);
+          return;
+        }
+      }
+      if (payload?.diceType && DICE_TYPES.includes(payload.diceType)) {
+        setIsMultiMode(false);
+        const safeCount =
+          typeof payload.count === 'number' && Number.isFinite(payload.count)
+            ? Math.min(20, Math.max(1, Math.round(payload.count)))
+            : 1;
+        handleRollRef.current(payload.diceType, safeCount);
+        return;
+      }
+      handleRollRef.current(isMultiMode ? undefined : activeDice);
+    },
+    [isMultiMode, activeDice]
+  );
+
+  const handleInternalUpdateScene = useCallback((patch: UpdateScenePayload) => {
+    setCampaignState((prev) => mergeCampaignState(prev, patch));
+  }, []);
+
+  useEffect(() => {
+    const agent = new ArcaneTableInternalAgent({
+      getSnapshot: () => tableSnapshotRef.current,
+      getCampaignState: () => campaignStateRef.current,
+      onPrepareCheck: handleInternalPrepareCheck,
+      onTriggerRoll: handleInternalTriggerRoll,
+      onUpdateScene: handleInternalUpdateScene,
+    });
+    internalAgentRef.current = agent;
+    agent.mount();
+    return () => {
+      agent.unmount();
+      internalAgentRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    internalAgentRef.current?.updateHandlers({
+      getSnapshot: () => tableSnapshotRef.current,
+      getCampaignState: () => campaignStateRef.current,
+      onPrepareCheck: handleInternalPrepareCheck,
+      onTriggerRoll: handleInternalTriggerRoll,
+      onUpdateScene: handleInternalUpdateScene,
+    });
+  }, [handleInternalPrepareCheck, handleInternalTriggerRoll, handleInternalUpdateScene]);
+
+  useEffect(() => {
+    internalAgentRef.current?.pushSnapshot(tableSnapshot);
+  }, [
+    activeCheckDisplayLabel,
+    dcEnabled,
+    dcValue,
+    activeDice,
+    isMultiMode,
+    selectedPool,
+    modifier,
+    advantageMode,
+    isGuidanceActive,
+    isRolling,
+    currentRoll,
+    history,
+    bgTint,
+    material,
+    campaignState,
+  ]);
+
+  const activeTint = BACKGROUND_TINTS.find((t) => t.id === bgTint) || BACKGROUND_TINTS[0];
+  const selectedMaterialObj = MATERIALS.find((m) => m.id === material) || MATERIALS[0];
+  const poolTotalCount = (Object.values(selectedPool) as number[]).reduce((a, b) => a + b, 0);
+
+  const cartoucheAccentState = isRolling
+    ? 'rolling'
+    : currentRoll?.isCriticalSuccess
+    ? 'crit_success'
+    : currentRoll?.isCriticalFailure
+    ? 'crit_failure'
+    : currentRoll?.dcPassed === true
+    ? 'success'
+    : currentRoll?.dcPassed === false
+    ? 'failure'
+    : 'idle';
+
+  const totalBonusDisplay = (() => {
+    if (isMultiMode) {
+      const parts = [
+        poolTotalCount > 0 ? `${poolTotalCount} Dice` : 'Empty Pool',
+        isGuidanceActive ? '+1d4' : '',
+        modifier !== 0 ? (modifier > 0 ? `+${modifier}` : `${modifier}`) : '',
+      ].filter(Boolean);
+      return parts.join(' · ');
+    }
+    const minExtra = modifier + (isGuidanceActive ? 1 : 0);
+    const maxExtra = modifier + (isGuidanceActive ? 4 : 0);
+    if (isGuidanceActive) {
+      return `${minExtra}~${maxExtra}`;
+    }
+    return modifier >= 0 ? `+${modifier}` : `${modifier}`;
+  })();
+
+  const cycleFateMode = () => {
+    if (isMultiMode) return;
+    soundFx.click(soundEnabled);
+    setAdvantageMode((prev) =>
+      prev === 'none' ? 'advantage' : prev === 'advantage' ? 'disadvantage' : 'none'
+    );
+  };
 
   return (
-    <div 
+    <div
       onClick={handleBackgroundClick}
       className={cn(
-        "min-h-screen text-slate-200 font-sans overflow-hidden flex flex-col relative cursor-default transition-colors duration-1000", 
+        'min-h-[100dvh] text-slate-100 font-sans overflow-x-hidden flex flex-col relative cursor-default transition-colors duration-1000',
         activeTint.bgClass,
-        shouldShake && "animate-shake"
+        shouldShake && 'animate-shake'
       )}
     >
-      {/* Mystical Background */}
-      <div 
-        className="absolute inset-0 z-0 bg-cover bg-center bg-no-repeat transition-all duration-1000"
-        style={{ 
+      {/* Atmospheric Campaign Backdrop */}
+      <div
+        className="fixed inset-0 z-0 pointer-events-none bg-cover bg-center bg-no-repeat transition-all duration-1000"
+        style={{
           backgroundImage: `url("${bgImage}")`,
-          opacity: bgOpacity
+          opacity: bgOpacity,
         }}
       />
-      <div className={cn("absolute inset-0 z-0 bg-gradient-to-t transition-all duration-1000", activeTint.class)} />
-      
-      {/* Particles/Vignette */}
-      <div className="absolute inset-0 z-0 pointer-events-none shadow-[inset_0_0_200px_rgba(0,0,0,0.95)]" />
+      <div
+        className={cn(
+          'fixed inset-0 z-0 pointer-events-none bg-gradient-to-t transition-all duration-1000',
+          activeTint.class
+        )}
+      />
+      <div className="fixed inset-0 z-0 pointer-events-none shadow-[inset_0_0_220px_rgba(0,0,0,0.92)]" />
 
-      {/* Header */}
-      <header className="relative z-10 p-8 flex justify-between items-center max-w-7xl mx-auto w-full">
-        <div className="flex items-center gap-4">
-          <Dices className="w-8 h-8 text-slate-400 drop-shadow-md" />
-          <h1 className="text-4xl font-serif tracking-widest text-slate-200 uppercase font-bold drop-shadow-lg">
-            Arcane Dice
-          </h1>
-        </div>
+      {/* Floating Minimalist Liquid Glass Header (Completely Redesigned) */}
+      <header className="relative z-30 w-full px-5 sm:px-8 pt-4 pb-1 flex items-center justify-between gap-4">
+        <span className="font-serif text-xl sm:text-2xl font-semibold tracking-wide text-[#f4efe6] drop-shadow-[0_2px_12px_rgba(0,0,0,0.9)] whitespace-nowrap shrink-0 select-none">
+          Arcane Dice
+        </span>
 
-        <div className="flex items-center gap-4">
-          <button 
-            onClick={() => setIsSettingsOpen(true)}
-            className="flex items-center justify-center w-12 h-12 bg-slate-900/60 border border-slate-700/50 hover:bg-slate-800 hover:border-slate-500 rounded-full text-slate-300 transition-all duration-300 backdrop-blur-md shadow-lg"
-            title="Customization"
+        {/* Unified Apple Liquid Glass Action Pill */}
+        <nav
+          aria-label="Workspace controls"
+          className="liquid-glass-pill rounded-full border border-white/18 p-1 flex items-center gap-0.5 shrink-0"
+        >
+          <button
+            onClick={() => {
+              const next = !soundEnabled;
+              setSoundEnabled(next);
+              localStorage.setItem('arcane_dice_sound_fx', String(next));
+              if (next) soundFx.click(true);
+            }}
+            className="w-9 h-9 rounded-full flex items-center justify-center text-slate-200 hover:bg-white/12 transition-colors cursor-pointer shrink-0"
+            title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+            aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
           >
-            <Settings2 className="w-5 h-5" />
+            {soundEnabled ? (
+              <Volume2 className="w-4 h-4 text-[#f0e5cf]" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-slate-400" />
+            )}
           </button>
-          <button 
-            onClick={() => setIsHistoryOpen(true)}
-            className="flex items-center gap-2 px-6 py-3 bg-slate-900/60 border border-slate-700/50 hover:bg-slate-800 hover:border-slate-500 rounded-full text-slate-300 transition-all duration-300 backdrop-blur-md shadow-lg"
+
+          <span aria-hidden="true" className="w-px h-4 bg-white/15 mx-0.5" />
+
+          <button
+            onClick={() => {
+              soundFx.click(soundEnabled);
+              setIsSettingsOpen(true);
+            }}
+            className="h-9 px-3.5 rounded-full flex items-center gap-2 text-xs font-sans font-medium text-slate-100 hover:bg-white/12 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <History className="w-5 h-5" />
-            <span className="text-sm font-medium uppercase tracking-wider hidden md:inline">Chronicles</span>
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#dfc088]" />
+            <span>Customize</span>
           </button>
-        </div>
+
+          <button
+            onClick={() => {
+              soundFx.click(soundEnabled);
+              setIsHistoryOpen(true);
+            }}
+            className="h-9 px-3.5 rounded-full flex items-center gap-2 text-xs font-sans font-medium text-slate-100 hover:bg-white/12 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <History className="w-3.5 h-3.5 text-[#dfc088]" />
+            <span>History</span>
+          </button>
+        </nav>
       </header>
 
-      {/* Physics Dice Canvas Overlay */}
-      <PhysicsDice ref={physicsDiceRef} onReady={() => setIsPhysicsReady(true)} />
+      {/* Full-Screen 3D Physics Dice Canvas Overlay (Pointer-Events None) */}
+      <PhysicsDice
+        ref={physicsDiceRef}
+        initialTheme="diceOfRolling"
+        initialThemeColor="#eab308"
+        onReady={() => setIsPhysicsReady(true)}
+      />
 
-      {/* Main Stage */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center p-6 max-w-5xl mx-auto w-full">
-        
-        {/* Central Dice Display */}
-        <div className="relative w-72 h-72 md:w-[350px] md:h-[350px] flex items-center justify-center mb-8 perspective-[1000px]">
-          {/* Ambient Glow based on Material */}
-          <div className={cn(
-            "absolute inset-0 rounded-full blur-3xl transition-colors duration-1000",
-            material === 'prismatic' ? "bg-indigo-500 shadow-[0_0_50px_rgba(255,100,255,0.4)] opacity-25 animate-pulse" :
-            material === 'ruby' ? "bg-red-600 opacity-20" :
-            material === 'emerald' ? "bg-emerald-600 opacity-20" :
-            material === 'amethyst' ? "bg-purple-600 opacity-20" :
-            material === 'gold' ? "bg-yellow-600 opacity-20" :
-            material === 'rust' ? "bg-orange-700 opacity-20" :
-            material === 'wooden' ? "bg-amber-800 opacity-20" :
-            material === 'gemstone' ? "bg-teal-500 opacity-20" :
-            material === 'marble' ? "bg-fuchsia-600 opacity-20" :
-            material === 'metal_bg' ? "bg-cyan-600 opacity-20" :
-            material === 'smooth' ? "bg-rose-500 opacity-20" :
-            material === 'smooth_pip' ? "bg-emerald-400 opacity-20" :
-            material === 'rolling' ? "bg-amber-500 opacity-20" :
-            "bg-slate-400 opacity-10",
-            currentRoll?.isCriticalSuccess ? "bg-slate-100 opacity-30" : 
-            currentRoll?.isCriticalFailure ? "bg-red-700 opacity-30" : 
-            isRolling ? "opacity-40 animate-pulse" : ""
-          )} />
-          
-          {isMultiMode ? (
+      {/* Main Interactive Stage */}
+      <main
+        onClick={handleMainStageClick}
+        className="relative flex-1 flex flex-col items-center justify-center px-4 py-2 sm:py-3 max-w-5xl mx-auto w-full cursor-pointer"
+      >
+        {/* Equol HITL Roll Request Strip (Only visible when Equol pauses in input-required) */}
+        <AnimatePresence>
+          {pausedEquolTask && (
             <motion.div
-              animate={{
-                opacity: (isRolling || currentRoll) ? 0 : 1,
-                scale: (isRolling || currentRoll) ? 0.8 : 1,
-              }}
-              transition={{ duration: 0.3 }}
-              style={{ pointerEvents: (isRolling || currentRoll) ? 'none' : 'auto' }}
-              className="w-full h-full relative flex flex-col items-center justify-center"
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              onClick={(e) => e.stopPropagation()}
+              className="interactive-card relative z-30 mb-3 max-w-lg w-full liquid-glass-pill border border-[#dfc088]/45 rounded-full px-4 py-1.5 flex items-center justify-between gap-3 text-xs"
             >
-              {(Object.values(selectedPool) as number[]).reduce((a, b) => a + b, 0) === 0 ? (
-                <div className="flex flex-col items-center justify-center p-8 text-center rounded-full border border-dashed border-slate-700/60 bg-slate-950/40 w-64 h-64 md:w-80 md:h-80 shadow-inner group hover:border-indigo-500/50 transition-all duration-300">
-                  <Dices className="w-12 h-12 text-slate-500 mb-4 group-hover:scale-110 group-hover:text-indigo-400 transition-all duration-300" />
-                  <p className="font-serif text-slate-300 text-xs tracking-wider uppercase mb-1">Arcane Pool</p>
-                  <p className="text-[10px] text-slate-500 max-w-[180px] leading-relaxed">
-                    Click on the dice below to add them to your mystical rolling pool.
-                  </p>
-                </div>
-              ) : (
-                <div 
-                  onClick={() => handleRoll()}
-                  className="flex flex-col items-center justify-center p-6 text-center rounded-full border-2 border-indigo-500/30 bg-slate-900/20 w-64 h-64 md:w-80 md:h-80 shadow-[0_0_30px_rgba(99,102,241,0.05)] group hover:border-indigo-500/60 hover:bg-slate-900/40 transition-all duration-300 cursor-pointer"
+              <span className="truncate text-[#f5e3be] font-sans">
+                Equol awaits roll · {pausedEquolTask.promptText}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => setIsA2ABridgeOpen(true)}
+                  className="px-2.5 py-1 rounded-full bg-[#c9a461]/25 hover:bg-[#c9a461]/40 text-[#f6e2b7] font-medium transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-[180px] mb-3 max-h-[140px] overflow-y-auto p-1 hide-scrollbar">
-                    {(Object.entries(selectedPool) as [DiceType, number][])
-                      .filter(([_, count]) => count > 0)
-                      .map(([type, count]) => (
-                        <div 
-                          key={type} 
-                          className="flex items-center gap-1 bg-slate-950/80 px-2 py-0.5 rounded-full border border-slate-800/80 shadow-inner"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <span className="font-mono text-[10px] font-bold text-indigo-400">{count}x</span>
-                          <span className="text-[9px] font-serif text-slate-400 uppercase tracking-tight">{type}</span>
-                          <button 
-                            onClick={() => {
-                              setSelectedPool(prev => {
-                                const next = { ...prev };
-                                if (next[type] > 1) {
-                                  next[type]--;
-                                } else {
-                                  delete next[type];
-                                }
-                                return next;
-                              });
-                            }}
-                            className="text-slate-500 hover:text-rose-400 p-0.5 rounded transition-colors ml-0.5"
-                            title="Remove one"
-                          >
-                            <Minus className="w-2.5 h-2.5" />
-                          </button>
-                        </div>
-                      ))}
-                  </div>
-                  
-                  <span className="text-[10px] font-serif uppercase tracking-widest text-slate-400 group-hover:text-slate-200 transition-colors">
-                    Roll Pool
-                  </span>
-                  <span className="text-2xl font-mono font-bold text-indigo-400 mt-0.5 drop-shadow-[0_0_10px_rgba(99,102,241,0.2)] group-hover:scale-105 transition-transform">
-                    {(Object.values(selectedPool) as number[]).reduce((a, b) => a + b, 0)} Dice
-                  </span>
-                  
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedPool({});
-                    }}
-                    className="mt-3 px-2.5 py-0.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-[9px] font-serif uppercase tracking-widest rounded-full border border-rose-500/20 transition-all"
-                  >
-                    Clear Pool
-                  </button>
-                </div>
-              )}
-            </motion.div>
-          ) : (
-            <motion.div
-              animate={{
-                opacity: (isRolling || currentRoll) ? 0 : 1,
-                scale: (isRolling || currentRoll) ? 0.8 : 1,
-              }}
-              transition={{ duration: 0.3 }}
-              style={{ pointerEvents: (isRolling || currentRoll) ? 'none' : 'auto' }}
-              className="w-full h-full relative cursor-pointer group flex items-center justify-center transform-style-3d"
-              onClick={() => handleRoll(activeDice)}
-            >
-              <DiceIcon 
-                type={activeDice}
-                material={material}
-                isRolling={isRolling} 
-                value={undefined}
-                className={cn(
-                  "transition-transform duration-500 group-hover:scale-105",
-                  "opacity-90 drop-shadow-2xl"
-                )}
-              />
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                <span className="text-slate-900 font-bold font-serif text-2xl bg-slate-200/90 px-4 py-1 rounded-full shadow-xl">Roll</span>
+                  {currentRoll && currentRoll.timestamp >= new Date(pausedEquolTask.createdAt).getTime()
+                    ? 'Resume Equol'
+                    : 'Open Bridge'}
+                </button>
+                <button
+                  onClick={() => setPausedEquolTask(null)}
+                  className="p-1 rounded-full text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Dismiss Equol prompt"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             </motion.div>
           )}
-        </div>
+        </AnimatePresence>
 
-        {/* Roll Result & Narration */}
-        <div className="h-48 flex flex-col items-center justify-start text-center w-full max-w-2xl">
-          <AnimatePresence mode="wait">
-            {currentRoll && !isRolling && (
+        {/* Check Name Selector Above Cartouche (Pure BG3 Serif Typography) */}
+        <div className="interactive-card relative z-30 mb-2">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              soundFx.click(soundEnabled);
+              setIsCheckMenuOpen((o) => !o);
+            }}
+            className="group flex items-center gap-1.5 px-3 py-0.5 font-serif text-2xl sm:text-[28px] font-medium tracking-wide text-[#f4efe6] hover:text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.92)] cursor-pointer whitespace-nowrap transition-colors"
+            title="Choose skill check"
+          >
+            <span>{activeCheckDisplayLabel}</span>
+            <ChevronDown className="w-4 h-4 text-[#dfc088]/55 opacity-0 group-hover:opacity-100 transition-opacity" />
+          </button>
+
+          <AnimatePresence>
+            {isCheckMenuOpen && (
               <motion.div
-                key={currentRoll.id}
-                initial={{ opacity: 0, y: 30, scale: 0.95 }}
+                initial={{ opacity: 0, y: -6, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -20 }}
-                className="flex flex-col items-center gap-4 w-full relative z-50"
+                exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                transition={{ duration: 0.14 }}
+                onClick={(e) => e.stopPropagation()}
+                className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-44 liquid-glass-dock border border-white/18 rounded-2xl p-1.5 z-50"
               >
-                <div className="flex items-center justify-center gap-6">
-                  <div className="text-slate-500 font-serif text-2xl tracking-widest bg-slate-900/50 px-4 py-2 rounded-lg border border-slate-800">
-                    {currentRoll.notation}
-                  </div>
-                  <div className={cn(
-                    "text-7xl font-serif font-bold drop-shadow-2xl relative",
-                    currentRoll.isCriticalSuccess ? "text-amber-400 drop-shadow-[0_0_15px_rgba(245,158,11,0.65)] font-extrabold" :
-                    currentRoll.isCriticalFailure ? "text-red-500 drop-shadow-[0_0_15px_rgba(220,38,38,0.5)]" :
-                    "text-slate-200"
-                  )}>
-                    {currentRoll.total}
-                    
-                    {/* Golden celebratory particles burst */}
-                    {particles.length > 0 && (
-                      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-50">
-                        {particles.map((p) => (
-                          <motion.div
-                            key={p.id}
-                            initial={{ x: 0, y: 0, scale: 1, opacity: 1, rotate: 0 }}
-                            animate={{
-                              x: Math.cos(p.angle) * p.speed * 32,
-                              y: Math.sin(p.angle) * p.speed * 32 + (p.duration * 20), // drift downwards (gravity)
-                              scale: [1, 1.4, 0],
-                              opacity: [1, 1, 0],
-                              rotate: p.angle * 180 / Math.PI + (Math.random() * 360),
-                            }}
-                            transition={{
-                              duration: p.duration,
-                              ease: "easeOut",
-                              delay: p.delay,
-                            }}
-                            style={{
-                              position: 'absolute',
-                              width: p.size,
-                              height: p.size,
-                              backgroundColor: p.color,
-                              borderRadius: Math.random() > 0.4 ? '50%' : '2px', // circles + confetti paper
-                              boxShadow: `0 0 10px ${p.color}, 0 0 4px rgba(255, 255, 255, 0.4)`,
-                              pointerEvents: 'none',
-                            }}
-                          />
-                        ))}
-                      </div>
+                {CHECK_PRESETS.map((label, idx) => (
+                  <button
+                    key={label}
+                    onClick={() => {
+                      soundFx.click(soundEnabled);
+                      setCheckIndex(idx);
+                      setCustomCheckLabel(null);
+                      setIsCheckMenuOpen(false);
+                    }}
+                    className={cn(
+                      'w-full text-left px-3 py-1.5 rounded-xl font-serif text-base transition-colors cursor-pointer',
+                      !customCheckLabel && idx === checkIndex
+                        ? 'bg-white/14 text-[#f5e3be] font-semibold'
+                        : 'text-slate-300 hover:bg-white/8 hover:text-white'
                     )}
-                  </div>
-                </div>
-                
-                {currentRoll.allDiceRolls && currentRoll.allDiceRolls.length > 1 && (
-                  <div className="flex flex-wrap items-center justify-center gap-2.5 bg-slate-900/60 p-2.5 rounded-xl border border-slate-800/80 max-w-lg shadow-inner">
-                    {currentRoll.allDiceRolls.map((dieRoll, idx) => (
-                      <div key={idx} className="flex items-center gap-1.5 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-850 shadow-sm animate-scale-in">
-                        <DiceIcon type={dieRoll.type} material={material} className="w-3.5 h-3.5 text-slate-400" />
-                        <span className={cn(
-                          "font-mono text-xs font-bold",
-                          dieRoll.value === 20 ? "text-amber-400 font-extrabold drop-shadow-[0_0_5px_rgba(245,158,11,0.6)] animate-pulse" : "text-slate-300"
-                        )}>{dieRoll.value}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {currentRoll.advantageMode && currentRoll.advantageMode !== 'none' && currentRoll.rolls.length >= 2 && (
-                  <div className="flex items-center gap-2 bg-slate-900/80 px-4 py-1.5 rounded-full border border-slate-800/60 text-xs font-mono shadow-inner">
-                    <span className="text-slate-500 uppercase tracking-wider text-[10px] font-serif mr-1">Rolls:</span>
-                    {currentRoll.rolls.map((r, idx) => {
-                      const isKept = currentRoll.advantageMode === 'advantage' 
-                        ? r === Math.max(...currentRoll.rolls) && idx === currentRoll.rolls.indexOf(Math.max(...currentRoll.rolls))
-                        : r === Math.min(...currentRoll.rolls) && idx === currentRoll.rolls.indexOf(Math.min(...currentRoll.rolls));
-                      return (
-                        <span 
-                          key={idx} 
-                          className={cn(
-                            "px-2 py-0.5 rounded text-sm font-semibold transition-all duration-300",
-                            isKept 
-                              ? "text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 font-bold" 
-                              : "text-slate-600 line-through decoration-slate-700 bg-slate-950/40"
-                          )}
-                        >
-                          {r}
-                        </span>
-                      );
-                    })}
-                    <span className="text-slate-400 text-[10px] font-serif uppercase tracking-wider ml-1">
-                      ({currentRoll.advantageMode === 'advantage' ? 'Highest Kept' : 'Lowest Kept'})
-                    </span>
-                  </div>
-                )}
-                
-                {narration && (
-                  <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ delay: 0.3, duration: 0.8 }}
-                    className="mt-2"
                   >
-                    <p className="font-serif text-lg md:text-xl leading-relaxed text-slate-300 italic px-6 py-4 bg-slate-900/40 border border-slate-700/30 rounded-xl backdrop-blur-sm shadow-inner">
-                      "{narration}"
-                    </p>
-                  </motion.div>
-                )}
-
-                <div className="flex gap-4">
-                  <button
-                    onClick={() => lastRollWasPool ? handleRoll() : handleRoll(activeDice)}
-                    className="mt-4 px-8 py-2 border border-slate-600/50 rounded-full font-serif text-slate-300 tracking-widest uppercase hover:bg-slate-800/50 transition-colors bg-slate-950/80 backdrop-blur-sm shadow-xl cursor-pointer"
-                  >
-                    Reroll
+                    {label}
                   </button>
-                  <button
-                    onClick={handleClear}
-                    className="mt-4 px-8 py-2 border border-rose-950/30 rounded-full font-serif text-rose-400 hover:text-rose-300 tracking-widest uppercase hover:bg-rose-950/20 transition-colors bg-rose-950/10 backdrop-blur-sm shadow-xl cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                </div>
+                ))}
               </motion.div>
             )}
+          </AnimatePresence>
+        </div>
+
+        {/* Centerpiece Baldur's Gate 3 Liquid Glass Arched Cartouche */}
+        <div className="relative z-20 flex flex-col items-center w-full">
+          <AnimatePresence mode="wait">
+            {currentRoll && !isRolling ? (
+              /* Settled Roll Result Inside Ornate Cartouche (z-50 above 3D dice canvas) */
+              <motion.div
+                key={`result-${currentRoll.id}`}
+                initial={{ opacity: 0, scale: 0.94, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: -8 }}
+                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                onClick={(e) => e.stopPropagation()}
+                className="result-card interactive-card relative z-50 w-full flex flex-col items-center cursor-default"
+              >
+                <BG3CartoucheShell accentState={cartoucheAccentState}>
+                  <div className="flex flex-col items-center text-center">
+                    {/* Top Dome: DC / Outcome */}
+                    {currentRoll.dcTarget != null ? (
+                      <>
+                        <span className="font-serif text-xs tracking-[0.2em] uppercase text-[#e6dfd1]/85">
+                          Difficulty Class · {currentRoll.dcTarget}
+                        </span>
+                        <div className="mt-1 flex items-center justify-center gap-2">
+                          {currentRoll.dcPassed ? (
+                            <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                          ) : (
+                            <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
+                          )}
+                          <span
+                            className={cn(
+                              'font-serif text-2xl font-semibold tracking-wide',
+                              currentRoll.isCriticalSuccess
+                                ? 'text-amber-300'
+                                : currentRoll.dcPassed
+                                ? 'text-emerald-300'
+                                : 'text-rose-300'
+                            )}
+                          >
+                            {currentRoll.isCriticalSuccess
+                              ? 'Critical Success'
+                              : currentRoll.isCriticalFailure
+                              ? 'Critical Failure'
+                              : currentRoll.dcPassed
+                              ? 'Check Succeeded'
+                              : 'Check Failed'}
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-serif text-xs tracking-[0.2em] uppercase text-[#e6dfd1]/85">
+                          {currentRoll.isCriticalSuccess
+                            ? 'Natural 20'
+                            : currentRoll.isCriticalFailure
+                            ? 'Natural 1'
+                            : 'Outcome'}
+                        </span>
+                        <span className="mt-1 font-serif text-xl font-medium tracking-wide text-[#f4efe6]">
+                          {currentRoll.notation}
+                        </span>
+                      </>
+                    )}
+
+                    <BG3KnotworkDivider className="my-3.5" />
+
+                    {/* Crisp Ivory / State Total Numeral */}
+                    <div className="relative my-1 flex items-center justify-center">
+                      <div
+                        className={cn(
+                          'text-6xl sm:text-7xl font-serif font-bold tabular-nums leading-none drop-shadow-[0_4px_16px_rgba(0,0,0,0.85)]',
+                          currentRoll.isCriticalSuccess
+                            ? 'text-amber-300'
+                            : currentRoll.isCriticalFailure
+                            ? 'text-rose-400'
+                            : currentRoll.dcPassed === true
+                            ? 'text-emerald-200'
+                            : currentRoll.dcPassed === false
+                            ? 'text-rose-200'
+                            : 'text-[#faf6ee]'
+                        )}
+                      >
+                        {currentRoll.total}
+                      </div>
+
+                      {particles.length > 0 && (
+                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-50">
+                          {particles.map((p) => (
+                            <motion.div
+                              key={p.id}
+                              initial={{ x: 0, y: 0, scale: 1, opacity: 1, rotate: 0 }}
+                              animate={{
+                                x: Math.cos(p.angle) * p.speed * 32,
+                                y: Math.sin(p.angle) * p.speed * 32 + p.duration * 20,
+                                scale: [1, 1.4, 0],
+                                opacity: [1, 1, 0],
+                                rotate: (p.angle * 180) / Math.PI + 180,
+                              }}
+                              transition={{
+                                duration: p.duration,
+                                ease: 'easeOut',
+                                delay: p.delay,
+                              }}
+                              style={{
+                                position: 'absolute',
+                                width: p.size,
+                                height: p.size,
+                                backgroundColor: p.color,
+                                borderRadius: p.size % 2 === 0 ? '50%' : '2px',
+                                boxShadow: `0 0 10px ${p.color}`,
+                                pointerEvents: 'none',
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Quiet Unboxed Roll Breakdown */}
+                    <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs font-mono text-slate-300 tabular-nums">
+                      {currentRoll.advantageMode &&
+                      currentRoll.advantageMode !== 'none' &&
+                      currentRoll.rolls.length >= 2 ? (
+                        <>
+                          {currentRoll.rolls.map((r, idx) => {
+                            const targetVal =
+                              currentRoll.advantageMode === 'advantage'
+                                ? Math.max(...currentRoll.rolls)
+                                : Math.min(...currentRoll.rolls);
+                            const isKept = r === targetVal && idx === currentRoll.rolls.indexOf(targetVal);
+                            return (
+                              <span
+                                key={idx}
+                                className={cn(
+                                  isKept ? 'text-emerald-300 font-semibold' : 'text-slate-500 line-through'
+                                )}
+                              >
+                                {r}
+                              </span>
+                            );
+                          })}
+                        </>
+                      ) : (
+                        <span>
+                          {currentRoll.allDiceRolls && currentRoll.allDiceRolls.length > 0
+                            ? currentRoll.allDiceRolls.map((d) => `${d.value} (${d.type})`).join(' + ')
+                            : currentRoll.rolls.join(' + ')}
+                        </span>
+                      )}
+
+                      {currentRoll.guidanceValue !== undefined && (
+                        <>
+                          <span aria-hidden="true" className="text-white/30">·</span>
+                          <span className="text-amber-300">Guidance +{currentRoll.guidanceValue}</span>
+                        </>
+                      )}
+
+                      {currentRoll.modifier !== 0 && (
+                        <>
+                          <span aria-hidden="true" className="text-white/30">·</span>
+                          <span className="text-[#f0dfc0]">
+                            Mod {currentRoll.modifier > 0 ? `+${currentRoll.modifier}` : currentRoll.modifier}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {narration && (
+                      <p className="mt-3 font-serif italic text-base text-slate-300/90 leading-snug max-w-[280px]">
+                        &ldquo;{narration}&rdquo;
+                      </p>
+                    )}
+
+                    {/* Clean Action Buttons */}
+                    <div className="mt-5 flex items-center justify-center gap-2.5">
+                      <button
+                        onClick={() => (lastRollWasPool ? handleRoll() : handleRoll(activeDice))}
+                        className="px-5 py-2 rounded-full bg-[#13101d]/90 border border-[#b99557]/75 hover:border-[#ebd5a7] text-[#f4efe6] font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+                      >
+                        Roll Again
+                      </button>
+                      <button
+                        onClick={handleClear}
+                        className="px-4 py-2 rounded-full bg-white/6 border border-white/15 hover:bg-white/12 text-slate-300 font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                </BG3CartoucheShell>
+              </motion.div>
+            ) : (
+              /* Active Pre-Roll Cartouche */
+              <motion.div
+                key="stage-cartouche"
+                animate={{
+                  opacity: isRolling ? 0.16 : 1,
+                  scale: isRolling ? 0.95 : 1,
+                }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                style={{ pointerEvents: isRolling ? 'none' : 'auto' }}
+                className="w-full flex flex-col items-center"
+              >
+                <BG3CartoucheShell accentState={cartoucheAccentState}>
+                  <div className="flex flex-col items-center text-center">
+                    {/* Top Dome: Clean BG3 Difficulty Class */}
+                    <div className="interactive-card group/dc flex flex-col items-center">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          soundFx.click(soundEnabled);
+                          setDcEnabled((prev) => !prev);
+                        }}
+                        className="font-serif text-[12px] tracking-[0.2em] uppercase text-[#e6dfd1]/90 hover:text-white leading-tight transition-colors cursor-pointer"
+                        title="Toggle Difficulty Class"
+                      >
+                        {dcEnabled ? (
+                          <>
+                            Difficulty
+                            <br />
+                            Class
+                          </>
+                        ) : (
+                          'Free Roll'
+                        )}
+                      </button>
+
+                      {dcEnabled ? (
+                        <div className="mt-1 flex items-center gap-2">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              soundFx.click(soundEnabled);
+                              setDcValue((d) => Math.max(2, d - 1));
+                            }}
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 opacity-50 group-hover/dc:opacity-100 hover:bg-white/10 hover:text-white transition-all cursor-pointer"
+                            aria-label="Decrease Difficulty Class"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="font-serif text-5xl font-semibold tabular-nums text-[#faf6ee] leading-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)] min-w-[52px]">
+                            {dcValue}
+                          </span>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              soundFx.click(soundEnabled);
+                              setDcValue((d) => Math.min(40, d + 1));
+                            }}
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 opacity-50 group-hover/dc:opacity-100 hover:bg-white/10 hover:text-white transition-all cursor-pointer"
+                            aria-label="Increase Difficulty Class"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="mt-1.5 font-serif text-4xl font-semibold uppercase tracking-wide text-[#faf6ee]">
+                          {isMultiMode ? `${poolTotalCount} Dice` : activeDice}
+                        </div>
+                      )}
+                    </div>
+
+                    <BG3KnotworkDivider className="my-3.5" />
+
+                    {/* Central Interactive Die / Twin Advantage Dice / Multi Pool */}
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isRolling) return;
+                        if (isMultiMode) {
+                          if (poolTotalCount > 0) {
+                            handleRoll();
+                          } else {
+                            soundFx.click(soundEnabled);
+                            triggerDockHighlight();
+                          }
+                        } else {
+                          handleRoll(activeDice);
+                        }
+                      }}
+                      className="interactive-card group relative w-full min-h-[164px] sm:min-h-[178px] flex flex-col items-center justify-center cursor-pointer"
+                    >
+                      {isMultiMode ? (
+                        poolTotalCount === 0 ? (
+                          <div className="flex flex-col items-center justify-center py-4 px-3">
+                            <Dices className="w-11 h-11 text-[#dfc088]/75 mb-2 group-hover:scale-105 transition-transform" />
+                            <p className="font-serif text-lg text-[#f4efe6]">
+                              Select dice below
+                            </p>
+                            <p className="font-sans text-xs text-slate-400 mt-0.5">
+                              Tap dice in the dock to build your pool
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col items-center py-2">
+                            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 max-w-[260px] mb-2 text-sm font-mono text-[#f0dfc0] tabular-nums">
+                              {(Object.entries(selectedPool) as [DiceType, number][])
+                                .filter(([_, count]) => count > 0)
+                                .map(([type, count]) => (
+                                  <button
+                                    key={type}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      soundFx.click(soundEnabled);
+                                      setSelectedPool((prev) => {
+                                        const next = { ...prev };
+                                        if (next[type] > 1) next[type]--;
+                                        else delete next[type];
+                                        return next;
+                                      });
+                                    }}
+                                    className="hover:text-rose-300 transition-colors cursor-pointer"
+                                    title={`Remove one ${type}`}
+                                  >
+                                    {count}×{type}
+                                  </button>
+                                ))}
+                            </div>
+                            <span className="font-serif text-3xl font-semibold text-[#faf6ee] tabular-nums">
+                              {poolTotalCount} {poolTotalCount === 1 ? 'Die' : 'Dice'}
+                            </span>
+                          </div>
+                        )
+                      ) : advantageMode !== 'none' ? (
+                        /* Twin Faceted Dice Preview */
+                        <div className="relative flex items-center justify-center py-1 transition-transform duration-300 group-hover:scale-105">
+                          <div className="-rotate-12 -mr-3 drop-shadow-[0_14px_24px_rgba(0,0,0,0.82)]">
+                            <DiceIcon
+                              type={activeDice}
+                              material={material}
+                              detailed
+                              isRolling={isRolling}
+                              className="w-24 h-24 sm:w-28 sm:h-28"
+                            />
+                          </div>
+                          <div className="rotate-12 -ml-3 drop-shadow-[0_14px_24px_rgba(0,0,0,0.82)]">
+                            <DiceIcon
+                              type={activeDice}
+                              material={material}
+                              detailed
+                              isRolling={isRolling}
+                              className="w-24 h-24 sm:w-28 sm:h-28"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        /* Single Faceted Die Preview */
+                        <div className="relative flex items-center justify-center py-1 transition-transform duration-300 group-hover:scale-105">
+                          <DiceIcon
+                            type={activeDice}
+                            material={material}
+                            detailed
+                            isRolling={isRolling}
+                            className="w-28 h-28 sm:w-32 sm:h-32 drop-shadow-[0_18px_28px_rgba(0,0,0,0.88)]"
+                          />
+                        </div>
+                      )}
+
+                      {/* Authentic BG3 Slim Action Plaque ("Click dice to roll") */}
+                      <div className="mt-2.5 px-6 py-1.5 rounded-sm bg-[#0d0b14]/88 border border-[#9e7f48]/70 group-hover:border-[#e2c68f] shadow-[0_6px_18px_rgba(0,0,0,0.7)] transition-colors">
+                        <span className="font-serif text-base tracking-wide whitespace-nowrap text-[#f2ece1]">
+                          {isMultiMode ? (
+                            poolTotalCount > 0 ? (
+                              <>
+                                Click <span className="text-[#cfc3ad]">to roll pool</span>
+                              </>
+                            ) : (
+                              <>
+                                Choose <span className="text-[#cfc3ad]">dice below</span>
+                              </>
+                            )
+                          ) : (
+                            <>
+                              Click <span className="text-[#cfc3ad]">dice to roll</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </BG3CartoucheShell>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Rolling Status */}
+          <AnimatePresence>
             {isRolling && (
               <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                className="text-slate-500 font-serif text-2xl tracking-widest uppercase animate-pulse mt-8"
+                className="mt-2 font-serif text-lg tracking-wider text-[#f4efe6] drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] pointer-events-none"
               >
-                Determining Fate...
+                Rolling…
               </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Advantage / Disadvantage Diamond Crest */}
+          <AnimatePresence>
+            {!currentRoll && !isRolling && !isMultiMode && advantageMode !== 'none' && (
+              <BG3FateDiamond mode={advantageMode} />
             )}
           </AnimatePresence>
         </div>
       </main>
 
-      {/* Footer Controls */}
-      <footer className="relative z-20 bg-slate-950/95 border-t border-slate-800/80 backdrop-blur-2xl p-6 mt-auto shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
-        <div className="max-w-6xl mx-auto mb-4 text-center text-xs text-slate-400"><a className="underline underline-offset-4 hover:text-amber-300" href="./privacy/">Privacy policy</a></div>
-        <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-center justify-between gap-8">
-          
-          {/* Modifier & Fate (Advantage/Disadvantage) Controls */}
-          <div className="flex flex-wrap items-center justify-center md:justify-start gap-4">
-            {/* Modifier Control */}
-            <div className="flex items-center gap-4 bg-slate-900 border border-slate-800 p-2 rounded-2xl shadow-inner">
-              <span className="text-slate-400 font-serif uppercase tracking-widest text-xs px-2">Modifier</span>
-              <div className="flex items-center gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800/80">
-                <button 
-                  onClick={() => setModifier(m => m - 1)}
-                  className="p-2 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-lg transition-colors"
-                  title="Decrease Modifier"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-mono text-lg w-8 text-center text-slate-200">
-                  {modifier > 0 ? `+${modifier}` : modifier}
-                </span>
-                <button 
-                  onClick={() => setModifier(m => m + 1)}
-                  className="p-2 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-lg transition-colors"
-                  title="Increase Modifier"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
+      {/* Compact Floating Feature Quick-Rail (Desktop Left Edge — Zero Center/Bottom Crowding) */}
+      <aside
+        aria-label="Roll modifiers and modes"
+        className="bg3-deck hidden md:flex fixed left-5 top-1/2 -translate-y-1/2 z-30 flex-col items-center gap-1.5 liquid-glass-dock border border-white/15 rounded-3xl p-2 w-[74px]"
+      >
+        {/* 1. Modifier Stepper */}
+        <div className="w-full rounded-2xl bg-white/[0.04] border border-white/10 py-1.5 px-1 flex flex-col items-center gap-1">
+          <div className="flex items-center gap-1">
+            <SigilModifier className="w-4 h-4" />
+            <span className="font-mono text-xs font-semibold text-[#faf6ee] tabular-nums">
+              {modifier > 0 ? `+${modifier}` : modifier}
+            </span>
+          </div>
+          <div className="flex items-center justify-center gap-1 w-full">
+            <button
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setModifier((m) => m - 1);
+              }}
+              className="w-6 h-5 rounded-lg bg-white/8 hover:bg-white/18 flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
+              aria-label="Decrease Modifier"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+            <button
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setModifier((m) => m + 1);
+              }}
+              className="w-6 h-5 rounded-lg bg-white/8 hover:bg-white/18 flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
+              aria-label="Increase Modifier"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {/* 2. Fate (Adv / Dis) */}
+        <button
+          onClick={cycleFateMode}
+          disabled={isMultiMode}
+          className={cn(
+            'w-full rounded-2xl py-2 px-1 flex flex-col items-center gap-1 border transition-all',
+            isMultiMode
+              ? 'opacity-40 cursor-not-allowed bg-white/[0.02] border-white/5 text-slate-400'
+              : advantageMode === 'advantage'
+              ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 cursor-pointer'
+              : advantageMode === 'disadvantage'
+              ? 'bg-rose-500/15 border-rose-400/50 text-rose-200 cursor-pointer'
+              : 'bg-white/[0.03] border-white/8 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer'
+          )}
+          title={
+            isMultiMode
+              ? 'Advantage/Disadvantage applies to single-die rolls'
+              : 'Cycle Advantage / Disadvantage'
+          }
+        >
+          <SigilFate mode={isMultiMode ? 'none' : advantageMode} className="w-4 h-4" />
+          <span className="font-sans text-[10px] font-medium leading-none">
+            {isMultiMode
+              ? 'Fate'
+              : advantageMode === 'advantage'
+              ? 'Adv'
+              : advantageMode === 'disadvantage'
+              ? 'Dis'
+              : 'Fate'}
+          </span>
+        </button>
+
+        {/* 3. Guidance +1d4 */}
+        <button
+          onClick={() => {
+            soundFx.click(soundEnabled);
+            setIsGuidanceActive((prev) => !prev);
+          }}
+          className={cn(
+            'w-full rounded-2xl py-2 px-1 flex flex-col items-center gap-1 border transition-all cursor-pointer',
+            isGuidanceActive
+              ? 'bg-amber-500/16 border-amber-400/55 text-amber-200'
+              : 'bg-white/[0.03] border-white/8 text-slate-300 hover:bg-white/10 hover:text-white'
+          )}
+          title="Toggle +1d4 Guidance"
+        >
+          <SigilGuidance active={isGuidanceActive} className="w-4 h-4" />
+          <span className="font-sans text-[10px] font-medium leading-none tabular-nums">
+            {isGuidanceActive ? '+1d4' : 'Guide'}
+          </span>
+        </button>
+
+        {/* 4. Dice Pool */}
+        <div className="relative w-full">
+          <button
+            onClick={() => {
+              soundFx.click(soundEnabled);
+              setIsMultiMode((prev) => {
+                const next = !prev;
+                if (!next) setSelectedPool({});
+                return next;
+              });
+            }}
+            className={cn(
+              'w-full rounded-2xl py-2 px-1 flex flex-col items-center gap-1 border transition-all cursor-pointer',
+              isMultiMode
+                ? 'bg-indigo-500/18 border-indigo-400/55 text-indigo-200'
+                : 'bg-white/[0.03] border-white/8 text-slate-300 hover:bg-white/10 hover:text-white'
+            )}
+            title="Toggle Multi-Dice Pool"
+          >
+            <SigilPool active={isMultiMode} className="w-4 h-4" />
+            <span className="font-sans text-[10px] font-medium leading-none tabular-nums">
+              {isMultiMode ? `${poolTotalCount} Dice` : 'Pool'}
+            </span>
+          </button>
+          {isMultiMode && poolTotalCount > 0 && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                soundFx.click(soundEnabled);
+                setSelectedPool({});
+              }}
+              className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#120e1b] border border-rose-400/60 text-rose-300 flex items-center justify-center text-[10px] cursor-pointer"
+              title="Clear pool"
+              aria-label="Clear pool"
+            >
+              ×
+            </button>
+          )}
+        </div>
+
+        {/* 5. Finish */}
+        <button
+          onClick={() => {
+            soundFx.click(soundEnabled);
+            setIsSettingsOpen(true);
+          }}
+          className="w-full rounded-2xl py-2 px-1 flex flex-col items-center gap-1 bg-white/[0.03] border border-white/8 hover:bg-white/10 text-slate-300 hover:text-white transition-all cursor-pointer"
+          title={`Dice Finish: ${selectedMaterialObj.name}`}
+        >
+          <DiceIcon type={activeDice} material={material} className="w-4 h-4" />
+          <span className="font-sans text-[10px] font-medium leading-none truncate max-w-[58px]">
+            Finish
+          </span>
+        </button>
+      </aside>
+
+      {/* Clean Minimal Bottom Section: Tapered Bonus Rule + Compact Mobile Strip + Liquid Glass Dice Dock */}
+      <footer className="bg3-deck relative z-30 w-full pb-4 pt-1 px-3 sm:px-6">
+        <div className="max-w-3xl mx-auto flex flex-col items-center gap-2">
+          {/* Mobile-Only Ultra-Compact Feature Pills */}
+          <div className="flex md:hidden items-center justify-start sm:justify-center gap-1.5 w-full overflow-x-auto py-0.5 hide-scrollbar">
+            <div className="flex items-center gap-1 px-2 h-8 rounded-full liquid-glass-pill border border-white/15 shrink-0">
+              <button
+                onClick={() => {
+                  soundFx.click(soundEnabled);
+                  setModifier((m) => m - 1);
+                }}
+                className="w-5 h-5 rounded-full flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Decrease Modifier"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <span className="font-mono text-[11px] font-semibold text-[#faf6ee] tabular-nums px-0.5">
+                Mod {modifier >= 0 ? `+${modifier}` : modifier}
+              </span>
+              <button
+                onClick={() => {
+                  soundFx.click(soundEnabled);
+                  setModifier((m) => m + 1);
+                }}
+                className="w-5 h-5 rounded-full flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Increase Modifier"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
             </div>
 
-            {/* Fate / Advantage Controls */}
-            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 p-2 rounded-2xl shadow-inner">
-              <span className="text-slate-400 font-serif uppercase tracking-widest text-xs px-2">Fate</span>
-              <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800/80 gap-1">
-                <button
-                  onClick={() => setAdvantageMode(prev => prev === 'advantage' ? 'none' : 'advantage')}
-                  className={cn(
-                    "px-3 py-1.5 rounded-lg text-[10px] font-serif uppercase tracking-wider transition-all duration-200 flex items-center gap-1 border",
-                    advantageMode === 'advantage' 
-                      ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.15)] font-bold" 
-                      : "text-slate-500 hover:text-slate-300 hover:bg-slate-800 border-transparent"
-                  )}
-                  title={`Roll ${activeDice} with Advantage (Take highest of 2)`}
-                >
-                  <TrendingUp className="w-3.5 h-3.5 text-emerald-500/70" />
-                  Adv
-                </button>
-                <button
-                  onClick={() => setAdvantageMode(prev => prev === 'disadvantage' ? 'none' : 'disadvantage')}
-                  className={cn(
-                    "px-3 py-1.5 rounded-lg text-[10px] font-serif uppercase tracking-wider transition-all duration-200 flex items-center gap-1 border",
-                    advantageMode === 'disadvantage' 
-                      ? "bg-amber-500/20 text-amber-400 border-amber-500/50 shadow-[0_0_10px_rgba(245,158,11,0.15)] font-bold" 
-                      : "text-slate-500 hover:text-slate-300 hover:bg-slate-800 border-transparent"
-                  )}
-                  title={`Roll ${activeDice} with Disadvantage (Take lowest of 2)`}
-                >
-                  <TrendingDown className="w-3.5 h-3.5 text-amber-500/70" />
-                  Dis
-                </button>
-              </div>
-            </div>
+            <button
+              onClick={cycleFateMode}
+              disabled={isMultiMode}
+              className={cn(
+                'h-8 px-3 rounded-full border text-[11px] font-sans font-medium flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-all',
+                isMultiMode
+                  ? 'opacity-40 cursor-not-allowed bg-white/[0.02] border-white/10 text-slate-400'
+                  : advantageMode === 'advantage'
+                  ? 'bg-emerald-500/18 border-emerald-400/55 text-emerald-200 cursor-pointer'
+                  : advantageMode === 'disadvantage'
+                  ? 'bg-rose-500/18 border-rose-400/55 text-rose-200 cursor-pointer'
+                  : 'liquid-glass-pill border-white/15 text-slate-200 cursor-pointer'
+              )}
+              title={
+                isMultiMode
+                  ? 'Advantage/Disadvantage applies to single-die rolls'
+                  : 'Cycle Advantage / Disadvantage'
+              }
+            >
+              <SigilFate mode={isMultiMode ? 'none' : advantageMode} className="w-3.5 h-3.5" />
+              <span>
+                {isMultiMode
+                  ? 'Fate'
+                  : advantageMode === 'advantage'
+                  ? 'Adv'
+                  : advantageMode === 'disadvantage'
+                  ? 'Dis'
+                  : 'Fate'}
+              </span>
+            </button>
 
-            {/* Multi-Dice Pool Toggle */}
-            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 p-2 rounded-2xl shadow-inner">
-              <span className="text-slate-400 font-serif uppercase tracking-widest text-xs px-2">Pool</span>
-              <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800/80 gap-1">
-                <button
-                  onClick={() => {
-                    setIsMultiMode(prev => {
-                      const next = !prev;
-                      if (!next) setSelectedPool({});
-                      return next;
-                    });
-                  }}
-                  className={cn(
-                    "px-3 py-1.5 rounded-lg text-[10px] font-serif uppercase tracking-wider transition-all duration-200 flex items-center gap-1 border",
-                    isMultiMode 
-                      ? "bg-indigo-500/20 text-indigo-400 border-indigo-500/50 shadow-[0_0_10px_rgba(99,102,241,0.15)] font-bold" 
-                      : "text-slate-500 hover:text-slate-300 hover:bg-slate-800 border-transparent"
-                  )}
-                  title="Toggle Multi-Dice Selection Mode"
-                >
-                  <Dices className="w-3.5 h-3.5 text-indigo-500/70" />
-                  Multi
-                </button>
-                {isMultiMode && (
-                  <button
-                    onClick={() => setSelectedPool({})}
-                    className="px-3 py-1.5 rounded-lg text-[10px] font-serif uppercase tracking-wider transition-all duration-200 flex items-center gap-1 border border-transparent text-rose-500 hover:text-rose-300 hover:bg-rose-950/20"
-                    title="Reset selected dice pool"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset
-                  </button>
-                )}
-              </div>
+            <button
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsGuidanceActive((prev) => !prev);
+              }}
+              className={cn(
+                'h-8 px-3 rounded-full border text-[11px] font-sans font-medium flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer',
+                isGuidanceActive
+                  ? 'bg-amber-500/18 border-amber-400/55 text-amber-200'
+                  : 'liquid-glass-pill border-white/15 text-slate-200'
+              )}
+            >
+              <SigilGuidance active={isGuidanceActive} className="w-3.5 h-3.5" />
+              <span>+1d4</span>
+            </button>
+
+            <button
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsMultiMode((prev) => {
+                  const next = !prev;
+                  if (!next) setSelectedPool({});
+                  return next;
+                });
+              }}
+              className={cn(
+                'h-8 px-3 rounded-full border text-[11px] font-sans font-medium flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer',
+                isMultiMode
+                  ? 'bg-indigo-500/18 border-indigo-400/55 text-indigo-200'
+                  : 'liquid-glass-pill border-white/15 text-slate-200'
+              )}
+            >
+              <SigilPool active={isMultiMode} className="w-3.5 h-3.5" />
+              <span>{isMultiMode ? `${poolTotalCount} Dice` : 'Pool'}</span>
+            </button>
+
+            <button
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsSettingsOpen(true);
+              }}
+              className="h-8 px-3 rounded-full liquid-glass-pill border border-white/15 text-[11px] font-sans font-medium text-slate-200 flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              <DiceIcon type={activeDice} material={material} className="w-3.5 h-3.5" />
+              <span>Finish</span>
+            </button>
+          </div>
+
+          {/* BG3 Tapered Hairline & Total Bonus Readout */}
+          <div className="w-full max-w-sm flex flex-col items-center gap-1">
+            <div className="w-full h-px bg-gradient-to-r from-transparent via-[#c7a362]/50 to-transparent" />
+            <div className="flex items-center gap-2.5 text-sm font-serif text-[#e8dfd0] drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
+              <span>{isMultiMode ? 'Active Pool' : 'Total Bonus'}</span>
+              <span className="font-mono text-xs font-semibold text-[#faf6ee] tabular-nums">
+                {totalBonusDisplay}
+              </span>
+              <span aria-hidden="true" className="text-[#c7a362]/55">·</span>
+              <button
+                onClick={() => {
+                  soundFx.click(soundEnabled);
+                  setDcEnabled((prev) => !prev);
+                }}
+                className="font-sans text-xs text-slate-300 hover:text-white cursor-pointer transition-colors"
+              >
+                {dcEnabled ? `DC ${dcValue}` : 'No DC'}
+              </button>
             </div>
           </div>
 
-          {/* Dice Selector Rail */}
-          <div className="flex gap-3 sm:gap-6 overflow-x-auto pb-2 md:pb-0 w-full justify-start md:justify-center px-4 md:px-0 hide-scrollbar">
-            {(['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'] as DiceType[]).map((dice) => {
+          {/* Single Floating Apple Liquid Glass Dice Dock */}
+          <div
+            className={cn(
+              'liquid-glass-dock rounded-full border px-2.5 py-1.5 flex items-center gap-1 sm:gap-1.5 overflow-x-auto max-w-full hide-scrollbar transition-all duration-300',
+              isDockHighlighted
+                ? 'border-[#dfc088] shadow-[0_0_26px_rgba(223,192,136,0.45)] scale-[1.02]'
+                : 'border-white/18'
+            )}
+          >
+            {DICE_TYPES.map((dice) => {
               const countInPool = selectedPool[dice] || 0;
               const isSelected = isMultiMode ? countInPool > 0 : activeDice === dice;
               return (
-                <motion.button
+                <button
                   key={dice}
-                  whileHover={{ scale: 1.05 }}
-                  whileTap={{ scale: 0.95 }}
                   onClick={() => {
                     if (isMultiMode) {
-                      setSelectedPool(prev => ({
+                      soundFx.click(soundEnabled);
+                      setSelectedPool((prev) => ({
                         ...prev,
-                        [dice]: (prev[dice] || 0) + 1
+                        [dice]: (prev[dice] || 0) + 1,
                       }));
                     } else {
                       handleRoll(dice);
                     }
                   }}
-                  className="w-16 h-16 sm:w-20 sm:h-20 flex-shrink-0 relative group outline-none cursor-pointer"
+                  className={cn(
+                    'relative flex items-center gap-1.5 px-3 h-10 rounded-full transition-all duration-200 cursor-pointer shrink-0 whitespace-nowrap hover:-translate-y-0.5',
+                    isSelected
+                      ? 'bg-white/16 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]'
+                      : 'text-slate-300 hover:text-white hover:bg-white/8'
+                  )}
+                  title={isMultiMode ? `Add ${dice} to pool` : `Roll ${dice}`}
                 >
-                  <AnimatePresence>
-                    {isMultiMode && countInPool > 0 && (
-                      <motion.div
-                        key={`${dice}-count-${countInPool}`}
-                        initial={{ scale: 0.4, opacity: 0 }}
-                        animate={{ 
-                          scale: 1,
-                          opacity: 1
-                        }}
-                        exit={{ scale: 0, opacity: 0 }}
-                        transition={{ type: "spring", stiffness: 500, damping: 15 }}
-                        className="absolute -top-1.5 -right-1.5 bg-indigo-500 text-slate-100 font-mono text-[10px] font-bold w-5 h-5 rounded-full flex items-center justify-center border border-slate-950 z-20 shadow-md"
-                      >
-                        {countInPool}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                  <motion.div 
-                    initial={{ rotate: 3, scale: 1 }}
-                    animate={{
-                      scale: isSelected ? 1.05 : 1,
-                      rotate: isSelected ? 6 : 3,
-                      borderColor: isSelected ? "rgb(226, 232, 240)" : "rgb(51, 65, 85)",
-                      backgroundColor: isSelected ? "rgb(30, 41, 59)" : "rgb(15, 23, 42)",
-                    }}
-                    whileHover={{ 
-                      rotate: isSelected ? 8 : 6,
-                      scale: isSelected ? 1.08 : 1.03,
-                      backgroundColor: "rgb(30, 41, 59)",
-                      borderColor: isSelected ? "rgb(226, 232, 240)" : "rgb(100, 116, 139)"
-                    }}
-                    transition={{ type: "spring", stiffness: 400, damping: 18 }}
-                    className={cn(
-                      "absolute inset-0 rounded-2xl border shadow-lg",
-                      isSelected ? "shadow-[0_0_15px_rgba(148,163,184,0.3)]" : ""
-                    )}
+                  <DiceIcon
+                    type={dice}
+                    material={material}
+                    className="w-5 h-5 shrink-0"
                   />
-                  <div className="absolute inset-0 flex items-center justify-center flex-col z-10">
-                    <motion.div
-                      animate={{
-                        scale: isSelected ? 1.15 : 1,
-                        rotate: isSelected ? [0, 15, -10, 0] : 0,
-                        y: isSelected ? -2 : 0,
-                      }}
-                      transition={{
-                        type: "spring",
-                        stiffness: 400,
-                        damping: 15,
-                        rotate: {
-                          duration: 0.4,
-                          ease: "easeOut"
-                        }
-                      }}
-                    >
-                      <DiceIcon 
-                        type={dice} 
-                        material={material}
-                        className={cn(
-                          "w-10 h-10 sm:w-12 sm:h-12 transition-opacity duration-300", 
-                          isSelected ? "opacity-100" : "opacity-70 group-hover:opacity-100"
-                        )} 
-                      />
-                    </motion.div>
-                    <span className={cn("text-xs font-bold mt-2 tracking-widest transition-colors", isSelected ? "text-slate-200" : "text-slate-500 group-hover:text-slate-300")}>{dice}</span>
-                  </div>
-                </motion.button>
+                  <span className="font-sans text-xs font-medium tracking-tight">
+                    {dice}
+                  </span>
+                  {isMultiMode && countInPool > 0 && (
+                    <span className="font-mono text-[11px] font-semibold text-[#f5e3be] tabular-nums">
+                      ×{countInPool}
+                    </span>
+                  )}
+                </button>
               );
             })}
+
+            {isMultiMode && poolTotalCount > 0 && (
+              <>
+                <span aria-hidden="true" className="w-px h-5 bg-white/15 mx-1 shrink-0" />
+                <button
+                  onClick={() => handleRoll()}
+                  className="h-9 px-4 rounded-full bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-sans text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Roll Pool
+                </button>
+              </>
+            )}
           </div>
         </div>
       </footer>
 
-      {/* History Sidebar */}
+      {/* History Drawer (Liquid Glass) */}
       <AnimatePresence>
         {isHistoryOpen && (
           <>
@@ -1118,84 +2051,106 @@ export default function App() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setIsHistoryOpen(false)}
-              className="absolute inset-0 z-40 bg-slate-950/80 backdrop-blur-sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsHistoryOpen(false);
+              }}
+              className="fixed inset-0 z-40 bg-black/65 backdrop-blur-sm"
             />
-            <motion.div
+            <motion.aside
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
-              transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-              className="absolute top-0 right-0 h-full w-80 md:w-96 bg-slate-900 z-50 border-l border-slate-800 shadow-2xl flex flex-col"
+              transition={{ type: 'spring', damping: 30, stiffness: 320 }}
+              onClick={(e) => e.stopPropagation()}
+              className="history-modal fixed top-0 right-0 h-full w-80 md:w-96 liquid-glass-drawer z-50 border-l border-white/12 flex flex-col"
             >
-              <div className="p-8 border-b border-slate-800 flex justify-between items-center bg-slate-950">
-                <h2 className="font-serif text-2xl text-slate-200 uppercase tracking-widest drop-shadow-md">Chronicles</h2>
-                <button 
-                  onClick={clearHistory}
-                  className="text-slate-500 hover:text-red-400 transition-colors p-2 hover:bg-slate-800/50 rounded-full"
-                  title="Clear History"
-                >
-                  <RotateCcw className="w-5 h-5" />
-                </button>
+              <div className="px-6 py-5 border-b border-white/10 flex justify-between items-center">
+                <h2 className="font-serif text-2xl font-semibold text-[#f4efe6]">
+                  Roll History
+                </h2>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={clearHistory}
+                    className="p-2 text-slate-400 hover:text-rose-300 rounded-full hover:bg-white/8 transition-colors cursor-pointer"
+                    title="Clear history"
+                    aria-label="Clear history"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => setIsHistoryOpen(false)}
+                    className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-white/8 transition-colors cursor-pointer"
+                    title="Close"
+                    aria-label="Close history"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
-              <div className="flex-1 overflow-y-auto p-6 space-y-4 hide-scrollbar">
+
+              <div className="flex-1 overflow-y-auto px-6 py-4 divide-y divide-white/8 hide-scrollbar">
                 {history.length === 0 ? (
-                  <p className="text-slate-500 text-center font-serif italic mt-12">Your fate has yet to be written.</p>
+                  <p className="text-slate-400 text-center font-serif italic text-base mt-12">
+                    No rolls recorded yet.
+                  </p>
                 ) : (
                   history.map((roll) => (
-                    <div key={roll.id} className="bg-slate-800/30 p-5 rounded-xl border border-slate-700/50 hover:border-slate-600 transition-colors">
-                      <div className="flex justify-between items-center mb-3">
-                        <span className="text-slate-400 font-mono text-sm bg-slate-900/80 px-2 py-1 rounded">{roll.notation}</span>
-                        <span className="text-xs text-slate-500 font-serif">
-                          {new Date(roll.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    <div key={roll.id} className="py-4 first:pt-1">
+                      <div className="flex items-center justify-between text-xs text-slate-400 gap-2">
+                        <span className="font-sans font-medium text-slate-300 truncate">
+                          {roll.checkLabel ? `${roll.checkLabel} · ` : ''}
+                          {roll.notation}
+                        </span>
+                        <span className="font-mono tabular-nums shrink-0">
+                          {new Date(roll.timestamp).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
                         </span>
                       </div>
-                      <div className="flex items-center gap-4">
-                        <span className={cn(
-                          "text-4xl font-serif font-bold",
-                          roll.isCriticalSuccess ? "text-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.5)] font-bold" :
-                          roll.isCriticalFailure ? "text-red-500" :
-                          "text-slate-300"
-                        )}>
+
+                      <div className="mt-1.5 flex items-baseline justify-between gap-3">
+                        <span
+                          className={cn(
+                            'text-3xl font-serif font-bold tabular-nums',
+                            roll.isCriticalSuccess
+                              ? 'text-amber-300'
+                              : roll.isCriticalFailure
+                              ? 'text-rose-400'
+                              : 'text-[#faf6ee]'
+                          )}
+                        >
                           {roll.total}
                         </span>
-                        {roll.advantageMode && roll.advantageMode !== 'none' && roll.rolls.length >= 2 ? (
-                          <span className="text-slate-500 text-sm font-mono flex items-center gap-1">
-                            <span>[</span>
-                            {roll.rolls.map((r, idx) => {
-                              const isKept = roll.advantageMode === 'advantage'
-                                ? r === Math.max(...roll.rolls) && idx === roll.rolls.indexOf(Math.max(...roll.rolls))
-                                : r === Math.min(...roll.rolls) && idx === roll.rolls.indexOf(Math.min(...roll.rolls));
-                              return (
-                                <span key={idx} className="flex items-center">
-                                  <span className={isKept ? "text-emerald-400 font-bold" : "text-slate-600 line-through"}>
-                                    {r}
-                                  </span>
-                                  {idx < roll.rolls.length - 1 && <span className="text-slate-600 mx-0.5">,</span>}
-                                </span>
-                              );
-                            })}
-                            <span>]</span>
-                            {roll.modifier > 0 ? `+${roll.modifier}` : roll.modifier < 0 ? `-${Math.abs(roll.modifier)}` : ''}
-                          </span>
-                        ) : (
-                          (roll.modifier !== 0 || roll.rolls.length > 1) && (
-                            <span className="text-slate-500 text-sm font-mono">
-                              [{roll.rolls.join('+')}]{roll.modifier > 0 ? '+' : ''}{roll.modifier !== 0 ? roll.modifier : ''}
+
+                        <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-slate-400">
+                          <span>[{roll.rolls.join(', ')}]</span>
+                          {roll.guidanceValue !== undefined && (
+                            <span className="text-amber-300">+{roll.guidanceValue}</span>
+                          )}
+                          {roll.dcTarget != null && (
+                            <span
+                              className={cn(
+                                'font-sans font-medium',
+                                roll.dcPassed ? 'text-emerald-300' : 'text-rose-300'
+                              )}
+                            >
+                              {roll.dcPassed ? `Pass (DC ${roll.dcTarget})` : `Fail (DC ${roll.dcTarget})`}
                             </span>
-                          )
-                        )}
+                          )}
+                        </div>
                       </div>
                     </div>
                   ))
                 )}
               </div>
-            </motion.div>
+            </motion.aside>
           </>
         )}
       </AnimatePresence>
 
-      {/* Settings Sidebar */}
+      {/* Customize Drawer (Liquid Glass) */}
       <AnimatePresence>
         {isSettingsOpen && (
           <>
@@ -1203,177 +2158,83 @@ export default function App() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setIsSettingsOpen(false)}
-              className="absolute inset-0 z-40 bg-slate-950/80 backdrop-blur-sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsSettingsOpen(false);
+              }}
+              className="fixed inset-0 z-40 bg-black/65 backdrop-blur-sm"
             />
-            <motion.div
+            <motion.aside
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
-              transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-              className="absolute top-0 right-0 h-full w-[90vw] sm:w-[480px] md:w-[560px] bg-slate-900 z-50 border-l border-slate-800 shadow-2xl flex flex-col"
+              transition={{ type: 'spring', damping: 30, stiffness: 320 }}
+              onClick={(e) => e.stopPropagation()}
+              className="settings-modal fixed top-0 right-0 h-full w-[92vw] sm:w-[460px] md:w-[540px] liquid-glass-drawer z-50 border-l border-white/12 flex flex-col"
             >
-              <div className="p-8 border-b border-slate-800 flex justify-between items-center bg-slate-950">
-                <h2 className="font-serif text-2xl text-slate-200 uppercase tracking-widest drop-shadow-md">Forge</h2>
-                <button 
+              <div className="px-6 py-5 border-b border-white/10 flex justify-between items-center">
+                <h2 className="font-serif text-2xl font-semibold text-[#f4efe6]">
+                  Customize Table
+                </h2>
+                <button
                   onClick={() => setIsSettingsOpen(false)}
-                  className="text-slate-500 hover:text-slate-300 transition-colors p-2 hover:bg-slate-800/50 rounded-full"
+                  className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-white/8 transition-colors cursor-pointer"
+                  aria-label="Close settings"
                 >
-                  <X className="w-6 h-6" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
-              
+
               <div className="flex-1 overflow-y-auto p-6 space-y-8 hide-scrollbar">
-                
-                {/* Fate & Modifier Control */}
-                <section className="bg-slate-950/40 p-5 rounded-2xl border border-slate-800 space-y-4">
-                  <div className="flex items-center gap-3">
-                    <Dices className="w-5 h-5 text-slate-400" />
-                    <h3 className="text-lg font-serif tracking-widest text-slate-300 uppercase">Roll Modifiers</h3>
-                  </div>
-                  
-                  {/* Modifier in Forge */}
-                  <div className="flex items-center justify-between bg-slate-950 p-3 rounded-xl border border-slate-800/80 shadow-inner">
-                    <span className="text-slate-400 font-serif uppercase tracking-wider text-xs">Modifier</span>
-                    <div className="flex items-center gap-3 bg-slate-900 p-1 rounded-lg border border-slate-800/50">
-                      <button 
-                        onClick={() => setModifier(m => m - 1)}
-                        className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-md transition-colors"
-                        title="Decrease Modifier"
-                      >
-                        <Minus className="w-4 h-4" />
-                      </button>
-                      <span className="font-mono text-lg w-8 text-center text-slate-200">
-                        {modifier > 0 ? `+${modifier}` : modifier}
-                      </span>
-                      <button 
-                        onClick={() => setModifier(m => m + 1)}
-                        className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-md transition-colors"
-                        title="Increase Modifier"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+                {/* Ambient Audio Player */}
+                <BardicSoundscapes player={bardicPlayer} />
 
-                  {/* Advantage / Disadvantage Toggle in Forge */}
-                  <div className="space-y-2">
-                    <span className="text-slate-400 font-serif uppercase tracking-wider text-xs block">D20 Roll Fate</span>
-                    <div className="grid grid-cols-3 bg-slate-950 p-1.5 rounded-xl border border-slate-800/80 gap-1.5 shadow-inner">
-                      <button
-                        onClick={() => setAdvantageMode('none')}
-                        className={cn(
-                          "py-2 rounded-lg text-xs font-serif uppercase tracking-wider transition-all duration-200 border",
-                          advantageMode === 'none'
-                            ? "bg-slate-800 border-slate-700 text-slate-200 shadow-inner font-bold"
-                            : "text-slate-500 hover:text-slate-300 border-transparent"
-                        )}
-                      >
-                        Normal
-                      </button>
-                      <button
-                        onClick={() => setAdvantageMode('advantage')}
-                        className={cn(
-                          "py-2 rounded-lg text-xs font-serif uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1 border",
-                          advantageMode === 'advantage'
-                            ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/40 font-bold"
-                            : "text-slate-500 hover:text-slate-300 border-transparent"
-                        )}
-                      >
-                        <TrendingUp className="w-3.5 h-3.5 text-emerald-500/70" />
-                        Advantage
-                      </button>
-                      <button
-                        onClick={() => setAdvantageMode('disadvantage')}
-                        className={cn(
-                          "py-2 rounded-lg text-xs font-serif uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1 border",
-                          advantageMode === 'disadvantage'
-                            ? "bg-amber-500/20 text-amber-400 border-amber-500/40 font-bold"
-                            : "text-slate-500 hover:text-slate-300 border-transparent"
-                        )}
-                      >
-                        <TrendingDown className="w-3.5 h-3.5 text-amber-500/70" />
-                        Disadv
-                      </button>
-                    </div>
+                {/* Dice Finishes */}
+                <section className="space-y-3.5 pt-2 border-t border-white/10">
+                  <div className="flex items-center gap-2">
+                    <Palette className="w-4 h-4 text-[#dfc088]" />
+                    <h3 className="font-serif text-lg font-semibold text-[#f4efe6]">
+                      Dice Material
+                    </h3>
                   </div>
-
-                  {/* Multi-Dice Pool Control in Forge */}
-                  <div className="space-y-2 pt-2 border-t border-slate-800/40">
-                    <span className="text-slate-400 font-serif uppercase tracking-wider text-xs block">Multi-Dice Pool</span>
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => {
-                          setIsMultiMode(prev => {
-                            const next = !prev;
-                            if (!next) setSelectedPool({});
-                            return next;
-                          });
-                        }}
-                        className={cn(
-                          "flex-1 py-2 rounded-xl text-xs font-serif uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1.5 border",
-                          isMultiMode 
-                            ? "bg-indigo-500/20 text-indigo-400 border-indigo-500/40 font-bold shadow-[0_0_10px_rgba(99,102,241,0.15)]" 
-                            : "bg-slate-950 text-slate-500 hover:text-slate-300 border-slate-800/80"
-                        )}
-                      >
-                        <Dices className="w-3.5 h-3.5" />
-                        {isMultiMode ? "Multi Enabled" : "Enable Multi"}
-                      </button>
-                      {isMultiMode && (
-                        <button
-                          onClick={() => setSelectedPool({})}
-                          className="px-3 py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded-xl border border-rose-500/20 text-xs font-serif uppercase tracking-wider transition-all"
-                        >
-                          Reset
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </section>
-                
-
-                {/* Bardic Soundscapes */}
-                <BardicSoundscapes />
-                {/* Material Selection */}
-                <section>
-                  <div className="flex items-center gap-3 mb-4">
-                    <Palette className="w-5 h-5 text-slate-400" />
-                    <h3 className="text-lg font-serif tracking-widest text-slate-300 uppercase">Dice Material</h3>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    {MATERIALS.map(mat => (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {MATERIALS.map((mat) => (
                       <button
                         key={mat.id}
-                        onClick={() => setMaterial(mat.id)}
+                        onClick={() => {
+                          soundFx.click(soundEnabled);
+                          setMaterial(mat.id);
+                        }}
                         className={cn(
-                          "flex flex-col items-center gap-2 p-4 rounded-xl border transition-all duration-300",
-                          material === mat.id ? "bg-slate-800 border-slate-400 shadow-inner" : "bg-slate-950 border-slate-800 hover:border-slate-600 hover:bg-slate-900"
+                          'flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all duration-150 cursor-pointer',
+                          material === mat.id
+                            ? 'bg-white/12 border-[#dfc088]/70 text-white'
+                            : 'bg-black/30 border-white/8 text-slate-300 hover:border-white/25'
                         )}
                       >
-                        <div className={cn("w-6 h-6 rounded-full shadow-md", mat.color)} />
-                        <span className="text-xs font-serif tracking-wider text-slate-400">{mat.name}</span>
+                        <div className={cn('w-4 h-4 rounded-full shrink-0 border border-white/25', mat.color)} />
+                        <span className="text-xs font-sans font-medium truncate">{mat.name}</span>
                       </button>
                     ))}
                   </div>
                 </section>
 
-                {/* Background Selection */}
-                <section className="space-y-4">
-                  <div className="flex items-center gap-3 mb-1">
-                    <ImageIcon className="w-5 h-5 text-slate-400" />
-                    <h3 className="text-lg font-serif tracking-widest text-slate-300 uppercase">Environment</h3>
+                {/* Environment Backdrops */}
+                <section className="space-y-4 pt-4 border-t border-white/10">
+                  <div className="flex items-center gap-2">
+                    <ImageIcon className="w-4 h-4 text-[#dfc088]" />
+                    <h3 className="font-serif text-lg font-semibold text-[#f4efe6]">
+                      Environment
+                    </h3>
                   </div>
 
-                  {/* Environment Opacity Control */}
-                  <div className="bg-slate-950/40 p-4 rounded-xl border border-slate-800 space-y-2">
-                    <div className="flex justify-between items-center">
-                      <span className="text-xs font-serif uppercase tracking-wider text-slate-400">Backdrop Opacity</span>
-                      <span className="text-xs font-mono text-slate-300 font-bold bg-slate-900 px-2 py-0.5 rounded-md border border-slate-800">
-                        {Math.round(bgOpacity * 100)}%
-                      </span>
+                  {/* Opacity */}
+                  <div className="space-y-2">
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="font-sans text-slate-300">Backdrop Opacity</span>
+                      <span className="font-mono text-[#dfc088] tabular-nums">{Math.round(bgOpacity * 100)}%</span>
                     </div>
-                    <input 
+                    <input
                       type="range"
                       min="0"
                       max="1"
@@ -1384,79 +2245,87 @@ export default function App() {
                         setBgOpacity(val);
                         localStorage.setItem('arcane_dice_bg_opacity', String(val));
                       }}
-                      className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-slate-300 border-none outline-none focus:ring-1 focus:ring-slate-500"
+                      className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-[#dfc088]"
                     />
                   </div>
 
-                  {/* Environment Tint Control */}
-                  <div className="bg-slate-950/40 p-4 rounded-xl border border-slate-800 space-y-4">
-                    <span className="text-xs font-serif uppercase tracking-wider text-slate-400">Backdrop Tint</span>
-                    <div className="grid grid-cols-3 gap-2">
-                      {BACKGROUND_TINTS.map(tint => (
+                  {/* Atmospheric Tint */}
+                  <div className="space-y-2">
+                    <span className="text-xs font-sans text-slate-300 block">
+                      Backdrop Tint
+                    </span>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {BACKGROUND_TINTS.map((tint) => (
                         <button
                           key={tint.id}
                           onClick={() => {
+                            soundFx.click(soundEnabled);
                             setBgTint(tint.id);
                             localStorage.setItem('arcane_dice_bg_tint', tint.id);
                           }}
                           className={cn(
-                            "py-2 px-3 rounded-lg text-xs font-serif tracking-wider transition-all duration-300 border flex items-center justify-center gap-2",
-                            bgTint === tint.id 
-                              ? `bg-slate-800 text-slate-200 ${tint.border}`
-                              : "bg-slate-900/50 text-slate-400 border-slate-800 hover:bg-slate-900"
+                            'py-2 px-3 rounded-xl text-xs font-sans font-medium transition-all border flex items-center gap-2 cursor-pointer whitespace-nowrap',
+                            bgTint === tint.id
+                              ? 'bg-white/12 border-[#dfc088]/70 text-white'
+                              : 'bg-black/30 border-white/8 text-slate-300 hover:border-white/25'
                           )}
                         >
-                          <div className={cn("w-3 h-3 rounded-full border border-white/20", tint.bgClass)} />
-                          {tint.name}
+                          <div className={cn('w-3 h-3 rounded-full border border-white/25 shrink-0', tint.bgClass)} />
+                          <span className="truncate">{tint.name}</span>
                         </button>
                       ))}
                     </div>
                   </div>
 
-                  {/* Custom Background Upload & List */}
-                  <div className="bg-slate-950/40 p-4 rounded-xl border border-slate-800 space-y-3">
-                    <span className="text-xs font-serif uppercase tracking-wider text-slate-400 block">Custom Backdrops</span>
-                    
-                    <label className="flex flex-col items-center justify-center border border-dashed border-slate-700 hover:border-slate-500 rounded-xl p-4 cursor-pointer hover:bg-slate-900/40 transition-all group">
-                      <div className="flex flex-col items-center gap-1.5 text-center">
-                        <Upload className="w-5 h-5 text-slate-400 group-hover:text-slate-200 transition-colors" />
-                        <span className="text-xs text-slate-300 font-serif">Upload Image or GIF</span>
-                        <span className="text-[10px] text-slate-500 font-sans">GIF, PNG, JPG supported</span>
-                      </div>
-                      <input 
-                        type="file" 
-                        accept="image/*" 
-                        onChange={handleBgUpload} 
-                        className="hidden" 
-                      />
+                  {/* Custom Backdrops */}
+                  <div className="space-y-2.5">
+                    <span className="text-xs font-sans text-slate-300 block">
+                      Custom Backdrops
+                    </span>
+                    <label className="flex flex-col items-center justify-center border border-dashed border-white/20 hover:border-[#dfc088]/70 rounded-xl p-4 cursor-pointer bg-black/20 hover:bg-black/35 transition-all">
+                      <Upload className="w-4 h-4 text-[#dfc088] mb-1" />
+                      <span className="text-xs text-slate-200 font-sans font-medium">Upload Image or GIF</span>
+                      <span className="text-[11px] text-slate-400 mt-0.5">PNG, JPG, GIF supported</span>
+                      <input type="file" accept="image/*" onChange={handleBgUpload} className="hidden" />
                     </label>
+                    {uploadNotice && (
+                      <p className="text-xs text-rose-300">{uploadNotice}</p>
+                    )}
 
                     {customBgs.length > 0 && (
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        {customBgs.map(bg => (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {customBgs.map((bg) => (
                           <div
                             key={bg.id}
                             onClick={() => {
+                              soundFx.click(soundEnabled);
                               setBgImage(bg.url);
-                              localStorage.setItem('arcane_dice_bg_image', bg.url);
+                              try {
+                                localStorage.setItem('arcane_dice_bg_image', bg.url);
+                              } catch {
+                                // Ignore storage error
+                              }
                             }}
                             className={cn(
-                              "relative h-16 rounded-lg overflow-hidden border transition-all duration-300 cursor-pointer group flex items-center justify-center",
-                              bgImage === bg.url ? "border-slate-300 shadow-[0_0_10px_rgba(255,255,255,0.15)]" : "border-slate-800 hover:border-slate-600"
+                              'relative h-16 rounded-xl overflow-hidden border transition-all cursor-pointer group flex items-center justify-center',
+                              bgImage === bg.url
+                                ? 'border-[#dfc088]'
+                                : 'border-white/10 hover:border-white/30'
                             )}
                           >
-                            <div 
-                              className="absolute inset-0 bg-cover bg-center transition-transform duration-700 group-hover:scale-110"
+                            <div
+                              className="absolute inset-0 bg-cover bg-center transition-transform duration-500 group-hover:scale-105"
                               style={{ backgroundImage: `url(${bg.url})` }}
                             />
-                            <div className="absolute inset-0 bg-black/40 group-hover:bg-black/20 transition-colors" />
-                            <span className="relative z-10 px-2 text-center text-[10px] font-sans text-slate-200 font-medium truncate w-full drop-shadow">
+                            <div className="absolute inset-0 bg-black/45" />
+                            <span className="relative z-10 px-2 text-center text-xs text-slate-100 font-medium truncate w-full">
                               {bg.name}
                             </span>
                             <button
                               onClick={(e) => handleDeleteCustomBg(bg.id, e)}
-                              className="absolute top-1 right-1 z-20 p-1 bg-black/75 hover:bg-rose-500/90 text-slate-400 hover:text-white rounded-md transition-colors opacity-0 group-hover:opacity-100 shadow"
+                              className="absolute top-1 right-1 z-20 p-1 bg-black/80 hover:bg-rose-600 text-slate-300 hover:text-white rounded-md transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 cursor-pointer"
                               title="Delete Backdrop"
+                              aria-label={`Delete ${bg.name} backdrop`}
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -1466,27 +2335,33 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="space-y-3">
-                    <span className="text-xs font-serif uppercase tracking-wider text-slate-400 block px-1">Preset Environments</span>
-                    <div className="flex flex-col gap-3">
-                      {BACKGROUNDS.map(bg => (
+                  {/* Preset Environments */}
+                  <div className="space-y-2.5">
+                    <span className="text-xs font-sans text-slate-300 block">
+                      Preset Environments
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {BACKGROUNDS.map((bg) => (
                         <button
                           key={bg.id}
                           onClick={() => {
+                            soundFx.click(soundEnabled);
                             setBgImage(bg.url);
                             localStorage.setItem('arcane_dice_bg_image', bg.url);
                           }}
                           className={cn(
-                            "relative h-20 rounded-xl overflow-hidden border transition-all duration-300 group flex items-center justify-center",
-                            bgImage === bg.url ? "border-slate-300 shadow-[0_0_15px_rgba(255,255,255,0.2)]" : "border-slate-800 hover:border-slate-500"
+                            'relative h-16 rounded-xl overflow-hidden border transition-all group flex items-center justify-center cursor-pointer',
+                            bgImage === bg.url
+                              ? 'border-[#dfc088]'
+                              : 'border-white/10 hover:border-white/30'
                           )}
                         >
-                          <div 
-                            className="absolute inset-0 bg-cover bg-center transition-transform duration-700 group-hover:scale-110"
+                          <div
+                            className="absolute inset-0 bg-cover bg-center transition-transform duration-500 group-hover:scale-105"
                             style={{ backgroundImage: `url(${bg.url})` }}
                           />
-                          <div className="absolute inset-0 bg-black/50 group-hover:bg-black/30 transition-colors" />
-                          <span className="relative z-10 font-serif tracking-widest text-slate-200 font-bold drop-shadow-md">
+                          <div className="absolute inset-0 bg-black/45 group-hover:bg-black/30 transition-colors" />
+                          <span className="relative z-10 px-2 font-sans text-xs text-slate-100 font-medium truncate">
                             {bg.name}
                           </span>
                         </button>
@@ -1495,39 +2370,66 @@ export default function App() {
                   </div>
                 </section>
 
-                {/* Code Sanctum Section */}
-                <section className="pt-4 border-t border-slate-800/60">
-                  <div className="bg-indigo-950/20 border border-indigo-700/30 hover:border-indigo-500/50 rounded-2xl p-5 space-y-4 transition-all duration-300 shadow-lg">
-                    <div className="flex items-center gap-3">
-                      <div className="p-1.5 bg-indigo-500/10 border border-indigo-500/20 rounded-lg text-indigo-400">
-                        <Binary className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-semibold text-indigo-300 font-serif tracking-widest uppercase">Esoteric Code Sanctum</h3>
-                        <p className="text-[10px] text-slate-500 font-sans mt-0.5">Explore multiverse compilation algorithms & unlock esoteric dice skins.</p>
-                      </div>
+                {/* A2A Protocol & Equol Bridge */}
+                <section className="pt-4 border-t border-white/10 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <Network className="w-4 h-4 text-[#dfc088] shrink-0" />
+                    <div>
+                      <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
+                        A2A &amp; Equol (ایکول) Bridge
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Internal Table Agent &amp; D&amp;D Storytelling A2A Handoff
+                      </p>
                     </div>
-                    
-                    <button
-                      onClick={() => {
-                        setIsVaultOpen(true);
-                        setIsSettingsOpen(false);
-                      }}
-                      className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-500 active:scale-98 text-white rounded-xl text-xs font-semibold uppercase tracking-wider transition-all shadow-md flex items-center justify-center gap-2 border border-indigo-500/30"
-                    >
-                      <Terminal className="w-4 h-4" />
-                      Enter Code Sanctum
-                    </button>
                   </div>
+
+                  <button
+                    onClick={() => {
+                      soundFx.click(soundEnabled);
+                      setIsA2ABridgeOpen(true);
+                      setIsSettingsOpen(false);
+                    }}
+                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Network className="w-3.5 h-3.5 text-[#dfc088]" />
+                    Configure
+                  </button>
                 </section>
-                
+
+                {/* Code Sanctum */}
+                <section className="pt-4 border-t border-white/10 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <Binary className="w-4 h-4 text-[#dfc088] shrink-0" />
+                    <div>
+                      <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
+                        Esoteric Code Sanctum
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Unlock exclusive compiler dice finishes
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      soundFx.click(soundEnabled);
+                      setIsVaultOpen(true);
+                      setIsSettingsOpen(false);
+                    }}
+                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-white/15 text-xs font-sans font-medium text-white transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Terminal className="w-3.5 h-3.5 text-[#dfc088]" />
+                    Open
+                  </button>
+                </section>
               </div>
-            </motion.div>
+            </motion.aside>
           </>
         )}
       </AnimatePresence>
 
-      <ArcaneVault 
+      <ArcaneVault
         isOpen={isVaultOpen}
         onClose={() => setIsVaultOpen(false)}
         onApplySkin={(newMat) => {
@@ -1536,6 +2438,26 @@ export default function App() {
         currentMaterial={material}
       />
 
+      <A2ABridgeModal
+        isOpen={isA2ABridgeOpen}
+        onClose={() => setIsA2ABridgeOpen(false)}
+        tableSnapshot={tableSnapshot}
+        campaignState={campaignState}
+        onUpdateCampaignState={handleInternalUpdateScene}
+        pausedEquolTask={pausedEquolTask}
+        onSetPausedEquolTask={setPausedEquolTask}
+        agentCard={
+          internalAgentRef.current?.getAgentCard() ||
+          buildArcaneDiceAgentCard(
+            typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
+          )
+        }
+        onExecuteInternalAction={(action) =>
+          internalAgentRef.current
+            ? internalAgentRef.current.executeLocalAction(action)
+            : { ok: false }
+        }
+      />
     </div>
   );
 }

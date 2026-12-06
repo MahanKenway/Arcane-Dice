@@ -1,4 +1,17 @@
-export type DiceType = 'd4' | 'd6' | 'd8' | 'd10' | 'd12' | 'd20' | 'd100';
+export type DiceType = 'd2' | 'd3' | 'd4' | 'd6' | 'd8' | 'd10' | 'd12' | 'd20' | 'd100' | string;
+
+export interface RollAttestation {
+  rollId: string;
+  timestamp: string;
+  source: '3d-physics' | 'math-fallback';
+  notation: string;
+  rolls: number[];
+  modifier: number;
+  guidanceValue?: number;
+  total: number;
+  algorithm: 'SHA-256' | 'FNV-1a-fallback';
+  digest: string;
+}
 
 export interface RollResult {
   id: string;
@@ -12,10 +25,16 @@ export interface RollResult {
   isCriticalFailure?: boolean;
   advantageMode?: 'advantage' | 'disadvantage' | 'none';
   allDiceRolls?: { type: DiceType; value: number }[];
+  guidanceValue?: number;
+  dcTarget?: number | null;
+  dcPassed?: boolean;
+  checkLabel?: string;
+  attestation?: RollAttestation;
 }
 
 export const rollDice = (diceType: DiceType, count: number = 1, modifier: number = 0): RollResult => {
-  const sides = parseInt(diceType.substring(1), 10);
+  const numericPart = diceType.replace(/\D/g, '');
+  const sides = numericPart ? parseInt(numericPart, 10) : 20;
   const rolls: number[] = [];
   let total = modifier;
 
@@ -50,9 +69,6 @@ export const parseNotation = (notation: string): { count: number; type: DiceType
   const count = match[1] ? parseInt(match[1], 10) : 1;
   const type = match[2] as DiceType;
   const modifier = match[3] ? parseInt(match[3], 10) : 0;
-
-  const validTypes: DiceType[] = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'];
-  if (!validTypes.includes(type)) return null;
 
   return { count, type, modifier };
 };

@@ -1,0 +1,823 @@
+import type { RollAttestation, RollResult } from '../gameLogic';
+import type {
+  A2AAgentCard,
+  A2AArtifact,
+  A2AJsonRpcRequest,
+  A2AJsonRpcResponse,
+  A2AMessage,
+  A2APart,
+  A2ATask,
+  A2ATaskArtifactUpdateEvent,
+  A2ATaskState,
+  A2ATaskStatusUpdateEvent,
+  EquolConnectionConfig,
+} from './types';
+import {
+  DND_CONTEXT_MIME,
+  EQUOL_ROLL_RESULT_MIME,
+  buildArcaneDiceAgentCard,
+  createDefaultCampaignState,
+  createEquolA2AMessage,
+  createEquolRollResumeMessage,
+  lookupSrdRules,
+  parseEquolTaskDirectives,
+  resolveDndSkill,
+  type DndCampaignSharedState,
+  type DndQuestionDomain,
+  type DndTableSnapshot,
+  type EquolTaskDirectives,
+  type InternalAgentAction,
+  type UpdateScenePayload,
+} from './dndSchema';
+
+export interface InternalAgentBridgeHandlers {
+  getSnapshot: () => DndTableSnapshot;
+  getCampaignState: () => DndCampaignSharedState;
+  onPrepareCheck: (payload: Extract<InternalAgentAction, { type: 'prepare_check' }>['payload']) => void;
+  onTriggerRoll: (payload?: Extract<InternalAgentAction, { type: 'trigger_roll' }>['payload']) => void;
+  onUpdateScene: (payload: UpdateScenePayload) => void;
+}
+
+export interface EquolDispatchResult {
+  requestEnvelope: A2AJsonRpcRequest;
+  response: A2AJsonRpcResponse<A2ATask> | Record<string, unknown>;
+  extractedText: string;
+  extractedData: Array<Record<string, unknown>>;
+  task?: A2ATask;
+  directives: EquolTaskDirectives;
+}
+
+export interface EquolStreamProgress {
+  taskId?: string;
+  contextId?: string;
+  state: A2ATaskState;
+  partialText: string;
+  extractedData: Array<Record<string, unknown>>;
+}
+
+const EQUOL_CONFIG_STORAGE_KEY = 'arcane_dice_equol_a2a_config';
+const CAMPAIGN_STATE_STORAGE_KEY = 'arcane_dice_campaign_shared_state';
+
+export function loadEquolConfig(): EquolConnectionConfig {
+  try {
+    const raw = localStorage.getItem(EQUOL_CONFIG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          agentName: typeof parsed.agentName === 'string' ? parsed.agentName : 'Equol (ایکول)',
+          baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
+          rpcEndpoint: typeof parsed.rpcEndpoint === 'string' ? parsed.rpcEndpoint : '',
+          authToken: typeof parsed.authToken === 'string' ? parsed.authToken : '',
+          preferredLanguage:
+            parsed.preferredLanguage === 'en' || parsed.preferredLanguage === 'bilingual'
+              ? parsed.preferredLanguage
+              : 'fa',
+          includeTableContext: parsed.includeTableContext !== false,
+          includeRecentHistory: parsed.includeRecentHistory !== false,
+          useStreaming: parsed.useStreaming !== false,
+        };
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+
+  return {
+    agentName: 'Equol (ایکول)',
+    baseUrl: '',
+    rpcEndpoint: '',
+    authToken: '',
+    preferredLanguage: 'fa',
+    includeTableContext: true,
+    includeRecentHistory: true,
+    useStreaming: true,
+  };
+}
+
+export function saveEquolConfig(config: EquolConnectionConfig) {
+  try {
+    localStorage.setItem(EQUOL_CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadCampaignState(): DndCampaignSharedState {
+  try {
+    const raw = localStorage.getItem(CAMPAIGN_STATE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const def = createDefaultCampaignState();
+        return {
+          campaignTitle: typeof parsed.campaignTitle === 'string' ? parsed.campaignTitle : def.campaignTitle,
+          location: typeof parsed.location === 'string' ? parsed.location : def.location,
+          sceneTone:
+            parsed.sceneTone === 'exploration' ||
+            parsed.sceneTone === 'social' ||
+            parsed.sceneTone === 'combat' ||
+            parsed.sceneTone === 'mystery' ||
+            parsed.sceneTone === 'rest'
+              ? parsed.sceneTone
+              : def.sceneTone,
+          activeNpcs: Array.isArray(parsed.activeNpcs) ? parsed.activeNpcs.map(String) : def.activeNpcs,
+          currentBeat: typeof parsed.currentBeat === 'string' ? parsed.currentBeat : def.currentBeat,
+          recentBeats: Array.isArray(parsed.recentBeats) ? parsed.recentBeats.map(String).slice(0, 6) : [],
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : def.updatedAt,
+        };
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return createDefaultCampaignState();
+}
+
+export function saveCampaignState(state: DndCampaignSharedState) {
+  try {
+    localStorage.setItem(CAMPAIGN_STATE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota error
+  }
+}
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Computes a tamper-evident roll provenance digest (inspired by study-flamingo/agentic-dnd)
+ * so Equol can verify whether rolls came from the 3D physics stage vs math fallback.
+ */
+export async function computeRollAttestation(
+  roll: Pick<RollResult, 'id' | 'timestamp' | 'notation' | 'rolls' | 'modifier' | 'guidanceValue' | 'total'>,
+  source: '3d-physics' | 'math-fallback'
+): Promise<RollAttestation> {
+  const isoTimestamp = new Date(roll.timestamp).toISOString();
+  const canonical = JSON.stringify({
+    rollId: roll.id,
+    timestamp: isoTimestamp,
+    source,
+    notation: roll.notation,
+    rolls: roll.rolls,
+    modifier: roll.modifier,
+    guidanceValue: roll.guidanceValue ?? null,
+    total: roll.total,
+  });
+
+  if (typeof window !== 'undefined' && window.crypto?.subtle) {
+    try {
+      const encoded = new TextEncoder().encode(canonical);
+      const buf = await window.crypto.subtle.digest('SHA-256', encoded);
+      const hex = Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return {
+        rollId: roll.id,
+        timestamp: isoTimestamp,
+        source,
+        notation: roll.notation,
+        rolls: roll.rolls,
+        modifier: roll.modifier,
+        guidanceValue: roll.guidanceValue,
+        total: roll.total,
+        algorithm: 'SHA-256',
+        digest: hex,
+      };
+    } catch {
+      // Fallback if Web Crypto fails
+    }
+  }
+
+  return {
+    rollId: roll.id,
+    timestamp: isoTimestamp,
+    source,
+    notation: roll.notation,
+    rolls: roll.rolls,
+    modifier: roll.modifier,
+    guidanceValue: roll.guidanceValue,
+    total: roll.total,
+    algorithm: 'FNV-1a-fallback',
+    digest: fnv1aHex(canonical),
+  };
+}
+
+export function extractPartsSummary(parts: A2APart[] = []): {
+  text: string;
+  data: Array<Record<string, unknown>>;
+} {
+  const texts: string[] = [];
+  const data: Array<Record<string, unknown>> = [];
+
+  for (const part of parts) {
+    if ('text' in part && typeof part.text === 'string' && part.text.trim()) {
+      texts.push(part.text.trim());
+    }
+    if ('data' in part && part.data && typeof part.data === 'object') {
+      data.push(part.data as Record<string, unknown>);
+    }
+  }
+
+  return {
+    text: texts.join('\n\n'),
+    data,
+  };
+}
+
+export function extractResponseFromA2ATask(payload: unknown): {
+  task?: A2ATask;
+  extractedText: string;
+  extractedData: Array<Record<string, unknown>>;
+} {
+  if (!payload || typeof payload !== 'object') {
+    return { extractedText: '', extractedData: [] };
+  }
+
+  const rpc = payload as A2AJsonRpcResponse<A2ATask>;
+  const task = rpc.result && typeof rpc.result === 'object' ? rpc.result : undefined;
+  if (!task) {
+    return { extractedText: '', extractedData: [] };
+  }
+
+  const allParts: A2APart[] = [];
+  if (task.status?.message?.parts) {
+    allParts.push(...task.status.message.parts);
+  }
+  if (Array.isArray(task.artifacts)) {
+    for (const art of task.artifacts) {
+      if (Array.isArray(art.parts)) {
+        allParts.push(...art.parts);
+      }
+    }
+  }
+
+  const summary = extractPartsSummary(allParts);
+  return {
+    task,
+    extractedText: summary.text,
+    extractedData: summary.data,
+  };
+}
+
+export function resolveEquolEndpointUrl(config: EquolConnectionConfig): string {
+  return (
+    config.rpcEndpoint?.trim() ||
+    (config.baseUrl.trim() ? `${config.baseUrl.trim().replace(/\/$/, '')}/a2a` : '')
+  );
+}
+
+export async function discoverEquolAgentCard(
+  baseUrl: string,
+  authToken?: string
+): Promise<{ card: A2AAgentCard; discoveredAt: string; preferredRpcUrl: string }> {
+  const res = await fetch('/api/a2a/equol/discover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ baseUrl, authToken }),
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || `Discovery failed (${res.status})`);
+  }
+
+  const card = data.card as A2AAgentCard;
+  const preferredRpcUrl =
+    card.supportedInterfaces?.[0]?.url ||
+    card.url ||
+    `${baseUrl.replace(/\/$/, '')}/a2a`;
+
+  return {
+    card,
+    discoveredAt: data.discoveredAt,
+    preferredRpcUrl,
+  };
+}
+
+function makeRpcId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `rpc_${Date.now()}`;
+}
+
+async function dispatchA2AMessageBlocking(params: {
+  config: EquolConnectionConfig;
+  message: A2AMessage;
+}): Promise<EquolDispatchResult> {
+  const endpointUrl = resolveEquolEndpointUrl(params.config);
+  if (!endpointUrl) {
+    throw new Error('Equol endpoint URL is not configured.');
+  }
+
+  const requestEnvelope: A2AJsonRpcRequest = {
+    jsonrpc: '2.0',
+    id: makeRpcId(),
+    method: 'message/send',
+    params: {
+      message: params.message,
+      configuration: {
+        acceptedOutputModes: ['text/plain', 'application/json', DND_CONTEXT_MIME, EQUOL_ROLL_RESULT_MIME],
+        blocking: true,
+      },
+    },
+  };
+
+  const res = await fetch('/api/a2a/equol/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      endpointUrl,
+      authToken: params.config.authToken,
+      payload: requestEnvelope,
+    }),
+  });
+
+  const response = await res.json();
+  if (!res.ok) {
+    throw new Error(response?.error?.message || response?.error || `Equol A2A call failed (${res.status})`);
+  }
+  if (response?.error) {
+    throw new Error(response.error.message || 'Equol returned a JSON-RPC error.');
+  }
+
+  const extracted = extractResponseFromA2ATask(response);
+  const directives = parseEquolTaskDirectives(
+    extracted.task,
+    extracted.extractedText,
+    extracted.extractedData
+  );
+  return {
+    requestEnvelope,
+    response,
+    ...extracted,
+    directives,
+  };
+}
+
+async function dispatchA2AMessageStream(params: {
+  config: EquolConnectionConfig;
+  message: A2AMessage;
+  onProgress?: (progress: EquolStreamProgress) => void;
+  signal?: AbortSignal;
+}): Promise<EquolDispatchResult> {
+  const endpointUrl = resolveEquolEndpointUrl(params.config);
+  if (!endpointUrl) {
+    throw new Error('Equol endpoint URL is not configured.');
+  }
+
+  const requestEnvelope: A2AJsonRpcRequest = {
+    jsonrpc: '2.0',
+    id: makeRpcId(),
+    method: 'message/stream',
+    params: {
+      message: params.message,
+      configuration: {
+        acceptedOutputModes: ['text/plain', 'application/json', DND_CONTEXT_MIME, EQUOL_ROLL_RESULT_MIME],
+        blocking: false,
+      },
+    },
+  };
+
+  const res = await fetch('/api/a2a/equol/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      endpointUrl,
+      authToken: params.config.authToken,
+      payload: requestEnvelope,
+    }),
+    signal: params.signal,
+  });
+
+  if (!res.ok) {
+    const errPayload = await res.json().catch(() => ({}));
+    throw new Error(
+      errPayload?.error?.message || errPayload?.error || `Equol A2A stream failed (${res.status})`
+    );
+  }
+
+  if (!res.body) {
+    throw new Error('Streaming response body is empty.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const textChunks: string[] = [];
+  const dataChunks: Array<Record<string, unknown>> = [];
+  const artifactsById = new Map<string, A2AArtifact>();
+  const rawEvents: unknown[] = [];
+
+  let latestTaskId = params.message.taskId || '';
+  let latestContextId = params.message.contextId || '';
+  let latestState: A2ATaskState = 'working';
+  let latestStatusMessage: A2AMessage | undefined;
+  let fullTaskSnapshot: A2ATask | undefined;
+
+  const processEventJson = (jsonPayload: any) => {
+    rawEvents.push(jsonPayload);
+    if (jsonPayload?.error) {
+      throw new Error(jsonPayload.error.message || 'Equol stream returned JSON-RPC error.');
+    }
+
+    const result = jsonPayload?.result ?? jsonPayload;
+    if (!result || typeof result !== 'object') return;
+
+    // Case 1: Full Task object returned inside SSE or JSON fallback
+    if ('status' in result && 'id' in result && typeof (result as A2ATask).id === 'string') {
+      const taskObj = result as A2ATask;
+      fullTaskSnapshot = taskObj;
+      latestTaskId = taskObj.id;
+      latestContextId = taskObj.contextId || latestContextId;
+      latestState = taskObj.status?.state || latestState;
+      if (taskObj.status?.message) {
+        latestStatusMessage = taskObj.status.message;
+        const sum = extractPartsSummary(taskObj.status.message.parts);
+        if (sum.text) textChunks.push(sum.text);
+        if (sum.data.length) dataChunks.push(...sum.data);
+      }
+      if (Array.isArray(taskObj.artifacts)) {
+        for (const art of taskObj.artifacts) {
+          artifactsById.set(art.artifactId, art);
+          const sum = extractPartsSummary(art.parts);
+          if (sum.text) textChunks.push(sum.text);
+          if (sum.data.length) dataChunks.push(...sum.data);
+        }
+      }
+      return;
+    }
+
+    // Case 2: A2A TaskStatusUpdateEvent
+    if (
+      (result as A2ATaskStatusUpdateEvent).kind === 'status-update' ||
+      ('status' in result && 'taskId' in result)
+    ) {
+      const statusEvt = result as A2ATaskStatusUpdateEvent;
+      latestTaskId = statusEvt.taskId || latestTaskId;
+      latestContextId = statusEvt.contextId || latestContextId;
+      latestState = statusEvt.status?.state || latestState;
+      if (statusEvt.status?.message) {
+        latestStatusMessage = statusEvt.status.message;
+        const sum = extractPartsSummary(statusEvt.status.message.parts);
+        if (sum.text) textChunks.push(sum.text);
+        if (sum.data.length) dataChunks.push(...sum.data);
+      }
+      return;
+    }
+
+    // Case 3: A2A TaskArtifactUpdateEvent
+    if (
+      (result as A2ATaskArtifactUpdateEvent).kind === 'artifact-update' ||
+      ('artifact' in result && 'taskId' in result)
+    ) {
+      const artEvt = result as A2ATaskArtifactUpdateEvent;
+      latestTaskId = artEvt.taskId || latestTaskId;
+      latestContextId = artEvt.contextId || latestContextId;
+      const art = artEvt.artifact;
+      if (art) {
+        const existing = artifactsById.get(art.artifactId);
+        if (existing && artEvt.append) {
+          artifactsById.set(art.artifactId, {
+            ...existing,
+            parts: [...existing.parts, ...(art.parts || [])],
+            lastChunk: artEvt.lastChunk ?? art.lastChunk,
+          });
+        } else {
+          artifactsById.set(art.artifactId, art);
+        }
+        const sum = extractPartsSummary(art.parts);
+        if (sum.text) textChunks.push(sum.text);
+        if (sum.data.length) dataChunks.push(...sum.data);
+      }
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() || '';
+
+    for (const block of blocks) {
+      const lines = block.split(/\r?\n/);
+      const dataLines = lines
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trimStart());
+      if (dataLines.length === 0) continue;
+      const rawData = dataLines.join('\n').trim();
+      if (!rawData || rawData === '[DONE]') continue;
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        continue;
+      }
+      processEventJson(parsed);
+
+      params.onProgress?.({
+        taskId: latestTaskId || undefined,
+        contextId: latestContextId || undefined,
+        state: latestState,
+        partialText: textChunks.join('\n').trim(),
+        extractedData: [...dataChunks],
+      });
+    }
+  }
+
+  const finalTask: A2ATask | undefined =
+    fullTaskSnapshot ||
+    (latestTaskId
+      ? {
+          id: latestTaskId,
+          contextId: latestContextId || makeRpcId(),
+          status: {
+            state: latestState,
+            message: latestStatusMessage,
+            timestamp: new Date().toISOString(),
+          },
+          artifacts: Array.from(artifactsById.values()),
+        }
+      : undefined);
+
+  const extractedText = Array.from(new Set(textChunks)).join('\n\n').trim();
+  const directives = parseEquolTaskDirectives(finalTask, extractedText, dataChunks);
+
+  return {
+    requestEnvelope,
+    response: { streamEvents: rawEvents, assembledTask: finalTask },
+    extractedText,
+    extractedData: dataChunks,
+    task: finalTask,
+    directives,
+  };
+}
+
+export async function sendQueryToEquol(params: {
+  config: EquolConnectionConfig;
+  userQuery: string;
+  domain: DndQuestionDomain;
+  snapshot: DndTableSnapshot | null;
+  contextId?: string;
+  taskId?: string;
+  onProgress?: (progress: EquolStreamProgress) => void;
+  signal?: AbortSignal;
+}): Promise<EquolDispatchResult> {
+  const message = createEquolA2AMessage({
+    userQuery: params.userQuery,
+    domain: params.domain,
+    preferredLanguage: params.config.preferredLanguage || 'fa',
+    snapshot: params.snapshot,
+    includeTableContext: params.config.includeTableContext,
+    includeRecentHistory: params.config.includeRecentHistory,
+    contextId: params.contextId,
+    taskId: params.taskId,
+  });
+
+  if (params.config.useStreaming) {
+    return dispatchA2AMessageStream({
+      config: params.config,
+      message,
+      onProgress: params.onProgress,
+      signal: params.signal,
+    });
+  }
+
+  return dispatchA2AMessageBlocking({
+    config: params.config,
+    message,
+  });
+}
+
+export async function resumeEquolTaskWithRoll(params: {
+  config: EquolConnectionConfig;
+  taskId: string;
+  contextId: string;
+  roll: RollResult;
+  snapshot: DndTableSnapshot;
+  onProgress?: (progress: EquolStreamProgress) => void;
+  signal?: AbortSignal;
+}): Promise<EquolDispatchResult> {
+  const message = createEquolRollResumeMessage({
+    taskId: params.taskId,
+    contextId: params.contextId,
+    roll: params.roll,
+    snapshot: params.snapshot,
+    preferredLanguage: params.config.preferredLanguage || 'fa',
+  });
+
+  if (params.config.useStreaming) {
+    return dispatchA2AMessageStream({
+      config: params.config,
+      message,
+      onProgress: params.onProgress,
+      signal: params.signal,
+    });
+  }
+
+  return dispatchA2AMessageBlocking({
+    config: params.config,
+    message,
+  });
+}
+
+/**
+ * In-Browser Internal Agent ("ایجنت درونی"):
+ * Connects the React 3D Dice Tabletop directly to:
+ *  1) Express A2A JSON-RPC Server (/api/a2a/table-state & /api/a2a/table-events SSE)
+ *  2) window.__ARCANE_INTERNAL_AGENT__ programmatic API
+ *  3) CustomEvent ('arcane:a2a:request' -> 'arcane:a2a:response')
+ *  4) window.postMessage + BroadcastChannel('arcane-dice-a2a')
+ */
+export class ArcaneTableInternalAgent {
+  private handlers: InternalAgentBridgeHandlers;
+  private eventSource: EventSource | null = null;
+  private channel: BroadcastChannel | null = null;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  private boundCustomEvent: ((e: Event) => void) | null = null;
+  private boundMessageEvent: ((e: MessageEvent) => void) | null = null;
+
+  constructor(handlers: InternalAgentBridgeHandlers) {
+    this.handlers = handlers;
+  }
+
+  public updateHandlers(handlers: InternalAgentBridgeHandlers) {
+    this.handlers = handlers;
+  }
+
+  public getAgentCard(): A2AAgentCard {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    return buildArcaneDiceAgentCard(origin);
+  }
+
+  public executeLocalAction(action: InternalAgentAction): Record<string, unknown> {
+    switch (action.type) {
+      case 'get_context':
+        return {
+          ok: true,
+          snapshot: this.handlers.getSnapshot(),
+          campaignState: this.handlers.getCampaignState(),
+        };
+      case 'prepare_check':
+        this.handlers.onPrepareCheck(action.payload);
+        return {
+          ok: true,
+          applied: action.payload,
+          skillMetadata: action.payload.checkLabel
+            ? resolveDndSkill(action.payload.checkLabel)
+            : null,
+        };
+      case 'trigger_roll':
+        this.handlers.onTriggerRoll(action.payload);
+        return {
+          ok: true,
+          dispatched: action.payload || {},
+        };
+      case 'update_scene':
+        this.handlers.onUpdateScene(action.payload);
+        return {
+          ok: true,
+          campaignState: this.handlers.getCampaignState(),
+        };
+      case 'lookup_srd_rule':
+        return {
+          ok: true,
+          skill: resolveDndSkill(action.payload.query),
+          matches: lookupSrdRules(action.payload.query),
+        };
+    }
+  }
+
+  public pushSnapshot(snapshot: DndTableSnapshot) {
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+    }
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = null;
+      fetch('/api/a2a/table-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ snapshot }),
+      }).catch(() => {
+        // Offline / static hosting fallback: keep local in-browser channels active
+      });
+    }, 120);
+  }
+
+  public mount() {
+    if (typeof window === 'undefined') return;
+
+    // 1. Expose global in-page Internal Agent handle for Equol extensions/scripts
+    (window as any).__ARCANE_INTERNAL_AGENT__ = {
+      protocol: 'A2A/1.0',
+      getAgentCard: () => this.getAgentCard(),
+      getSnapshot: () => this.handlers.getSnapshot(),
+      getCampaignState: () => this.handlers.getCampaignState(),
+      setCampaignState: (patch: UpdateScenePayload) => this.handlers.onUpdateScene(patch),
+      executeAction: (action: InternalAgentAction) => this.executeLocalAction(action),
+    };
+
+    // 2. Subscribe to server SSE bridge so remote Equol A2A requests control the table
+    if (typeof EventSource !== 'undefined') {
+      try {
+        this.eventSource = new EventSource('/api/a2a/table-events');
+        this.eventSource.addEventListener('table-command', (evt: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            if (parsed?.action) {
+              this.executeLocalAction(parsed.action as InternalAgentAction);
+            }
+          } catch {
+            // Ignore malformed event data
+          }
+        });
+      } catch {
+        this.eventSource = null;
+      }
+    }
+
+    // 3. Same-origin BroadcastChannel bridge (for multi-tab Equol integration)
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.channel = new BroadcastChannel('arcane-dice-a2a');
+        this.channel.onmessage = (evt: MessageEvent) => {
+          const msg = evt.data;
+          if (!msg || msg.target !== 'arcane-internal-agent' || !msg.action) return;
+          const result = this.executeLocalAction(msg.action as InternalAgentAction);
+          this.channel?.postMessage({
+            source: 'arcane-internal-agent',
+            correlationId: msg.correlationId,
+            result,
+          });
+        };
+      } catch {
+        this.channel = null;
+      }
+    }
+
+    // 4. DOM CustomEvent bridge
+    this.boundCustomEvent = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (!detail?.action) return;
+      const result = this.executeLocalAction(detail.action as InternalAgentAction);
+      window.dispatchEvent(
+        new CustomEvent('arcane:a2a:response', {
+          detail: { correlationId: detail.correlationId, result },
+        })
+      );
+    };
+    window.addEventListener('arcane:a2a:request', this.boundCustomEvent);
+
+    // 5. Parent/Iframe postMessage bridge (same-origin or explicit A2A envelope)
+    this.boundMessageEvent = (e: MessageEvent) => {
+      const data = e.data;
+      if (!data || data.channel !== 'arcane-a2a-bridge' || !data.action) return;
+      const result = this.executeLocalAction(data.action as InternalAgentAction);
+      e.source?.postMessage(
+        {
+          channel: 'arcane-a2a-bridge',
+          correlationId: data.correlationId,
+          result,
+        },
+        { targetOrigin: e.origin === 'null' ? '*' : e.origin }
+      );
+    };
+    window.addEventListener('message', this.boundMessageEvent);
+  }
+
+  public unmount() {
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+    if (this.channel) {
+      this.channel.close();
+      this.channel = null;
+    }
+    if (typeof window !== 'undefined') {
+      if (this.boundCustomEvent) {
+        window.removeEventListener('arcane:a2a:request', this.boundCustomEvent);
+      }
+      if (this.boundMessageEvent) {
+        window.removeEventListener('message', this.boundMessageEvent);
+      }
+      if ((window as any).__ARCANE_INTERNAL_AGENT__) {
+        delete (window as any).__ARCANE_INTERNAL_AGENT__;
+      }
+    }
+  }
+}

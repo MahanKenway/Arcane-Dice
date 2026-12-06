@@ -1,9 +1,9 @@
-@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Playfair+Display:ital,wght@0,400;0,600;1,400&display=swap');
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Playfair Display", ui-serif, Georgia, serif;
-  --font-serif: "Cinzel", ui-serif, Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-mono: "JetBrains Mono", monospace;
 }
 
 @layer utilities {
@@ -13,6 +13,66 @@
   }
   .hide-scrollbar::-webkit-scrollbar {
     display: none;
+  }
+
+  /* True Spatial Liquid Glass Surfaces */
+  .liquid-glass-cartouche {
+    background:
+      radial-gradient(110% 75% at 50% 8%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 54%),
+      linear-gradient(170deg, rgba(22, 18, 34, 0.56) 0%, rgba(11, 9, 19, 0.68) 58%, rgba(16, 13, 27, 0.64) 100%);
+    backdrop-filter: blur(28px) saturate(165%) brightness(1.04);
+    -webkit-backdrop-filter: blur(28px) saturate(165%) brightness(1.04);
+    box-shadow:
+      0 32px 80px -18px rgba(0, 0, 0, 0.82),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      inset 0 -1px 0 rgba(201, 164, 97, 0.14);
+  }
+
+  .liquid-glass-pill {
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 48%, rgba(10, 9, 16, 0.42) 100%);
+    backdrop-filter: blur(26px) saturate(180%);
+    -webkit-backdrop-filter: blur(26px) saturate(180%);
+    box-shadow:
+      0 12px 34px -8px rgba(0, 0, 0, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  .liquid-glass-dock {
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.025) 45%, rgba(9, 8, 15, 0.58) 100%);
+    backdrop-filter: blur(32px) saturate(185%);
+    -webkit-backdrop-filter: blur(32px) saturate(185%);
+    box-shadow:
+      0 20px 50px -12px rgba(0, 0, 0, 0.72),
+      inset 0 1px 0 rgba(255, 255, 255, 0.26),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  .liquid-glass-card {
+    background:
+      linear-gradient(165deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.015) 40%, rgba(9, 8, 15, 0.62) 100%);
+    backdrop-filter: blur(22px) saturate(170%);
+    -webkit-backdrop-filter: blur(22px) saturate(170%);
+    box-shadow:
+      0 12px 30px -10px rgba(0, 0, 0, 0.6),
+      inset 0 1px 0 rgba(255, 255, 255, 0.2),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  .liquid-glass-drawer {
+    background:
+      linear-gradient(180deg, rgba(16, 15, 24, 0.82) 0%, rgba(9, 8, 14, 0.90) 100%);
+    backdrop-filter: blur(38px) saturate(175%);
+    -webkit-backdrop-filter: blur(38px) saturate(175%);
+    box-shadow:
+      -24px 0 70px rgba(0, 0, 0, 0.8),
+      inset 1px 0 0 rgba(255, 255, 255, 0.12);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -32,19 +92,17 @@
   animation: shake 0.5s cubic-bezier(.36,.07,.19,.97) both;
 }
 
-/* Custom retro terminal styles */
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .animate-shake {
+    animation: none;
+  }
 }
 
-.animate-blink {
-  animation: blink 1s step-end infinite;
-}
-
-/* CRT monitor screen background radial glow */
-.bg-radial-gradient {
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.15) 0%, rgba(0, 0, 0, 0.8) 100%);
+button:focus-visible,
+input:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid rgba(223, 192, 136, 0.78);
+  outline-offset: 2px;
 }
 
 /* Force 3D Dice Box Canvas to be full-screen and prevent cropping/clipping */
@@ -58,5 +116,3 @@
   pointer-events: none !important;
   z-index: 40 !important;
 }
-
-

@@ -3,23 +3,34 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Arcane Dice is a browser-based fantasy dice roller with physics dice, local campaign history, soundscapes, and customizable themes." />
-    <meta name="robots" content="index,follow,max-image-preview:large" />
-    <link rel="canonical" href="https://mahankenway.github.io/Arcane-Dice/" />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="Arcane Dice — Fantasy dice roller" />
-    <meta property="og:description" content="Roll physics dice, tune your tavern, and keep campaign history locally in Arcane Dice." />
-    <meta property="og:url" content="https://mahankenway.github.io/Arcane-Dice/" />
-    <meta name="twitter:card" content="summary" />
     <script>
-      // Suppress benign Vite WebSocket and HMR errors caused by disabled HMR on the platform
+      // 1. Provide safe getter/setter for window.fetch so Chrome extensions trying to wrap window.fetch do not throw TypeError
+      try {
+        let _nativeFetch = window.fetch ? window.fetch.bind(window) : undefined;
+        Object.defineProperty(window, 'fetch', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return _nativeFetch;
+          },
+          set(newFetch) {
+            _nativeFetch = newFetch;
+          }
+        });
+      } catch (e) {
+        // Non-blocking fallback
+      }
+
+      // 2. Suppress benign Vite WebSocket and third-party extension interceptor errors
       window.addEventListener('unhandledrejection', function(event) {
         const msg = event.reason ? (event.reason.message || event.reason.toString()) : '';
         if (msg && (
           msg.includes('WebSocket') ||
           msg.includes('websocket') ||
           msg.includes('closed without opened') ||
-          msg.includes('vite')
+          msg.includes('vite') ||
+          msg.includes('Cannot set property fetch') ||
+          msg.includes('chrome-extension')
         )) {
           event.preventDefault();
           event.stopPropagation();
@@ -27,12 +38,15 @@
       });
       window.addEventListener('error', function(event) {
         const msg = event.message || '';
-        if (msg && (
+        const src = event.filename || '';
+        if ((msg && (
           msg.includes('WebSocket') ||
           msg.includes('websocket') ||
           msg.includes('closed without opened') ||
-          msg.includes('vite')
-        )) {
+          msg.includes('vite') ||
+          msg.includes('Cannot set property fetch') ||
+          msg.includes('chrome-extension')
+        )) || (src && src.includes('chrome-extension'))) {
           event.preventDefault();
           event.stopPropagation();
         }
@@ -40,15 +54,14 @@
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="./arcane-favicon.svg" />
-    <title>Arcane Dice — Fantasy dice roller</title>
-    <script type="application/ld+json">
-      {"@context":"https://schema.org","@type":"WebApplication","name":"Arcane Dice","url":"https://mahankenway.github.io/Arcane-Dice/","applicationCategory":"GameApplication","operatingSystem":"Web browser","author":{"@type":"Person","name":"Mahan Tavakoli","url":"https://github.com/MahanKenway"}}
-    </script>
+    <meta name="description" content="Arcane Dice — Interactive 3D physics tabletop dice roller with Liquid Glass UI, Difficulty Class checks, Advantage, and custom finishes." />
+    <title>Arcane Dice</title>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
+

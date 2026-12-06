@@ -1,8 +1,9 @@
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, ThinkingLevel, GenerateVideosOperation, Modality } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, GenerateVideosOperation } from "@google/genai";
 import dotenv from "dotenv";
+import { createA2ARouter } from "./src/a2a/serverRouter";
 
 dotenv.config();
 
@@ -11,17 +12,23 @@ const PORT = 3000;
 
 app.use(express.json({ limit: "50mb" })); // for image uploads
 
-// Enable CORS for sandboxed iframe requests
+// Enable CORS for sandboxed iframe and cross-origin A2A Agent requests
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-goog-api-key");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, x-goog-api-key, X-A2A-Extensions, A2A-Version, X-Agent-Token"
+  );
   if (req.method === "OPTIONS") {
     res.sendStatus(200);
     return;
   }
   next();
 });
+
+// Mount A2A (Agent2Agent) Discovery, JSON-RPC Server, Tabletop SSE Bus & Equol Client Proxy
+app.use(createA2ARouter());
 
 // 1. Initialize Gemini Client
 const ai = new GoogleGenAI({

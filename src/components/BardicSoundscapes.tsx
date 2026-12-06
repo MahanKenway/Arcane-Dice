@@ -1,91 +1,175 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Music, Play, Pause, Upload, SkipBack, SkipForward, 
-  Volume2, VolumeX, Trash2
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Music,
+  Play,
+  Pause,
+  Upload,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+  Trash2,
 } from 'lucide-react';
 import { cn } from '../utils';
 
-interface Track {
+export interface Track {
   id: string;
   name: string;
   url: string;
 }
 
-export default function BardicSoundscapes() {
-  // Playlist states - loads custom tracks uploaded by the user from localStorage
-  const [tracks, setTracks] = useState<Track[]>(() => {
-    const saved = localStorage.getItem('bardic_custom_tracks');
+export interface BardicAudioState {
+  tracks: Track[];
+  currentTrack: Track | null;
+  isPlaying: boolean;
+  volume: number;
+  playbackRate: number;
+  isMuted: boolean;
+  progress: number;
+  duration: number;
+  errorMessage: string | null;
+  handlePlayPause: () => void;
+  handleNext: () => void;
+  handlePrev: () => void;
+  handleSeek: (time: number) => void;
+  handleLocalUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  selectTrack: (track: Track) => void;
+  removeTrack: (id: string, e: React.MouseEvent) => void;
+  setVolume: (v: number) => void;
+  setPlaybackRate: (r: number) => void;
+  toggleMute: () => void;
+}
+
+const STORAGE_KEY = 'bardic_custom_tracks';
+
+function loadInitialTracks(): Track[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
     if (!saved) return [];
-    try {
-      const parsed: Track[] = JSON.parse(saved);
-      // Filter out invalid session-only blob URLs from previous sessions
-      const valid = parsed.filter(t => t.url && !t.url.startsWith('blob:'));
-      if (valid.length !== parsed.length) {
-        localStorage.setItem('bardic_custom_tracks', JSON.stringify(valid));
-      }
-      return valid;
-    } catch {
-      return [];
+    const parsed = JSON.parse(saved);
+    if (!Array.isArray(parsed)) return [];
+    const valid = parsed.filter(
+      (t): t is Track =>
+        Boolean(t && typeof t.id === 'string' && typeof t.name === 'string' && typeof t.url === 'string' && !t.url.startsWith('blob:'))
+    );
+    if (valid.length !== parsed.length) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(valid));
     }
-  });
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+function persistNonBlobTracks(list: Track[]) {
+  try {
+    const persistable = list.filter((t) => !t.url.startsWith('blob:'));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(persistable));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function useBardicAudio(): BardicAudioState {
+  const [tracks, setTracks] = useState<Track[]>(() => loadInitialTracks());
   const [currentTrack, setCurrentTrack] = useState<Track | null>(() => {
-    const saved = localStorage.getItem('bardic_custom_tracks');
-    if (!saved) return null;
-    try {
-      const parsed: Track[] = JSON.parse(saved);
-      const valid = parsed.filter(t => t.url && !t.url.startsWith('blob:'));
-      return valid.length > 0 ? valid[0] : null;
-    } catch {
-      return null;
-    }
+    const initial = loadInitialTracks();
+    return initial.length > 0 ? initial[0] : null;
   });
-  
   const [isPlaying, setIsPlaying] = useState(false);
-  const [volume, setVolume] = useState(0.5);
-  const [playbackRate, setPlaybackRate] = useState(1.0);
+  const [volume, setVolumeState] = useState(0.5);
+  const [playbackRate, setPlaybackRateState] = useState(1.0);
   const [isMuted, setIsMuted] = useState(false);
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const tracksRef = useRef(tracks);
+  const currentTrackRef = useRef(currentTrack);
+  const isPlayingRef = useRef(isPlaying);
+  const volumeRef = useRef(volume);
+  const isMutedRef = useRef(isMuted);
+  const playbackRateRef = useRef(playbackRate);
+  const blobUrlsRef = useRef<Set<string>>(new Set());
 
-  // Synchronize tracks with localStorage
-  const saveTracks = (newTracks: Track[]) => {
-    setTracks(newTracks);
-    localStorage.setItem('bardic_custom_tracks', JSON.stringify(newTracks));
-  };
+  tracksRef.current = tracks;
+  currentTrackRef.current = currentTrack;
+  isPlayingRef.current = isPlaying;
+  volumeRef.current = volume;
+  isMutedRef.current = isMuted;
+  playbackRateRef.current = playbackRate;
 
-  // Sync Audio playback with currentTrack and isPlaying
+  const handleNext = useCallback(() => {
+    const list = tracksRef.current;
+    if (list.length <= 1) return;
+    const current = currentTrackRef.current;
+    const idx = current ? list.findIndex((t) => t.id === current.id) : -1;
+    const nextIdx = idx === -1 ? 0 : (idx + 1) % list.length;
+    setProgress(0);
+    setErrorMessage(null);
+    setCurrentTrack(list[nextIdx]);
+    setIsPlaying(true);
+  }, []);
+
+  const handlePrev = useCallback(() => {
+    const list = tracksRef.current;
+    if (list.length <= 1) return;
+    const current = currentTrackRef.current;
+    const idx = current ? list.findIndex((t) => t.id === current.id) : -1;
+    const prevIdx = idx <= 0 ? list.length - 1 : idx - 1;
+    setProgress(0);
+    setErrorMessage(null);
+    setCurrentTrack(list[prevIdx]);
+    setIsPlaying(true);
+  }, []);
+
+  // Sync Audio element with currentTrack without stale closures
   useEffect(() => {
     if (!currentTrack) {
       if (audioRef.current) {
         audioRef.current.pause();
+        audioRef.current.removeAttribute('src');
+        audioRef.current.load();
       }
+      setProgress(0);
+      setDuration(0);
       setIsPlaying(false);
       return;
     }
 
     if (!audioRef.current) {
-      audioRef.current = new Audio(currentTrack.url);
-    } else {
-      audioRef.current.src = currentTrack.url;
+      audioRef.current = new Audio();
     }
-
     const audio = audioRef.current;
-    audio.volume = isMuted ? 0 : volume;
-    audio.playbackRate = playbackRate;
+    audio.src = currentTrack.url;
+    audio.volume = isMutedRef.current ? 0 : volumeRef.current;
+    audio.playbackRate = playbackRateRef.current;
+    setErrorMessage(null);
 
-    const handleTimeUpdate = () => setProgress(audio.currentTime);
-    const handleDurationChange = () => setDuration(audio.duration || 0);
-    const handleEnded = () => handleNext();
+    const handleTimeUpdate = () => setProgress(audio.currentTime || 0);
+    const handleDurationChange = () =>
+      setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+    const handleEnded = () => {
+      if (tracksRef.current.length <= 1) {
+        setIsPlaying(false);
+        setProgress(0);
+      } else {
+        handleNext();
+      }
+    };
+    const handleAudioError = () => {
+      setIsPlaying(false);
+      setErrorMessage('Unable to play this audio file.');
+    };
 
     audio.addEventListener('timeupdate', handleTimeUpdate);
     audio.addEventListener('durationchange', handleDurationChange);
     audio.addEventListener('ended', handleEnded);
+    audio.addEventListener('error', handleAudioError);
 
-    if (isPlaying) {
-      audio.play().catch(err => {
-        console.warn('Playback blocked by browser autoplay policy:', err);
+    if (isPlayingRef.current) {
+      audio.play().catch(() => {
         setIsPlaying(false);
       });
     }
@@ -94,10 +178,10 @@ export default function BardicSoundscapes() {
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('durationchange', handleDurationChange);
       audio.removeEventListener('ended', handleEnded);
+      audio.removeEventListener('error', handleAudioError);
     };
-  }, [currentTrack]);
+  }, [currentTrack, handleNext]);
 
-  // Sync state modifications to current audio instance
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.volume = isMuted ? 0 : volume;
@@ -111,76 +195,99 @@ export default function BardicSoundscapes() {
   }, [playbackRate]);
 
   useEffect(() => {
-    if (!audioRef.current) return;
+    if (!audioRef.current || !currentTrack) return;
     if (isPlaying) {
-      audioRef.current.play().catch(err => {
-        console.warn('Playback block:', err);
+      audioRef.current.play().catch(() => {
         setIsPlaying(false);
       });
     } else {
       audioRef.current.pause();
     }
-  }, [isPlaying]);
+  }, [isPlaying, currentTrack]);
 
-  // Handle Play/Pause
-  const handlePlayPause = () => {
-    if (!currentTrack) return;
-    setIsPlaying(!isPlaying);
-  };
+  // Clean up audio element & blob URLs on root unmount
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute('src');
+        audioRef.current = null;
+      }
+      blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      blobUrlsRef.current.clear();
+    };
+  }, []);
 
-  // Previous & Next controls
-  const handleNext = () => {
-    if (tracks.length <= 1) return;
-    const idx = tracks.findIndex(t => t.id === currentTrack?.id);
-    const nextIdx = (idx + 1) % tracks.length;
-    setProgress(0);
-    setCurrentTrack(tracks[nextIdx]);
-    setIsPlaying(true);
-  };
+  const handlePlayPause = useCallback(() => {
+    if (!currentTrackRef.current) return;
+    setErrorMessage(null);
+    setIsPlaying((prev) => !prev);
+  }, []);
 
-  const handlePrev = () => {
-    if (tracks.length <= 1) return;
-    const idx = tracks.findIndex(t => t.id === currentTrack?.id);
-    const prevIdx = idx === 0 ? tracks.length - 1 : idx - 1;
-    setProgress(0);
-    setCurrentTrack(tracks[prevIdx]);
-    setIsPlaying(true);
-  };
-
-  const handleSeek = (time: number) => {
+  const handleSeek = useCallback((time: number) => {
     setProgress(time);
-    if (audioRef.current) {
+    if (audioRef.current && Number.isFinite(time)) {
       audioRef.current.currentTime = time;
     }
-  };
+  }, []);
 
-  // Custom Local File Uploads
-  const handleLocalUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLocalUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    const newUploaded: Track[] = (Array.from(files) as File[]).map(file => {
+    const audioFiles = (Array.from(files) as File[]).filter(
+      (file) => file.type.startsWith('audio/') || /\.(mp3|wav|ogg|flac|m4a|aac|webm)$/i.test(file.name)
+    );
+    e.target.value = '';
+
+    if (audioFiles.length === 0) {
+      setErrorMessage('Please choose a valid audio file (MP3, WAV, OGG, FLAC, M4A).');
+      return;
+    }
+
+    setErrorMessage(null);
+    const newUploaded: Track[] = audioFiles.map((file) => {
       const url = URL.createObjectURL(file);
+      blobUrlsRef.current.add(url);
       return {
-        id: `local_${Date.now()}_${Math.random()}`,
-        name: file.name.replace(/\.[^/.]+$/, ""),
-        url
+        id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name: file.name.replace(/\.[^/.]+$/, ''),
+        url,
       };
     });
 
-    const updatedTracks = [...tracks, ...newUploaded];
-    saveTracks(updatedTracks);
-    if (!currentTrack) {
+    const updatedTracks = [...tracksRef.current, ...newUploaded];
+    setTracks(updatedTracks);
+    persistNonBlobTracks(updatedTracks);
+
+    if (!currentTrackRef.current) {
       setCurrentTrack(newUploaded[0]);
     }
     setIsPlaying(true);
-  };
+  }, []);
 
-  const removeTrack = (id: string, e: React.MouseEvent) => {
+  const selectTrack = useCallback((track: Track) => {
+    setErrorMessage(null);
+    setProgress(0);
+    setCurrentTrack(track);
+    setIsPlaying(true);
+  }, []);
+
+  const removeTrack = useCallback((id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const updated = tracks.filter(t => t.id !== id);
-    saveTracks(updated);
-    if (currentTrack?.id === id) {
+    const target = tracksRef.current.find((t) => t.id === id);
+    if (target && target.url.startsWith('blob:')) {
+      URL.revokeObjectURL(target.url);
+      blobUrlsRef.current.delete(target.url);
+    }
+
+    const updated = tracksRef.current.filter((t) => t.id !== id);
+    setTracks(updated);
+    persistNonBlobTracks(updated);
+
+    if (currentTrackRef.current?.id === id) {
+      setProgress(0);
+      setDuration(0);
       if (updated.length > 0) {
         setCurrentTrack(updated[0]);
         setIsPlaying(true);
@@ -189,7 +296,71 @@ export default function BardicSoundscapes() {
         setIsPlaying(false);
       }
     }
+  }, []);
+
+  const setVolume = useCallback((v: number) => {
+    setVolumeState(v);
+    setIsMuted(false);
+  }, []);
+
+  const setPlaybackRate = useCallback((r: number) => {
+    setPlaybackRateState(r);
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => !prev);
+  }, []);
+
+  return {
+    tracks,
+    currentTrack,
+    isPlaying,
+    volume,
+    playbackRate,
+    isMuted,
+    progress,
+    duration,
+    errorMessage,
+    handlePlayPause,
+    handleNext,
+    handlePrev,
+    handleSeek,
+    handleLocalUpload,
+    selectTrack,
+    removeTrack,
+    setVolume,
+    setPlaybackRate,
+    toggleMute,
   };
+}
+
+interface BardicSoundscapesProps {
+  player?: BardicAudioState;
+}
+
+export default function BardicSoundscapes({ player: externalPlayer }: BardicSoundscapesProps) {
+  const internalPlayer = useBardicAudio();
+  const {
+    tracks,
+    currentTrack,
+    isPlaying,
+    volume,
+    playbackRate,
+    isMuted,
+    progress,
+    duration,
+    errorMessage,
+    handlePlayPause,
+    handleNext,
+    handlePrev,
+    handleSeek,
+    handleLocalUpload,
+    selectTrack,
+    removeTrack,
+    setVolume,
+    setPlaybackRate,
+    toggleMute,
+  } = externalPlayer ?? internalPlayer;
 
   const formatTime = (secs: number) => {
     if (isNaN(secs) || !isFinite(secs)) return '0:00';
@@ -199,81 +370,86 @@ export default function BardicSoundscapes() {
   };
 
   return (
-    <div className="bg-slate-950/60 p-5 rounded-2xl border border-slate-800/80 space-y-5">
+    <div className="bg-black/35 backdrop-blur-md p-5 rounded-2xl border border-[#c9a461]/25 space-y-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-amber-500/10 rounded-xl border border-amber-500/20">
-            <Music className="w-5 h-5 text-amber-400" />
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2 bg-[#c9a461]/12 rounded-xl border border-[#c9a461]/30 shrink-0">
+            <Music className="w-4 h-4 text-[#dfc088]" />
           </div>
-          <div>
-            <h3 className="text-md font-serif tracking-widest text-slate-200 uppercase font-bold flex items-center gap-2">
+          <div className="min-w-0">
+            <h3 className="text-xs font-serif tracking-[0.18em] text-[#f3dfb6] uppercase font-semibold">
               Bardic Soundscapes
             </h3>
-            <p className="text-[10px] text-slate-500 font-serif italic truncate max-w-[200px] md:max-w-[300px]">
+            <p className="text-xs text-slate-400 italic truncate max-w-[180px] sm:max-w-[240px]">
               {currentTrack ? currentTrack.name : 'No track selected'}
             </p>
           </div>
         </div>
 
         {/* Upload Button */}
-        <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 font-serif cursor-pointer transition-all hover:border-slate-700 shadow-md">
-          <Upload className="w-4 h-4 text-amber-400" />
+        <label className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/45 hover:bg-black/65 border border-[#c9a461]/30 hover:border-[#dfc088]/70 text-xs text-[#f3dfb6] font-serif cursor-pointer transition-all whitespace-nowrap shrink-0">
+          <Upload className="w-3.5 h-3.5 text-[#dfc088]" />
           <span>Upload Audio</span>
-          <input 
-            type="file" 
-            accept="audio/*" 
-            multiple 
-            onChange={handleLocalUpload} 
-            className="hidden" 
+          <input
+            type="file"
+            accept="audio/*"
+            multiple
+            onChange={handleLocalUpload}
+            className="hidden"
           />
         </label>
       </div>
 
+      {errorMessage && (
+        <p className="text-xs text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2">
+          {errorMessage}
+        </p>
+      )}
+
       {/* Main Track Manager & Player */}
-      <div className="space-y-4">
+      <div className="space-y-3.5">
         {/* Playlist Codex */}
-        <div className="bg-slate-950/80 p-3 rounded-xl border border-slate-900 flex flex-col min-h-[120px] max-h-[180px]">
-          <div className="flex items-center justify-between mb-2 pb-1 border-b border-slate-900">
-            <span className="text-[10px] text-slate-500 uppercase tracking-widest font-bold">Bardic Codex</span>
-            <span className="text-[9px] text-slate-600 font-mono">Custom Ambiance List</span>
+        <div className="bg-black/45 p-3 rounded-xl border border-white/10 flex flex-col min-h-[112px] max-h-[172px]">
+          <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-[#c9a461]/15">
+            <span className="text-[11px] text-[#dfc088]/80 font-serif uppercase tracking-[0.16em] font-semibold">
+              Bardic Codex
+            </span>
+            <span className="text-[11px] text-slate-400 font-mono">
+              Session Ambiance
+            </span>
           </div>
 
           {tracks.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center p-4">
-              <p className="text-[11px] text-slate-600 font-serif italic">
-                Codex is empty. Upload audio files to customize your campaign soundscapes!
+              <p className="text-xs text-slate-400 font-serif italic">
+                Codex is empty. Upload audio files to score your campaign.
               </p>
             </div>
           ) : (
             <div className="space-y-1 overflow-y-auto pr-1 flex-1 hide-scrollbar">
-              {tracks.map(track => (
+              {tracks.map((track) => (
                 <div
                   key={track.id}
-                  onClick={() => {
-                    setCurrentTrack(track);
-                    setIsPlaying(true);
-                  }}
+                  onClick={() => selectTrack(track)}
                   className={cn(
-                    "w-full text-left py-2 px-3 rounded-xl text-xs font-serif transition-all duration-300 border flex items-center justify-between gap-2 group cursor-pointer",
+                    'w-full text-left py-2 px-3 rounded-xl text-xs font-serif transition-all duration-200 border flex items-center justify-between gap-2 group cursor-pointer',
                     currentTrack?.id === track.id
-                      ? "bg-amber-500/10 text-amber-300 border-amber-500/30 font-bold"
-                      : "text-slate-400 hover:text-slate-200 border-transparent hover:bg-slate-900/40"
+                      ? 'bg-[#c9a461]/18 text-[#f6e2b7] border-[#dfc088]/55 font-semibold'
+                      : 'text-slate-300 hover:text-white border-transparent hover:bg-white/5'
                   )}
                 >
-                  <span className="truncate pr-1 text-[11px]">{track.name}</span>
+                  <span className="truncate pr-1">{track.name}</span>
                   <div className="flex items-center gap-2 shrink-0">
                     {currentTrack?.id === track.id && isPlaying && (
-                      <span className="flex gap-0.5 items-end h-3">
-                        <span className="w-0.5 bg-amber-400 rounded-full animate-[pulse_0.6s_infinite_alternate]" style={{ height: '40%' }} />
-                        <span className="w-0.5 bg-amber-400 rounded-full animate-[pulse_0.4s_infinite_alternate]" style={{ height: '80%' }} />
-                        <span className="w-0.5 bg-amber-400 rounded-full animate-[pulse_0.8s_infinite_alternate]" style={{ height: '50%' }} />
-                      </span>
+                      <Volume2 className="w-3.5 h-3.5 text-[#dfc088]" />
                     )}
-                    <button 
+                    <button
+                      type="button"
                       onClick={(e) => removeTrack(track.id, e)}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-600 hover:text-rose-400 rounded-md hover:bg-rose-500/10 transition-all duration-200"
+                      className="opacity-70 sm:opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-300 rounded-md hover:bg-rose-500/15 transition-all duration-200 cursor-pointer"
                       title="Remove track"
+                      aria-label="Remove track"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -285,50 +461,61 @@ export default function BardicSoundscapes() {
         </div>
 
         {/* Audio Controls Console */}
-        <div className="bg-slate-950/40 p-4 rounded-xl border border-slate-900 space-y-3">
+        <div className="bg-black/40 p-4 rounded-xl border border-white/10 space-y-3">
           {/* Progress Slider */}
-          <div className="space-y-1">
-            <div className="flex justify-between items-center text-[10px] font-mono text-slate-500">
+          <div className="space-y-1.5">
+            <div className="flex justify-between items-center text-[11px] font-mono text-slate-400 tabular-nums">
               <span>{formatTime(progress)}</span>
               <span>{formatTime(duration)}</span>
             </div>
             <input
               type="range"
               min="0"
-              max={duration || 100}
-              value={progress}
+              max={duration > 0 ? duration : 100}
+              value={Math.min(progress, duration > 0 ? duration : 100)}
               onChange={(e) => handleSeek(parseFloat(e.target.value))}
-              disabled={!currentTrack}
-              className="w-full h-1 bg-slate-900 rounded-lg appearance-none cursor-pointer accent-amber-500 disabled:opacity-35"
+              disabled={!currentTrack || duration <= 0}
+              aria-label="Audio playback progress"
+              className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-[#dfc088] disabled:opacity-35"
             />
           </div>
 
           {/* Controls Bar */}
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={handlePrev}
                 disabled={tracks.length <= 1}
-                className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800/80 text-slate-400 hover:text-slate-200 transition-colors disabled:opacity-40 disabled:hover:bg-slate-900"
+                className="p-2 rounded-xl bg-black/50 hover:bg-black/70 border border-[#c9a461]/20 hover:border-[#dfc088]/60 text-slate-300 hover:text-[#f6e2b7] transition-colors disabled:opacity-35 cursor-pointer"
                 title="Previous track"
+                aria-label="Previous track"
               >
                 <SkipBack className="w-4 h-4" />
               </button>
 
               <button
+                type="button"
                 onClick={handlePlayPause}
                 disabled={!currentTrack}
-                className="p-3 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold transition-all shadow-[0_0_15px_rgba(245,158,11,0.25)] flex items-center justify-center disabled:opacity-45"
+                className="p-2.5 rounded-full bg-gradient-to-b from-[#e8cb92] to-[#b58d46] hover:from-[#f6e2b7] hover:to-[#c9a461] text-[#110e1b] font-bold transition-all shadow-[0_0_16px_rgba(223,192,136,0.3)] flex items-center justify-center disabled:opacity-40 cursor-pointer"
                 title={isPlaying ? 'Pause' : 'Play'}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
               >
-                {isPlaying ? <Pause className="w-5 h-5 fill-slate-950" /> : <Play className="w-5 h-5 fill-slate-950 ml-0.5" />}
+                {isPlaying ? (
+                  <Pause className="w-4 h-4 fill-[#110e1b]" />
+                ) : (
+                  <Play className="w-4 h-4 fill-[#110e1b] ml-0.5" />
+                )}
               </button>
 
               <button
+                type="button"
                 onClick={handleNext}
                 disabled={tracks.length <= 1}
-                className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800/80 text-slate-400 hover:text-slate-200 transition-colors disabled:opacity-40 disabled:hover:bg-slate-900"
+                className="p-2 rounded-xl bg-black/50 hover:bg-black/70 border border-[#c9a461]/20 hover:border-[#dfc088]/60 text-slate-300 hover:text-[#f6e2b7] transition-colors disabled:opacity-35 cursor-pointer"
                 title="Next track"
+                aria-label="Next track"
               >
                 <SkipForward className="w-4 h-4" />
               </button>
@@ -336,12 +523,18 @@ export default function BardicSoundscapes() {
 
             {/* Volume control */}
             <div className="flex items-center gap-2">
-              <button 
-                onClick={() => setIsMuted(!isMuted)}
-                className="p-1.5 rounded bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 transition-colors"
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="p-1.5 rounded-lg bg-black/50 border border-[#c9a461]/20 text-slate-300 hover:text-[#f6e2b7] transition-colors cursor-pointer"
                 title={isMuted ? 'Unmute' : 'Mute'}
+                aria-label={isMuted ? 'Unmute' : 'Mute'}
               >
-                {isMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+                {isMuted ? (
+                  <VolumeX className="w-3.5 h-3.5 text-rose-300" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 text-[#dfc088]" />
+                )}
               </button>
               <input
                 type="range"
@@ -349,28 +542,29 @@ export default function BardicSoundscapes() {
                 max="1"
                 step="0.01"
                 value={volume}
-                onChange={(e) => {
-                  setVolume(parseFloat(e.target.value));
-                  setIsMuted(false);
-                }}
-                className="w-20 h-1 bg-slate-900 rounded-lg appearance-none cursor-pointer accent-amber-500"
+                onChange={(e) => setVolume(parseFloat(e.target.value))}
+                aria-label="Audio volume"
+                className="w-20 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-[#dfc088]"
               />
             </div>
           </div>
 
           {/* Playback speed selector */}
-          <div className="flex items-center justify-between pt-2 border-t border-slate-900 text-[10px] font-mono text-slate-500">
-            <span>Ambiance Speed / Tempo:</span>
+          <div className="flex items-center justify-between pt-2.5 border-t border-[#c9a461]/15 text-xs">
+            <span className="font-serif uppercase tracking-wider text-slate-400">
+              Tempo
+            </span>
             <div className="flex items-center gap-1.5">
-              {[0.75, 1.0, 1.25, 1.5].map(rate => (
+              {[0.75, 1.0, 1.25, 1.5].map((rate) => (
                 <button
+                  type="button"
                   key={rate}
                   onClick={() => setPlaybackRate(rate)}
                   className={cn(
-                    "px-1.5 py-0.5 rounded border text-[9px] transition-all",
-                    playbackRate === rate 
-                      ? "bg-amber-500/10 border-amber-500/30 text-amber-300 font-bold"
-                      : "border-slate-800 hover:border-slate-700 text-slate-400"
+                    'px-2 py-1 rounded-lg border text-[11px] font-mono tabular-nums transition-all cursor-pointer',
+                    playbackRate === rate
+                      ? 'bg-[#c9a461]/20 border-[#dfc088]/65 text-[#f6e2b7] font-semibold'
+                      : 'border-white/10 hover:border-[#c9a461]/40 text-slate-400 hover:text-slate-200'
                   )}
                 >
                   {rate}x

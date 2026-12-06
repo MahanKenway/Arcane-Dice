@@ -16,7 +16,7 @@ export const getNarrativeForRoll = (roll: number, max: number = 20): string => {
     return legendaries[Math.floor(Math.random() * legendaries.length)];
   }
 
-  const percentage = roll / max;
+  const percentage = max > 0 ? roll / max : 0.5;
 
   if (percentage <= 0.2) {
     const criticalFailures = [
