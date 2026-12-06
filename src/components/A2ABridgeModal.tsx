@@ -90,6 +90,7 @@ export default function A2ABridgeModal({
   onExecuteInternalAction,
 }: A2ABridgeModalProps) {
   const [activeTab, setActiveTab] = useState<'equol' | 'internal' | 'contract'>('equol');
+  const [showAdvancedConnection, setShowAdvancedConnection] = useState(false);
   const [config, setConfig] = useState<EquolConnectionConfig>(() => loadEquolConfig());
 
   const [discoveredCard, setDiscoveredCard] = useState<A2AAgentCard | null>(null);
@@ -494,13 +495,59 @@ export default function A2ABridgeModal({
             {/* Body */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-7 space-y-6 hide-scrollbar">
               {activeTab === 'equol' && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                <div className="space-y-5">
+                  <section className="relative overflow-hidden rounded-[24px] border border-[#dfc088]/25 bg-[radial-gradient(circle_at_88%_12%,rgba(223,192,136,.2),transparent_35%),linear-gradient(135deg,rgba(223,192,136,.11),rgba(255,255,255,.025)_48%,rgba(8,9,17,.34))] p-5 sm:p-6">
+                    <div className="pointer-events-none absolute -right-16 -top-20 h-48 w-48 rounded-full border border-[#dfc088]/10 shadow-[0_0_80px_rgba(223,192,136,.12)]" />
+                    <div className="relative flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+                      <div className="max-w-xl">
+                        <div className="mb-3 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[.22em] text-[#dfc088]/80">
+                          <Sparkles className="h-3.5 w-3.5" /> Companion layer
+                        </div>
+                        <h3 className="font-serif text-3xl leading-tight text-[#fff7e7] sm:text-4xl">
+                          Let Ikol hold the thread.
+                        </h3>
+                        <p className="mt-2 max-w-lg text-sm leading-relaxed text-slate-300/85">
+                          Send the live table context to your story agent, ask for a ruling or let it turn the last roll into the next scene.
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 rounded-2xl border border-white/10 bg-black/20 px-3 py-2.5">
+                        <span className={cn('h-2.5 w-2.5 rounded-full', discoveredCard ? 'bg-emerald-300 shadow-[0_0_12px_rgba(110,231,183,.8)]' : 'bg-amber-300')} />
+                        <div>
+                          <p className="text-[11px] font-semibold text-slate-200">{discoveredCard ? 'Agent discovered' : 'Not connected'}</p>
+                          <p className="text-[10px] text-slate-500">{discoveredCard?.name || 'Ready for discovery'}</p>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="relative mt-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {[
+                        ['01', 'Scene-aware', 'Shares the active table context'],
+                        ['02', 'Roll handoff', 'Pauses and resumes with real rolls'],
+                        ['03', 'Private by default', 'Token stays in this browser'],
+                      ].map(([number, title, detail]) => (
+                        <div key={number} className="rounded-2xl border border-white/10 bg-black/15 p-3">
+                          <span className="font-mono text-[10px] text-[#dfc088]/70">{number}</span>
+                          <p className="mt-1 text-xs font-semibold text-[#f6e2b7]">{title}</p>
+                          <p className="mt-1 text-[11px] leading-relaxed text-slate-500">{detail}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
                   {/* Left Column: Endpoint + Shared Scene State */}
                   <div className="space-y-5">
                     <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-3.5">
-                      <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
-                        01. Connect to Ikol Agent
-                      </h3>
+                      <div className="flex items-center justify-between gap-3">
+                        <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
+                          01. Connect to Ikol Agent
+                        </h3>
+                        <button
+                          onClick={() => setShowAdvancedConnection((value) => !value)}
+                          className="rounded-lg border border-white/10 px-2.5 py-1 text-[10px] text-slate-400 transition-colors hover:border-[#dfc088]/35 hover:text-[#f6e2b7]"
+                        >
+                          {showAdvancedConnection ? 'Simple view' : 'Advanced'}
+                        </button>
+                      </div>
                       <div className="space-y-2.5 text-xs">
                         <div>
                           <label className="block text-slate-400 mb-1">Ikol Base URL</label>
@@ -515,35 +562,39 @@ export default function A2ABridgeModal({
                           />
                         </div>
 
-                        <div>
-                          <label className="block text-slate-400 mb-1">
-                            JSON-RPC Endpoint (auto-filled by discovery or custom)
-                          </label>
-                          <input
-                            type="url"
-                            value={config.rpcEndpoint || ''}
-                            onChange={(e) =>
-                              setConfig((prev) => ({ ...prev, rpcEndpoint: e.target.value }))
-                            }
-                            placeholder="https://your-equol-host.example.com/a2a"
-                            className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 font-mono text-xs outline-none"
-                          />
-                        </div>
+                        {showAdvancedConnection && (
+                          <div className="space-y-2.5 rounded-xl border border-white/8 bg-black/15 p-2.5">
+                            <div>
+                              <label className="block text-slate-400 mb-1">
+                                JSON-RPC Endpoint (auto-filled by discovery or custom)
+                              </label>
+                              <input
+                                type="url"
+                                value={config.rpcEndpoint || ''}
+                                onChange={(e) =>
+                                  setConfig((prev) => ({ ...prev, rpcEndpoint: e.target.value }))
+                                }
+                                placeholder="https://your-equol-host.example.com/a2a"
+                                className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 font-mono text-xs outline-none"
+                              />
+                            </div>
 
-                        <div>
-                          <label className="block text-slate-400 mb-1">
-                            Bearer Token (optional, kept local in browser)
-                          </label>
-                          <input
-                            type="password"
-                            value={config.authToken || ''}
-                            onChange={(e) =>
-                              setConfig((prev) => ({ ...prev, authToken: e.target.value }))
-                            }
-                            placeholder="Optional authentication token"
-                            className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 font-mono text-xs outline-none"
-                          />
-                        </div>
+                            <div>
+                              <label className="block text-slate-400 mb-1">
+                                Bearer Token (optional, kept local in browser)
+                              </label>
+                              <input
+                                type="password"
+                                value={config.authToken || ''}
+                                onChange={(e) =>
+                                  setConfig((prev) => ({ ...prev, authToken: e.target.value }))
+                                }
+                                placeholder="Optional authentication token"
+                                className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 font-mono text-xs outline-none"
+                              />
+                            </div>
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-2 gap-2 pt-1">
                           <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
@@ -955,6 +1006,7 @@ export default function A2ABridgeModal({
                         </div>
                       )}
                     </section>
+                  </div>
                   </div>
                 </div>
               )}
