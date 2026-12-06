@@ -2385,16 +2385,18 @@ export default function App() {
                   </div>
                 </section>
 
-                {/* A2A Protocol & Equol Bridge */}
-                <section className="pt-4 border-t border-white/10 flex items-center justify-between gap-4">
+                {/* Ikol A2A Bridge */}
+                <section className="mt-2 rounded-2xl border border-[#dfc088]/20 bg-[linear-gradient(110deg,rgba(223,192,136,.09),rgba(255,255,255,.025))] p-3.5 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
-                    <Network className="w-4 h-4 text-[#dfc088] shrink-0" />
+                    <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#dfc088]/35 bg-[#dfc088]/10 text-[#dfc088] shrink-0">
+                      <Network className="w-4 h-4" />
+                    </div>
                     <div>
                       <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
-                        A2A &amp; Equol (ایکول) Bridge
+                        Ikol Table Link
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Internal Table Agent &amp; D&amp;D Storytelling A2A Handoff
+                        Connect your D&amp;D story agent without cluttering the table
                       </p>
                     </div>
                   </div>
@@ -2405,10 +2407,10 @@ export default function App() {
                       setIsA2ABridgeOpen(true);
                       setIsSettingsOpen(false);
                     }}
-                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="px-3.5 py-2 rounded-xl bg-[#dfc088]/15 hover:bg-[#dfc088]/25 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     <Network className="w-3.5 h-3.5 text-[#dfc088]" />
-                    Configure
+                    Open Ikol
                   </button>
                 </section>
 

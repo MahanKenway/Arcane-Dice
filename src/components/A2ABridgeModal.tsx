@@ -399,7 +399,7 @@ export default function A2ABridgeModal({
           aria-modal="true"
           aria-labelledby="a2a-bridge-title"
           onClick={(e) => e.stopPropagation()}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-[#05050a]/78 backdrop-blur-xl"
         >
           <motion.div
             initial={{ opacity: 0 }}
@@ -414,30 +414,35 @@ export default function A2ABridgeModal({
             animate={{ scale: 1, y: 0, opacity: 1 }}
             exit={{ scale: 0.96, y: 18, opacity: 0 }}
             transition={{ type: 'spring', damping: 28, stiffness: 330 }}
-            className="relative w-full max-w-5xl h-[88vh] flex flex-col liquid-glass-drawer border border-[#c9a461]/30 rounded-2xl overflow-hidden shadow-2xl z-10"
+            className="relative w-full max-w-6xl h-[min(900px,92vh)] flex flex-col bg-[linear-gradient(145deg,rgba(28,23,35,.98),rgba(10,11,20,.98))] border border-white/15 rounded-[28px] overflow-hidden shadow-[0_28px_100px_rgba(0,0,0,.7),0_0_80px_rgba(201,164,97,.08)] z-10"
           >
             {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4 bg-black/40 border-b border-[#c9a461]/20 shrink-0">
+            <div className="relative flex items-center justify-between px-5 sm:px-7 py-4 bg-white/[.035] border-b border-white/10 shrink-0">
+              <div className="pointer-events-none absolute inset-x-20 -top-20 h-32 bg-[#c9a461]/10 blur-3xl" />
               <div className="flex items-center gap-3 min-w-0">
-                <div className="p-2 bg-[#c9a461]/12 border border-[#c9a461]/30 rounded-xl text-[#dfc088] shrink-0">
+                <div className="relative flex h-11 w-11 items-center justify-center rounded-2xl border border-[#dfc088]/45 bg-[radial-gradient(circle_at_35%_25%,rgba(245,226,183,.34),rgba(201,164,97,.1)_45%,transparent_70%)] text-[#f5e3be] shadow-[0_0_24px_rgba(223,192,136,.12)] shrink-0">
                   <Network className="w-5 h-5" />
+                  <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#17131f] bg-emerald-400" />
                 </div>
                 <div className="min-w-0">
                   <h2
                     id="a2a-bridge-title"
                     className="text-lg sm:text-xl font-semibold font-serif text-[#f4efe6] tracking-wide truncate"
                   >
-                    A2A Protocol &amp; Equol Bridge
+                    Ikol Link <span className="text-[#dfc088]/65">·</span> Arcane Dice
                   </h2>
                   <p className="text-xs text-slate-400 truncate">
-                    Internal Table Agent · Shared Scene State · Attested Rolls · Equol (ایکول) Handoff
+                    A calm control room for your table agent, shared scene and roll handoff
                   </p>
                 </div>
+                <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/8 px-2.5 py-1 text-[10px] font-medium text-emerald-200 whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" /> A2A ready
+                </span>
               </div>
 
               <button
                 onClick={onClose}
-                className="p-2 rounded-full text-slate-400 hover:text-white hover:bg-white/8 transition-colors cursor-pointer shrink-0"
+                className="relative p-2.5 rounded-full border border-white/10 text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
                 aria-label="Close A2A Bridge"
               >
                 <X className="w-5 h-5" />
@@ -445,27 +450,27 @@ export default function A2ABridgeModal({
             </div>
 
             {/* Tabs */}
-            <div className="px-6 py-2.5 bg-black/25 border-b border-white/10 flex items-center gap-2 overflow-x-auto hide-scrollbar shrink-0">
+            <div className="px-4 sm:px-6 py-3 bg-black/15 border-b border-white/8 flex items-center gap-2 overflow-x-auto hide-scrollbar shrink-0">
               <button
                 onClick={() => setActiveTab('equol')}
                 className={cn(
-                  'px-3.5 py-1.5 rounded-full text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
+                  'px-3.5 py-2 rounded-xl text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
                   activeTab === 'equol'
-                    ? 'bg-[#c9a461]/22 border border-[#dfc088]/60 text-[#f6e2b7]'
-                    : 'border border-white/10 text-slate-400 hover:text-white hover:bg-white/5'
+                    ? 'bg-[#dfc088]/12 border border-[#dfc088]/45 text-[#f6e2b7] shadow-[0_4px_18px_rgba(201,164,97,.1)]'
+                    : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/6'
                 )}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                Equol Connector
+                Ikol Connector
               </button>
 
               <button
                 onClick={() => setActiveTab('internal')}
                 className={cn(
-                  'px-3.5 py-1.5 rounded-full text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
+                  'px-3.5 py-2 rounded-xl text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
                   activeTab === 'internal'
-                    ? 'bg-[#c9a461]/22 border border-[#dfc088]/60 text-[#f6e2b7]'
-                    : 'border border-white/10 text-slate-400 hover:text-white hover:bg-white/5'
+                    ? 'bg-[#dfc088]/12 border border-[#dfc088]/45 text-[#f6e2b7] shadow-[0_4px_18px_rgba(201,164,97,.1)]'
+                    : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/6'
                 )}
               >
                 <Cpu className="w-3.5 h-3.5" />
@@ -475,10 +480,10 @@ export default function A2ABridgeModal({
               <button
                 onClick={() => setActiveTab('contract')}
                 className={cn(
-                  'px-3.5 py-1.5 rounded-full text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
+                  'px-3.5 py-2 rounded-xl text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
                   activeTab === 'contract'
-                    ? 'bg-[#c9a461]/22 border border-[#dfc088]/60 text-[#f6e2b7]'
-                    : 'border border-white/10 text-slate-400 hover:text-white hover:bg-white/5'
+                    ? 'bg-[#dfc088]/12 border border-[#dfc088]/45 text-[#f6e2b7] shadow-[0_4px_18px_rgba(201,164,97,.1)]'
+                    : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/6'
                 )}
               >
                 <Code2 className="w-3.5 h-3.5" />
@@ -487,18 +492,18 @@ export default function A2ABridgeModal({
             </div>
 
             {/* Body */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-6 hide-scrollbar">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-7 space-y-6 hide-scrollbar">
               {activeTab === 'equol' && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
                   {/* Left Column: Endpoint + Shared Scene State */}
                   <div className="space-y-5">
                     <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-3.5">
                       <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
-                        01. Connect Your Equol (ایکول) Agent
+                        01. Connect to Ikol Agent
                       </h3>
                       <div className="space-y-2.5 text-xs">
                         <div>
-                          <label className="block text-slate-400 mb-1">Equol Base URL</label>
+                          <label className="block text-slate-400 mb-1">Ikol Base URL</label>
                           <input
                             type="url"
                             value={config.baseUrl}
@@ -600,7 +605,7 @@ export default function A2ABridgeModal({
                         className="w-full py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/16 border border-[#dfc088]/45 text-xs font-sans font-medium text-[#f6e2b7] flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
                       >
                         <Compass className="w-4 h-4" />
-                        {isDiscovering ? 'Discovering Agent Card...' : 'Discover Equol Agent Card'}
+                        {isDiscovering ? 'Discovering Agent Card...' : 'Discover Ikol Agent Card'}
                       </button>
 
                       {discoveryError && (
@@ -642,7 +647,7 @@ export default function A2ABridgeModal({
                         <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
                           02. Shared Scene &amp; Story Context
                         </h3>
-                        <span className="text-[11px] text-slate-400">Synced to Equol</span>
+                        <span className="text-[11px] text-slate-400">Synced to Ikol</span>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
@@ -782,7 +787,7 @@ export default function A2ABridgeModal({
                         <div className="p-3 rounded-xl bg-[#c9a461]/12 border border-[#dfc088]/45 space-y-2 text-xs">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-[#f6e2b7]">
-                              Input Required · Equol Requests Tabletop Roll
+                              Input Required · Ikol Requests Tabletop Roll
                             </span>
                             <span className="font-mono text-[11px] text-slate-400">
                               task: {pausedEquolTask.taskId.slice(0, 8)}
@@ -885,7 +890,7 @@ export default function A2ABridgeModal({
                         rows={3}
                         value={testQuery}
                         onChange={(e) => setTestQuery(e.target.value)}
-                        placeholder="Ask Equol a D&D 5e rule or storytelling question..."
+                        placeholder="Ask Ikol a D&D 5e rule or storytelling question..."
                         className="w-full p-3 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-sm text-slate-100 outline-none resize-none"
                       />
 
@@ -1197,7 +1202,7 @@ export default function A2ABridgeModal({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
-                          Equol Outbound A2A Request Envelope
+                          Ikol Outbound A2A Request Envelope
                         </h3>
                         <p className="text-xs text-slate-400">
                           Includes shared campaign state, SHA-256 roll attestation, resolved 5e skill metadata, and streaming/HITL extension declarations.
