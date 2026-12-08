@@ -1,8 +1,259 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    // 1. Global Safety Net: Deny all paths unless explicitly permitted below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Shared Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomSlug(id) {
+      return id is string && id.size() >= 1 && id.size() <= 48 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidVoicePrefs(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'micGainPercent', 'noiseGateEnabled',
+          'noiseGateThresholdDb', 'spatialAudioEnabled', 'codecPreset',
+          'pttEnabled', 'pttKey', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'micGainPercent', 'noiseGateEnabled',
+          'noiseGateThresholdDb', 'spatialAudioEnabled', 'codecPreset',
+          'pttEnabled', 'pttKey', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.micGainPercent is number &&
+        data.micGainPercent >= 0 &&
+        data.micGainPercent <= 200 &&
+        data.noiseGateEnabled is bool &&
+        data.noiseGateThresholdDb is number &&
+        data.noiseGateThresholdDb >= -75 &&
+        data.noiseGateThresholdDb <= -12 &&
+        data.spatialAudioEnabled is bool &&
+        data.codecPreset in ['speech', 'studio'] &&
+        data.pttEnabled is bool &&
+        data.pttKey is string &&
+        data.pttKey.size() >= 1 &&
+        data.pttKey.size() <= 16 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceRoom(data, roomId) {
+      return data.keys().hasAll(['roomId', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['roomId', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidRoomSlug(data.roomId) &&
+        data.roomId == roomId &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoicePeer(data, roomId, peerId) {
+      return data.keys().hasAll([
+          'roomId', 'peerId', 'ownerUid', 'name', 'color', 'role',
+          'voiceJoined', 'micMuted', 'isSpeaking', 'voiceChannel', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomId', 'peerId', 'ownerUid', 'name', 'color', 'role',
+          'voiceJoined', 'micMuted', 'isSpeaking', 'voiceChannel', 'updatedAt'
+        ]) &&
+        isValidRoomSlug(data.roomId) &&
+        data.roomId == roomId &&
+        isValidId(data.peerId) &&
+        data.peerId == peerId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 40 &&
+        data.color is string &&
+        data.color.size() >= 3 &&
+        data.color.size() <= 24 &&
+        data.role in ['gm', 'player'] &&
+        data.voiceJoined is bool &&
+        data.micMuted is bool &&
+        data.isSpeaking is bool &&
+        data.voiceChannel in ['main-hall', 'whisper-sanctum', 'tavern-lounge'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceSignal(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'fromPeerId', 'toPeerId', 'fromUid', 'toUid',
+          'kind', 'payload', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomId', 'fromPeerId', 'toPeerId', 'fromUid', 'toUid',
+          'kind', 'payload', 'createdAt'
+        ]) &&
+        isValidRoomSlug(data.roomId) &&
+        data.roomId == roomId &&
+        isValidId(data.fromPeerId) &&
+        isValidId(data.toPeerId) &&
+        isValidId(data.fromUid) &&
+        data.fromUid == request.auth.uid &&
+        isValidId(data.toUid) &&
+        data.kind in ['offer', 'answer', 'ice'] &&
+        data.payload is map &&
+        data.createdAt is timestamp &&
+        (
+          (
+            data.kind in ['offer', 'answer'] &&
+            data.payload.keys().hasAll(['type', 'sdp']) &&
+            data.payload.keys().hasOnly(['type', 'sdp']) &&
+            data.payload.type is string &&
+            data.payload.type.size() <= 16 &&
+            data.payload.sdp is string &&
+            data.payload.sdp.size() <= 16000
+          ) ||
+          (
+            data.kind == 'ice' &&
+            data.payload.keys().hasAll(['candidate', 'sdpMid', 'sdpMLineIndex']) &&
+            data.payload.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex']) &&
+            data.payload.candidate is string &&
+            data.payload.candidate.size() <= 1500 &&
+            data.payload.sdpMid is string &&
+            data.payload.sdpMid.size() <= 32 &&
+            data.payload.sdpMLineIndex is number
+          )
+        );
+    }
+
+    // 4. User Voice Studio Preferences (Strict Owner Isolation)
+    match /users/{userId}/voicePreferences/{prefId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(prefId);
+      allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(prefId) &&
+        isValidVoicePrefs(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(prefId) &&
+        isValidVoicePrefs(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'micGainPercent', 'noiseGateEnabled',
+          'noiseGateThresholdDb', 'spatialAudioEnabled', 'codecPreset',
+          'pttEnabled', 'pttKey', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(prefId);
+    }
+
+    // 5. Serverless WebRTC Signaling Rooms (No room listing; lookup by explicit room slug)
+    match /voiceRooms/{roomId} {
+      allow get: if isVerifiedUser() && isValidRoomSlug(roomId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidRoomSlug(roomId) &&
+        isValidVoiceRoom(incoming(), roomId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidRoomSlug(roomId) &&
+        isValidVoiceRoom(incoming(), roomId) &&
+        existing().createdByUid == request.auth.uid &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().roomId == existing().roomId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+      allow delete: if isVerifiedUser() &&
+        isValidRoomSlug(roomId) &&
+        existing().createdByUid == request.auth.uid;
+
+      // Active voice peers anchored to parent voiceRoom
+      match /peers/{peerId} {
+        allow get: if isVerifiedUser() &&
+          isValidRoomSlug(roomId) &&
+          isValidId(peerId) &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+        allow list: if isVerifiedUser() &&
+          existing().roomId == roomId &&
+          existing().voiceJoined is bool;
+        allow create: if isVerifiedUser() &&
+          isValidRoomSlug(roomId) &&
+          isValidId(peerId) &&
+          isValidVoicePeer(incoming(), roomId, peerId) &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+        allow update: if isVerifiedUser() &&
+          isValidRoomSlug(roomId) &&
+          isValidId(peerId) &&
+          isValidVoicePeer(incoming(), roomId, peerId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().roomId == existing().roomId &&
+          incoming().peerId == existing().peerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'color', 'role', 'voiceJoined', 'micMuted',
+            'isSpeaking', 'voiceChannel', 'updatedAt'
+          ]) &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+        allow delete: if isVerifiedUser() &&
+          isValidRoomSlug(roomId) &&
+          isValidId(peerId) &&
+          existing().ownerUid == request.auth.uid &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+      }
+
+      // Directed WebRTC SDP/ICE signaling packets (sender creates; recipient reads & cleans up)
+      match /signals/{signalId} {
+        allow get: if isVerifiedUser() &&
+          isValidRoomSlug(roomId) &&
+          isValidId(signalId) &&
+          (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid) &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+        allow list: if isVerifiedUser() &&
+          existing().roomId == roomId &&
+          existing().toUid == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidRoomSlug(roomId) &&
+          isValidId(signalId) &&
+          isValidVoiceSignal(incoming(), roomId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+        allow update: if false;
+        allow delete: if isVerifiedUser() &&
+          isValidRoomSlug(roomId) &&
+          isValidId(signalId) &&
+          (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid) &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+      }
     }
   }
 }

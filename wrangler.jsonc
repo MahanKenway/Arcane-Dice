@@ -1,0 +1,34 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "arcane-dice-table",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-04-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/ws/*", "/api/*", "/.well-known/*", "/a2a"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ARCANE_TABLE_ROOM",
+        "class_name": "ArcaneTableRoomDO"
+      },
+      {
+        "name": "ARCANE_ASSET_STORE",
+        "class_name": "ArcaneAssetDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ArcaneTableRoomDO", "ArcaneAssetDO"]
+    }
+  ]
+}

@@ -1,0 +1,2383 @@
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Compass,
+  Copy,
+  Dices,
+  Download,
+  Eye,
+  EyeOff,
+  Hand,
+  Heart,
+  Layers,
+  Lock,
+  MapPin,
+  Maximize2,
+  Mic,
+  MicOff,
+  MousePointer2,
+  PanelRightClose,
+  PanelRightOpen,
+  Pencil,
+  PhoneOff,
+  Plus,
+  Radio,
+  RotateCcw,
+  RotateCw,
+  Ruler,
+  Shield,
+  Trash2,
+  Undo2,
+  Unlock,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { cn } from '../utils';
+import { soundFx } from '../utils/soundFx';
+import type { RollResult, DiceType } from '../gameLogic';
+import ArcaneTableCanvas, {
+  type ArcaneTableCanvasHandle,
+  type TableBackdropSnapshot,
+} from './ArcaneTableCanvas';
+import LiquidGlassSurface, { LiquidGlassBackdropProvider } from './LiquidGlassSurface';
+import {
+  createStarterTokenFromPreset,
+  createUid,
+  DND_CONDITIONS,
+  PIN_CATEGORY_META,
+  prepareAndUploadTableImage,
+  STARTER_MAP_PRESETS,
+  STARTER_TOKEN_PRESETS,
+  type StarterTokenPreset,
+} from '../table/presets';
+import type {
+  DrawingToolKind,
+  FogBrushMode,
+  PinCategory,
+  TablePin,
+  TablePingEvent,
+  TableSharedRoll,
+  TableToken,
+  TableToolMode,
+  TokenCrop,
+  TokenShape,
+  VoiceChannelId,
+} from '../table/types';
+import {
+  getInitialRoomIdFromUrl,
+  loadLocalProfile,
+  saveLocalProfile,
+  useTableSync,
+  type TableLocalProfile,
+} from '../table/useTableSync';
+import { useWebRTCVoice } from '../table/useWebRTCVoice';
+import { VOICE_SOUNDBOARD_CUES } from '../table/voiceAudioEngine';
+import VoiceStudioPanel from './VoiceStudioPanel';
+
+interface ArcaneTableStudioProps {
+  isActive: boolean;
+  soundEnabled: boolean;
+  latestDiceRoll: RollResult | null;
+  onOpenDiceMode: () => void;
+}
+
+interface CustomTokenDraft {
+  name: string;
+  imageUrl: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  shape: TokenShape;
+  borderColor: string;
+  sizeUnits: number;
+  hpMax: number;
+  ac: number;
+  cropZoom: number;
+  cropOffsetX: number; // -40..40
+  cropOffsetY: number; // -40..40
+}
+
+const ACCENT_COLORS = ['#e5c17b', '#38bdf8', '#34d399', '#c084fc', '#fb923c', '#f43f5e'];
+const QUICK_ROLL_DICE: DiceType[] = ['d20', 'd12', 'd10', 'd8', 'd6', 'd4'];
+const HEX_CLIP_PATH = 'polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)';
+
+function computeTokenCrop(draft: CustomTokenDraft): TokenCrop | undefined {
+  if (!draft.naturalWidth || !draft.naturalHeight) return undefined;
+  const minSide = Math.min(draft.naturalWidth, draft.naturalHeight);
+  const cropSide = Math.max(24, minSide / Math.max(1, draft.cropZoom));
+  const maxShiftX = Math.max(0, (draft.naturalWidth - cropSide) / 2);
+  const maxShiftY = Math.max(0, (draft.naturalHeight - cropSide) / 2);
+  const centerX = draft.naturalWidth / 2 - (draft.cropOffsetX / 50) * maxShiftX;
+  const centerY = draft.naturalHeight / 2 - (draft.cropOffsetY / 50) * maxShiftY;
+  return {
+    x: Math.max(0, Math.min(draft.naturalWidth - cropSide, centerX - cropSide / 2)),
+    y: Math.max(0, Math.min(draft.naturalHeight - cropSide, centerY - cropSide / 2)),
+    width: cropSide,
+    height: cropSide,
+  };
+}
+
+export default function ArcaneTableStudio({
+  isActive,
+  soundEnabled,
+  latestDiceRoll,
+  onOpenDiceMode,
+}: ArcaneTableStudioProps) {
+  const canvasRef = useRef<ArcaneTableCanvasHandle | null>(null);
+  const fieldPrefix = useId();
+
+  const [roomId, setRoomId] = useState<string>(() => getInitialRoomIdFromUrl());
+  const [roomInput, setRoomInput] = useState<string>(() => getInitialRoomIdFromUrl());
+  const [profile, setProfile] = useState<TableLocalProfile>(() => loadLocalProfile());
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  const [toolMode, setToolMode] = useState<TableToolMode>('select');
+  const [drawingKind, setDrawingKind] = useState<DrawingToolKind>('brush');
+  const [drawingColor, setDrawingColor] = useState<string>('#e5c17b');
+  const [drawingStrokeWidth, setDrawingStrokeWidth] = useState<number>(4);
+  const [fogBrushMode, setFogBrushMode] = useState<FogBrushMode>('reveal');
+  const [fogBrushSize, setFogBrushSize] = useState<number>(110);
+  const [isGmView, setIsGmView] = useState<boolean>(() => profile.role === 'gm');
+
+  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [armedPreset, setArmedPreset] = useState<StarterTokenPreset>(STARTER_TOKEN_PRESETS[0]);
+  const [customTokenDraft, setCustomTokenDraft] = useState<CustomTokenDraft | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
+  const [activeTab, setActiveTab] = useState<'tokens' | 'map' | 'voice'>('tokens');
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(null);
+  const [activePings, setActivePings] = useState<TablePingEvent[]>([]);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
+  // Shared live backdrop state for dashersw/liquid-glass-js WebGL surfaces
+  const [backdropSnapshot, setBackdropSnapshot] = useState<{
+    canvas: HTMLCanvasElement | null;
+    viewportWidth: number;
+    viewportHeight: number;
+    originLeft: number;
+    originTop: number;
+    version: number;
+  }>({
+    canvas: null,
+    viewportWidth: 1200,
+    viewportHeight: 800,
+    originLeft: 0,
+    originTop: 0,
+    version: 0,
+  });
+
+  const handleBackdropSnapshot = useCallback((snap: TableBackdropSnapshot) => {
+    setBackdropSnapshot((prev) => ({
+      canvas: snap.canvas,
+      viewportWidth: snap.viewportWidth,
+      viewportHeight: snap.viewportHeight,
+      originLeft: snap.originLeft,
+      originTop: snap.originTop,
+      version: prev.version + 1,
+    }));
+  }, []);
+
+  const rtcSignalHandlerRef = useRef<(fromPeerId: string, signal: any) => void>(() => {});
+  const soundboardBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pingTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const [soundboardBanner, setSoundboardBanner] = useState<string | null>(null);
+  const [voiceSyncMeta, setVoiceSyncMeta] = useState<{
+    voiceJoined: boolean;
+    micMuted: boolean;
+    isSpeaking: boolean;
+    voiceChannel: VoiceChannelId;
+  }>({
+    voiceJoined: false,
+    micMuted: false,
+    isSpeaking: false,
+    voiceChannel: 'main-hall',
+  });
+
+  useEffect(() => {
+    return () => {
+      if (soundboardBannerTimerRef.current !== null) {
+        clearTimeout(soundboardBannerTimerRef.current);
+      }
+      pingTimersRef.current.forEach((t) => clearTimeout(t));
+      pingTimersRef.current.clear();
+    };
+  }, []);
+
+  // Clear selection when switching rooms so stale inspector overlays don't linger
+  useEffect(() => {
+    setSelectedTokenId(null);
+    setSelectedPinId(null);
+  }, [roomId]);
+
+  const showSoundboardBanner = useCallback((label: string) => {
+    setSoundboardBanner(label);
+    if (soundboardBannerTimerRef.current !== null) {
+      clearTimeout(soundboardBannerTimerRef.current);
+    }
+    soundboardBannerTimerRef.current = setTimeout(() => {
+      setSoundboardBanner(null);
+      soundboardBannerTimerRef.current = null;
+    }, 2800);
+  }, []);
+
+  const handleRemotePing = useCallback((ping: TablePingEvent) => {
+    setActivePings((prev) => [...prev.slice(-8), ping]);
+    const timer = setTimeout(() => {
+      pingTimersRef.current.delete(timer);
+      setActivePings((prev) => prev.filter((item) => item.id !== ping.id));
+    }, 1550);
+    pingTimersRef.current.add(timer);
+  }, []);
+
+  const sync = useTableSync({
+    roomId,
+    profile,
+    voiceState: voiceSyncMeta,
+    onRemotePing: handleRemotePing,
+    onWebRtcSignal: (fromPeerId, signal) => {
+      rtcSignalHandlerRef.current(fromPeerId, signal);
+    },
+    onSoundboardCue: (evt) => {
+      const cueMeta = VOICE_SOUNDBOARD_CUES.find((c) => c.id === evt.cueId);
+      showSoundboardBanner(`${evt.senderName}: ${cueMeta?.label || evt.cueId}`);
+    },
+  });
+
+  const voice = useWebRTCVoice({
+    roomId,
+    localPeerId: profile.peerId,
+    localPeerName: profile.name,
+    localPeerColor: profile.color,
+    localRole: profile.role,
+    apiHttpOrigin: sync.apiHttpOrigin,
+    wsConnected: sync.status === 'connected',
+    participants: sync.participants,
+    tokens: sync.roomState.tokens,
+    gridSizePx: sync.roomState.map.gridSizePx,
+    feetPerSquare: sync.roomState.map.feetPerSquare,
+    sendSignal: sync.sendWebRtcSignal,
+    onSoundboardTrigger: (channel, cueId) => {
+      const cueMeta = VOICE_SOUNDBOARD_CUES.find((c) => c.id === cueId);
+      showSoundboardBanner(`${profile.name}: ${cueMeta?.label || cueId}`);
+      sync.emitSoundboardCue(channel, cueId, profile.name);
+    },
+  });
+
+  useEffect(() => {
+    rtcSignalHandlerRef.current = voice.handleIncomingSignal;
+  }, [voice.handleIncomingSignal]);
+
+  useEffect(() => {
+    setVoiceSyncMeta({
+      voiceJoined: voice.voiceJoined,
+      micMuted: voice.micMuted,
+      isSpeaking: voice.isSpeaking,
+      voiceChannel: voice.voiceChannel,
+    });
+  }, [voice.voiceJoined, voice.micMuted, voice.isSpeaking, voice.voiceChannel]);
+
+  const updateProfile = useCallback((patch: Partial<TableLocalProfile>) => {
+    setProfile((prev) => {
+      const next = { ...prev, ...patch };
+      saveLocalProfile(next);
+      return next;
+    });
+  }, []);
+
+  const lastForwardedRollIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!latestDiceRoll || latestDiceRoll.id === lastForwardedRollIdRef.current) return;
+    lastForwardedRollIdRef.current = latestDiceRoll.id;
+    const shared: TableSharedRoll = {
+      id: latestDiceRoll.id,
+      senderName: profile.name,
+      senderColor: profile.color,
+      checkLabel: latestDiceRoll.checkLabel || 'Arcane Dice',
+      notation: latestDiceRoll.notation,
+      total: latestDiceRoll.total,
+      rolls: latestDiceRoll.rolls,
+      dcTarget: latestDiceRoll.dcTarget,
+      dcPassed: latestDiceRoll.dcPassed,
+      isCriticalSuccess: latestDiceRoll.isCriticalSuccess,
+      isCriticalFailure: latestDiceRoll.isCriticalFailure,
+      timestamp: latestDiceRoll.timestamp,
+    };
+    sync.broadcastRoll(shared);
+  }, [latestDiceRoll, profile.name, profile.color, sync.broadcastRoll]);
+
+  const handleQuickTableRoll = (dice: DiceType) => {
+    soundFx.rollStart(soundEnabled);
+    const sides = parseInt(dice.slice(1), 10);
+    const val = Math.floor(Math.random() * sides) + 1;
+    const isCrit = dice === 'd20' && val === 20;
+    const isFail = dice === 'd20' && val === 1;
+    const shared: TableSharedRoll = {
+      id: createUid('roll'),
+      senderName: profile.name,
+      senderColor: profile.color,
+      checkLabel: `Quick ${dice.toUpperCase()}`,
+      notation: `1${dice}`,
+      total: val,
+      rolls: [val],
+      isCriticalSuccess: isCrit,
+      isCriticalFailure: isFail,
+      timestamp: Date.now(),
+    };
+    sync.broadcastRoll(shared);
+    if (isCrit) soundFx.criticalSuccess(soundEnabled);
+    else if (isFail) soundFx.criticalFailure(soundEnabled);
+    else soundFx.click(soundEnabled);
+  };
+
+  const selectedToken = useMemo(
+    () => sync.roomState.tokens.find((t) => t.id === selectedTokenId) || null,
+    [sync.roomState.tokens, selectedTokenId]
+  );
+
+  const selectedPin = useMemo(
+    () => sync.roomState.pins.find((p) => p.id === selectedPinId) || null,
+    [sync.roomState.pins, selectedPinId]
+  );
+
+  // Keyboard shortcuts strictly scoped to active Arcane Table view
+  useEffect(() => {
+    if (!isActive) return;
+
+    const isEditable = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+      );
+    };
+
+    const pttBind = voice.pttKey.toLowerCase();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditable(e.target)) return;
+      const key = e.key === ' ' ? 'space' : e.key.toLowerCase();
+
+      if ((e.metaKey || e.ctrlKey) && key === 'z') {
+        e.preventDefault();
+        sync.undoDrawing();
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.metaKey && !e.ctrlKey) {
+        if (selectedToken && !selectedToken.locked) {
+          e.preventDefault();
+          sync.deleteToken(selectedToken.id);
+          setSelectedTokenId(null);
+          return;
+        }
+        if (selectedPin) {
+          e.preventDefault();
+          sync.deletePin(selectedPin.id);
+          setSelectedPinId(null);
+          return;
+        }
+      }
+
+      if (key === pttBind && voice.voiceJoined && voice.pttEnabled) {
+        if (!e.repeat) voice.setPttHeld(true);
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (key === 's') setToolMode('select');
+      else if (key === 'w') setToolMode('pan');
+      else if (key === 't') setToolMode('token');
+      else if (key === 'p') setToolMode('pin');
+      else if (key === 'm') setToolMode('measure');
+      else if (key === 'd') setToolMode('draw');
+      else if (key === 'f') setToolMode('fog');
+      else if (key === 'q') setToolMode('ping');
+      else if (key === 'escape') {
+        setToolMode('select');
+        setSelectedTokenId(null);
+        setSelectedPinId(null);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const key = e.key === ' ' ? 'space' : e.key.toLowerCase();
+      if (key === pttBind && voice.pttEnabled) {
+        voice.setPttHeld(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [
+    isActive,
+    voice.voiceJoined,
+    voice.pttEnabled,
+    voice.pttKey,
+    voice.setPttHeld,
+    selectedToken,
+    selectedPin,
+    sync.deleteToken,
+    sync.deletePin,
+    sync.undoDrawing,
+  ]);
+
+  const handleSelectToken = useCallback((tokenId: string | null) => {
+    setSelectedTokenId(tokenId);
+    if (tokenId) setSelectedPinId(null);
+  }, []);
+
+  const handleSelectPin = useCallback((pinId: string | null) => {
+    setSelectedPinId(pinId);
+    if (pinId) setSelectedTokenId(null);
+  }, []);
+
+  const buildTokenFromArmedSource = (x: number, y: number): TableToken => {
+    if (customTokenDraft && customTokenDraft.imageUrl) {
+      return {
+        id: createUid('tok'),
+        name: customTokenDraft.name.trim() || 'Hero',
+        x,
+        y,
+        sizeUnits: customTokenDraft.sizeUnits,
+        rotation: 0,
+        shape: customTokenDraft.shape,
+        imageUrl: customTokenDraft.imageUrl,
+        crop: computeTokenCrop(customTokenDraft),
+        borderColor: customTokenDraft.borderColor,
+        hpCurrent: customTokenDraft.hpMax,
+        hpMax: customTokenDraft.hpMax,
+        ac: customTokenDraft.ac,
+        elevationFt: 0,
+        auraRadiusFt: 0,
+        auraColor: 'rgba(223, 192, 136, 0.16)',
+        conditions: [],
+        locked: false,
+        hiddenFromPlayers: false,
+        ownerPeerId: profile.peerId,
+      };
+    }
+    return createStarterTokenFromPreset(armedPreset, x, y, profile.peerId);
+  };
+
+  const handlePlaceTokenAt = useCallback(
+    (x: number, y: number) => {
+      soundFx.click(soundEnabled);
+      const token = buildTokenFromArmedSource(x, y);
+      sync.upsertToken(token);
+      setSelectedTokenId(token.id);
+      setSelectedPinId(null);
+      setToolMode('select');
+    },
+    [armedPreset, customTokenDraft, profile.peerId, soundEnabled, sync.upsertToken]
+  );
+
+  const handlePlacePinAt = useCallback(
+    (x: number, y: number) => {
+      soundFx.click(soundEnabled);
+      const newPin: TablePin = {
+        id: createUid('pin'),
+        x,
+        y,
+        title: 'New Map Pin',
+        notes: '',
+        category: 'lore',
+        color: PIN_CATEGORY_META.lore.color,
+        gmOnly: false,
+        createdBy: profile.name,
+        updatedAt: Date.now(),
+      };
+      sync.upsertPin(newPin);
+      setSelectedPinId(newPin.id);
+      setSelectedTokenId(null);
+      setToolMode('select');
+    },
+    [profile.name, soundEnabled, sync.upsertPin]
+  );
+
+  const handleUploadBattlemap = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadNotice(null);
+    try {
+      const processed = await prepareAndUploadTableImage(
+        file,
+        2400,
+        0.85,
+        sync.apiHttpOrigin
+      );
+      const cleanName = file.name.replace(/\.[^.]+$/, '') || 'Custom Battlemap';
+      sync.updateMap({
+        id: createUid('map'),
+        name: cleanName,
+        imageUrl: processed.imageUrl,
+        width: processed.width,
+        height: processed.height,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 1,
+      });
+      setTimeout(() => canvasRef.current?.fitToMap(), 60);
+    } catch (err) {
+      setUploadNotice(err instanceof Error ? err.message : 'Failed to upload battlemap.');
+    }
+  };
+
+  const handleUploadCustomTokenImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadNotice(null);
+    try {
+      const processed = await prepareAndUploadTableImage(
+        file,
+        600,
+        0.88,
+        sync.apiHttpOrigin
+      );
+      const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'Custom Hero';
+      setCustomTokenDraft({
+        name: cleanName,
+        imageUrl: processed.imageUrl,
+        naturalWidth: processed.width,
+        naturalHeight: processed.height,
+        shape: 'circle',
+        borderColor: profile.color || '#e5c17b',
+        sizeUnits: 1,
+        hpMax: 30,
+        ac: 15,
+        cropZoom: 1,
+        cropOffsetX: 0,
+        cropOffsetY: 0,
+      });
+    } catch (err) {
+      setUploadNotice(err instanceof Error ? err.message : 'Failed to process token image.');
+    }
+  };
+
+  const handleExportRoomSnapshot = () => {
+    try {
+      const blob = new Blob([JSON.stringify(sync.roomState, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${roomId}.arcane-table.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+    } catch {
+      setUploadNotice('Could not export room snapshot.');
+    }
+  };
+
+  const handleImportRoomSnapshot = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || !parsed.map) {
+        setUploadNotice('Invalid Arcane Table snapshot file.');
+        return;
+      }
+      sync.importRoomSnapshot(parsed);
+      setTimeout(() => canvasRef.current?.fitToMap(), 80);
+    } catch {
+      setUploadNotice('Could not parse selected snapshot JSON.');
+    }
+  };
+
+  const handleCopyInviteLink = async () => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('mode', 'table');
+      url.searchParams.set('room', roomId);
+      await navigator.clipboard.writeText(url.toString());
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleJoinRoomSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = roomInput.trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48);
+    if (!cleaned) return;
+    setRoomId(cleaned);
+    setRoomInput(cleaned);
+  };
+
+  const visiblePeersCount = Math.max(1, voice.effectiveVoiceParticipants.length);
+  const voicePeersCount = voice.effectiveVoiceParticipants.filter((p) => p.voiceJoined).length;
+
+  const toolButtons: {
+    id: TableToolMode;
+    label: string;
+    shortcut: string;
+    icon: React.ReactNode;
+  }[] = [
+    { id: 'select', label: 'Select', shortcut: 'S', icon: <MousePointer2 className="w-4 h-4" /> },
+    { id: 'pan', label: 'Pan Map', shortcut: 'W', icon: <Hand className="w-4 h-4" /> },
+    { id: 'token', label: 'Place Token', shortcut: 'T', icon: <UserPlus className="w-4 h-4" /> },
+    { id: 'pin', label: 'Drop Pin', shortcut: 'P', icon: <MapPin className="w-4 h-4" /> },
+    { id: 'measure', label: 'Measure', shortcut: 'M', icon: <Ruler className="w-4 h-4" /> },
+    { id: 'draw', label: 'Draw / AoE', shortcut: 'D', icon: <Pencil className="w-4 h-4" /> },
+    { id: 'fog', label: 'Fog of War', shortcut: 'F', icon: <EyeOff className="w-4 h-4" /> },
+    { id: 'ping', label: 'Ping', shortcut: 'Q', icon: <Radio className="w-4 h-4" /> },
+  ];
+
+  return (
+    <LiquidGlassBackdropProvider snapshot={backdropSnapshot}>
+      <div className="relative w-full h-[calc(100dvh-64px)] overflow-hidden bg-[#07060d] select-none">
+        {/* Konva 7-Layer Tactical VTT Canvas */}
+        <ArcaneTableCanvas
+          canvasRef={canvasRef}
+          isActive={isActive}
+          roomState={sync.roomState}
+          toolMode={toolMode}
+          drawingKind={drawingKind}
+          drawingColor={drawingColor}
+          drawingStrokeWidth={drawingStrokeWidth}
+          fogBrushMode={fogBrushMode}
+          fogBrushSize={fogBrushSize}
+          isGmView={isGmView}
+          localPeerId={profile.peerId}
+          localPeerName={profile.name}
+          localPeerColor={profile.color}
+          selectedTokenId={selectedTokenId}
+          selectedPinId={selectedPinId}
+          activePings={activePings}
+          participants={voice.effectiveVoiceParticipants}
+          remoteCursors={sync.remoteCursors}
+          onSelectToken={handleSelectToken}
+          onSelectPin={handleSelectPin}
+          onPlaceTokenAt={handlePlaceTokenAt}
+          onPlacePinAt={handlePlacePinAt}
+          onMoveToken={sync.moveToken}
+          onMovePin={sync.upsertPin}
+          onAddDrawing={sync.addDrawing}
+          onAddFogShape={sync.addFogShape}
+          onEmitPing={sync.emitPing}
+          onEmitCursor={sync.emitCursor}
+          onZoomChange={setZoomPercent}
+          onCursorCoordsChange={setCursorCoords}
+          onBackdropSnapshot={handleBackdropSnapshot}
+        />
+
+        {/* Compact Active Voice Strip (dashersw/liquid-glass-js WebGL Surface) */}
+        {voice.voiceJoined && (activeTab !== 'voice' || !drawerOpen) && (
+          <LiquidGlassSurface
+            borderRadius={8}
+            tintOpacity={0.8}
+            className="hidden sm:flex absolute top-3 start-1/2 -translate-x-1/2 z-20 px-3 py-1.5 items-center gap-2.5 text-xs"
+          >
+            <span className="font-mono text-[11px] text-emerald-300 whitespace-nowrap">
+              {voice.isSpeaking ? 'Speaking' : voice.rawMuted ? 'Muted' : 'Voice Live'}
+            </span>
+            <span aria-hidden="true" className="w-px h-3.5 bg-white/15" />
+            <span className="font-sans text-slate-200 whitespace-nowrap">
+              {voice.voiceChannel === 'whisper-sanctum'
+                ? 'Whisper'
+                : voice.voiceChannel === 'tavern-lounge'
+                ? 'Tavern'
+                : 'Main Hall'}
+            </span>
+            <button
+              type="button"
+              onClick={() => voice.setMicMuted(!voice.rawMuted)}
+              className={cn(
+                'px-2 py-0.5 rounded border cursor-pointer flex items-center gap-1 whitespace-nowrap transition-colors',
+                voice.rawMuted
+                  ? 'bg-rose-900/45 border-rose-400/50 text-rose-100'
+                  : 'bg-white/[0.08] border-white/15 text-slate-100'
+              )}
+              title="Toggle Microphone"
+            >
+              {voice.rawMuted ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+              <span>{voice.rawMuted ? 'Muted' : 'Mic'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerOpen(true);
+                setActiveTab('voice');
+              }}
+              className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] border border-white/12 text-[#f5e3be] cursor-pointer whitespace-nowrap transition-colors"
+            >
+              Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => voice.leaveVoice()}
+              className="p-1 rounded bg-rose-900/40 hover:bg-rose-800/60 border border-rose-400/45 text-rose-200 cursor-pointer transition-colors"
+              title="Leave Voice"
+              aria-label="Leave Voice"
+            >
+              <PhoneOff className="w-3 h-3" />
+            </button>
+          </LiquidGlassSurface>
+        )}
+
+        {/* Left Drafting Tool Rail (dashersw/liquid-glass-js WebGL Surface) */}
+        <LiquidGlassSurface
+          as="aside"
+          borderRadius={10}
+          tintOpacity={0.82}
+          aria-label="Arcane Table canvas tools"
+          className="absolute start-3 sm:start-4 top-3 z-20 flex flex-col items-center gap-0.5 p-1"
+        >
+          {toolButtons.map((tool) => {
+            const active = toolMode === tool.id;
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                onClick={() => {
+                  soundFx.click(soundEnabled);
+                  setToolMode(tool.id);
+                  if (tool.id === 'fog' && !sync.roomState.fogEnabled) {
+                    sync.toggleFog(true);
+                  }
+                }}
+                title={`${tool.label} (${tool.shortcut})`}
+                aria-label={`${tool.label} (${tool.shortcut})`}
+                aria-pressed={active}
+                className={cn(
+                  'w-9 h-9 rounded-md flex items-center justify-center transition-colors cursor-pointer relative',
+                  active
+                    ? 'bg-[#dfc088]/20 text-[#faf0d7] border border-[#dfc088]/65'
+                    : 'text-slate-300 hover:bg-white/[0.08] hover:text-white border border-transparent'
+                )}
+              >
+                {tool.icon}
+              </button>
+            );
+          })}
+
+          <div aria-hidden="true" className="w-6 h-px bg-white/15 my-1" />
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.click(soundEnabled);
+              canvasRef.current?.fitToMap();
+            }}
+            title="Fit Map to Screen"
+            aria-label="Fit Map to Screen"
+            className="w-9 h-9 rounded-md flex items-center justify-center text-slate-300 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.click(soundEnabled);
+              sync.undoDrawing();
+            }}
+            disabled={sync.roomState.drawings.length === 0}
+            title="Undo Last Drawing (Ctrl+Z)"
+            aria-label="Undo Last Drawing"
+            className="w-9 h-9 rounded-md flex items-center justify-center text-slate-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+        </LiquidGlassSurface>
+
+        {/* Top-Left Contextual Tool Bar (Draw / Fog / Armed Token) */}
+        {(toolMode === 'draw' || toolMode === 'fog' || toolMode === 'token') && (
+          <LiquidGlassSurface
+            borderRadius={8}
+            tintOpacity={0.82}
+            className={cn(
+              'absolute start-16 sm:start-[68px] top-3 z-20 px-3 py-2 flex flex-wrap items-center gap-2',
+              drawerOpen
+                ? 'max-w-[calc(100vw-92px)] sm:max-w-[calc(100vw-440px)]'
+                : 'max-w-[calc(100vw-92px)]'
+            )}
+          >
+            {toolMode === 'draw' && (
+              <>
+                {(['brush', 'line', 'rect', 'circle', 'cone'] as DrawingToolKind[]).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => setDrawingKind(kind)}
+                    className={cn(
+                      'px-2.5 py-1 rounded text-xs font-sans font-medium capitalize cursor-pointer transition-colors whitespace-nowrap border',
+                      drawingKind === kind
+                        ? 'bg-[#dfc088]/22 text-[#faf0d7] border-[#dfc088]/60'
+                        : 'text-slate-300 hover:bg-white/[0.08] border-transparent'
+                    )}
+                  >
+                    {kind === 'cone' ? '5e Cone' : kind}
+                  </button>
+                ))}
+                <span aria-hidden="true" className="w-px h-4 bg-white/15" />
+                <div className="flex items-center gap-1.5">
+                  {ACCENT_COLORS.map((col) => (
+                    <button
+                      key={col}
+                      type="button"
+                      onClick={() => setDrawingColor(col)}
+                      className={cn(
+                        'w-4 h-4 rounded-xs border cursor-pointer transition-transform',
+                        drawingColor === col ? 'border-white scale-115' : 'border-white/30'
+                      )}
+                      style={{ backgroundColor: col }}
+                      aria-label={`Drawing color ${col}`}
+                    />
+                  ))}
+                </div>
+                <label className="flex items-center gap-1.5 text-[11px] font-mono text-slate-300">
+                  <span>{drawingStrokeWidth}px</span>
+                  <input
+                    type="range"
+                    min={2}
+                    max={14}
+                    value={drawingStrokeWidth}
+                    onChange={(e) => setDrawingStrokeWidth(Number(e.target.value))}
+                    className="w-16 accent-[#dfc088] cursor-pointer"
+                    aria-label="Drawing stroke width"
+                  />
+                </label>
+                {sync.roomState.drawings.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => sync.clearDrawings()}
+                    className="px-2 py-1 rounded text-xs text-rose-300 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    Clear All
+                  </button>
+                )}
+              </>
+            )}
+
+            {toolMode === 'fog' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setFogBrushMode('reveal')}
+                  className={cn(
+                    'px-2.5 py-1 rounded text-xs font-sans font-medium cursor-pointer whitespace-nowrap border transition-colors',
+                    fogBrushMode === 'reveal'
+                      ? 'bg-emerald-700/35 text-emerald-100 border-emerald-400/60'
+                      : 'text-slate-300 hover:bg-white/[0.08] border-transparent'
+                  )}
+                >
+                  Reveal Brush
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFogBrushMode('cover')}
+                  className={cn(
+                    'px-2.5 py-1 rounded text-xs font-sans font-medium cursor-pointer whitespace-nowrap border transition-colors',
+                    fogBrushMode === 'cover'
+                      ? 'bg-rose-800/40 text-rose-100 border-rose-400/60'
+                      : 'text-slate-300 hover:bg-white/[0.08] border-transparent'
+                  )}
+                >
+                  Cover Brush
+                </button>
+                <label className="flex items-center gap-1.5 text-xs text-slate-300 font-mono tabular-nums">
+                  <span>{fogBrushSize}px</span>
+                  <input
+                    type="range"
+                    min={35}
+                    max={260}
+                    step={5}
+                    value={fogBrushSize}
+                    onChange={(e) => setFogBrushSize(Number(e.target.value))}
+                    className="w-20 accent-[#dfc088] cursor-pointer"
+                    aria-label="Fog brush radius"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setIsGmView((v) => !v)}
+                  className="px-2.5 py-1 rounded text-xs bg-white/[0.08] hover:bg-white/[0.14] text-slate-200 cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  {isGmView ? 'GM View' : 'Player View'}
+                </button>
+              </>
+            )}
+
+            {toolMode === 'token' && (
+              <div className="flex items-center gap-2.5 text-xs text-[#f5e3be]">
+                <UserPlus className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
+                <span>
+                  Click map to drop{' '}
+                  <strong className="font-semibold">
+                    {customTokenDraft ? customTokenDraft.name : armedPreset.name}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setToolMode('select')}
+                  className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer transition-colors"
+                >
+                  Done
+                </button>
+              </div>
+            )}
+          </LiquidGlassSurface>
+        )}
+
+        {/* Selected Token Quick Inspector (Single-Elevation Obsidian Slate Panel) */}
+        {selectedToken && (
+          <div
+            role="region"
+            aria-label="Selected token inspector"
+            className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[300px] sm:w-[344px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                {!brokenImages[selectedToken.id] ? (
+                  <img
+                    src={selectedToken.imageUrl}
+                    alt={selectedToken.name}
+                    onError={() => setBrokenImages((prev) => ({ ...prev, [selectedToken.id]: true }))}
+                    className="w-9 h-9 rounded-md object-cover border shrink-0 bg-[#141122]"
+                    style={{ borderColor: selectedToken.borderColor }}
+                  />
+                ) : (
+                  <div
+                    className="w-9 h-9 rounded-md border shrink-0 bg-[#141122] flex items-center justify-center text-xs font-serif text-[#dfc088]"
+                    style={{ borderColor: selectedToken.borderColor }}
+                  >
+                    {selectedToken.name.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <input
+                  id={`${fieldPrefix}-sel-tok-name`}
+                  aria-label="Selected token name"
+                  type="text"
+                  value={selectedToken.name}
+                  onChange={(e) =>
+                    sync.upsertToken({ ...selectedToken, name: e.target.value })
+                  }
+                  className="bg-[#14121e] border border-white/15 rounded-md px-2.5 py-1 text-sm font-serif text-[#faf6ee] w-full focus:border-[#dfc088]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedTokenId(null)}
+                className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
+                aria-label="Close token inspector"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* HP / AC / Elevation Columns (Hairline dividers, zero card boxes) */}
+            <div className="grid grid-cols-3 divide-x divide-white/10 border-t border-b border-white/10 py-2.5 text-xs">
+              <div className="pe-2.5 space-y-1">
+                <div className="flex items-center justify-between text-slate-400">
+                  <span className="flex items-center gap-1">
+                    <Heart className="w-3 h-3 text-rose-400" /> HP
+                  </span>
+                  <span className="font-mono text-slate-100 tabular-nums">
+                    {selectedToken.hpCurrent}/{selectedToken.hpMax}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sync.upsertToken({
+                        ...selectedToken,
+                        hpCurrent: Math.max(0, selectedToken.hpCurrent - 5),
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded bg-rose-900/40 hover:bg-rose-800/55 text-rose-200 font-mono cursor-pointer transition-colors"
+                  >
+                    -5
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sync.upsertToken({
+                        ...selectedToken,
+                        hpCurrent: Math.max(0, selectedToken.hpCurrent - 1),
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-mono cursor-pointer transition-colors"
+                  >
+                    -1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sync.upsertToken({
+                        ...selectedToken,
+                        hpCurrent: Math.min(selectedToken.hpMax, selectedToken.hpCurrent + 5),
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded bg-emerald-900/40 hover:bg-emerald-800/55 text-emerald-200 font-mono cursor-pointer transition-colors"
+                  >
+                    +5
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-2.5 space-y-1">
+                <label
+                  htmlFor={`${fieldPrefix}-sel-tok-ac`}
+                  className="flex items-center gap-1 text-slate-400"
+                >
+                  <Shield className="w-3 h-3 text-[#dfc088]" /> AC
+                </label>
+                <input
+                  id={`${fieldPrefix}-sel-tok-ac`}
+                  type="number"
+                  min={1}
+                  max={40}
+                  value={selectedToken.ac}
+                  onChange={(e) =>
+                    sync.upsertToken({
+                      ...selectedToken,
+                      ac: Math.max(1, Number(e.target.value) || 10),
+                    })
+                  }
+                  className="w-full bg-[#14121e] border border-white/15 rounded px-1.5 py-0.5 font-mono text-slate-100 text-center tabular-nums"
+                />
+              </div>
+
+              <div className="ps-2.5 space-y-1">
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>Elev</span>
+                  <span className="font-mono text-sky-300 tabular-nums">
+                    {selectedToken.elevationFt}ft
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sync.upsertToken({
+                        ...selectedToken,
+                        elevationFt: selectedToken.elevationFt - 5,
+                      })
+                    }
+                    className="flex-1 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-mono cursor-pointer transition-colors"
+                  >
+                    -5
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sync.upsertToken({
+                        ...selectedToken,
+                        elevationFt: selectedToken.elevationFt + 5,
+                      })
+                    }
+                    className="flex-1 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-mono cursor-pointer transition-colors"
+                  >
+                    +5
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Shape, Rotation, Aura, Size */}
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  {(['circle', 'square', 'hex'] as TokenShape[]).map((sh) => (
+                    <button
+                      key={sh}
+                      type="button"
+                      onClick={() => sync.upsertToken({ ...selectedToken, shape: sh })}
+                      className={cn(
+                        'px-2 py-1 rounded capitalize cursor-pointer border transition-colors',
+                        selectedToken.shape === sh
+                          ? 'bg-[#dfc088]/20 text-[#f5e3be] border-[#dfc088]/60'
+                          : 'bg-transparent border-white/10 text-slate-400 hover:text-white'
+                      )}
+                    >
+                      {sh}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sync.upsertToken({
+                        ...selectedToken,
+                        rotation: (selectedToken.rotation - 45 + 360) % 360,
+                      })
+                    }
+                    className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
+                    title="Rotate counter-clockwise 45°"
+                    aria-label="Rotate token counter-clockwise"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sync.upsertToken({
+                        ...selectedToken,
+                        rotation: (selectedToken.rotation + 45) % 360,
+                      })
+                    }
+                    className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
+                    title="Rotate clockwise 45°"
+                    aria-label="Rotate token clockwise"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  aria-label="Token aura radius"
+                  value={selectedToken.auraRadiusFt}
+                  onChange={(e) =>
+                    sync.upsertToken({
+                      ...selectedToken,
+                      auraRadiusFt: Number(e.target.value),
+                    })
+                  }
+                  className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-slate-200 cursor-pointer"
+                >
+                  <option value={0}>No Aura</option>
+                  <option value={10}>10ft Aura</option>
+                  <option value={15}>15ft Aura</option>
+                  <option value={30}>30ft Aura</option>
+                </select>
+                <select
+                  aria-label="Creature size"
+                  value={selectedToken.sizeUnits}
+                  onChange={(e) =>
+                    sync.upsertToken({
+                      ...selectedToken,
+                      sizeUnits: Number(e.target.value),
+                    })
+                  }
+                  className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-slate-200 cursor-pointer"
+                >
+                  <option value={0.5}>Tiny (0.5 sq)</option>
+                  <option value={1}>Medium (1 sq)</option>
+                  <option value={2}>Large (2 sq)</option>
+                  <option value={3}>Huge (3 sq)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Conditions */}
+            <div className="flex flex-wrap gap-1">
+              {DND_CONDITIONS.map((cond) => {
+                const active = selectedToken.conditions.includes(cond);
+                return (
+                  <button
+                    key={cond}
+                    type="button"
+                    onClick={() =>
+                      sync.upsertToken({
+                        ...selectedToken,
+                        conditions: active
+                          ? selectedToken.conditions.filter((c) => c !== cond)
+                          : [...selectedToken.conditions, cond],
+                      })
+                    }
+                    className={cn(
+                      'px-2 py-0.5 rounded text-[11px] cursor-pointer transition-colors border',
+                      active
+                        ? 'bg-purple-800/45 border-purple-400/60 text-purple-100'
+                        : 'bg-transparent border-white/12 text-slate-400 hover:text-slate-200'
+                    )}
+                  >
+                    {cond}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Lock / Hide / Delete */}
+            <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    sync.upsertToken({ ...selectedToken, locked: !selectedToken.locked })
+                  }
+                  className={cn(
+                    'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
+                    selectedToken.locked
+                      ? 'bg-amber-800/40 text-amber-200'
+                      : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                  )}
+                >
+                  {selectedToken.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                  <span>{selectedToken.locked ? 'Locked' : 'Lock'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    sync.upsertToken({
+                      ...selectedToken,
+                      hiddenFromPlayers: !selectedToken.hiddenFromPlayers,
+                    })
+                  }
+                  className={cn(
+                    'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
+                    selectedToken.hiddenFromPlayers
+                      ? 'bg-indigo-800/45 text-indigo-100'
+                      : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                  )}
+                >
+                  {selectedToken.hiddenFromPlayers ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  <span>{selectedToken.hiddenFromPlayers ? 'Hidden' : 'Visible'}</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  sync.deleteToken(selectedToken.id);
+                  setSelectedTokenId(null);
+                }}
+                className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Remove</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Selected Pin Quick Inspector */}
+        {selectedPin && (
+          <div
+            role="region"
+            aria-label="Selected map pin inspector"
+            className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[300px] sm:w-[344px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <MapPin className="w-4 h-4 shrink-0" style={{ color: selectedPin.color }} />
+                <input
+                  id={`${fieldPrefix}-pin-title`}
+                  aria-label="Map pin title"
+                  type="text"
+                  value={selectedPin.title}
+                  onChange={(e) =>
+                    sync.upsertPin({
+                      ...selectedPin,
+                      title: e.target.value,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                  placeholder="Pin title"
+                  className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-sm font-serif text-[#faf6ee] w-full focus:border-[#dfc088]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedPinId(null)}
+                className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                aria-label="Close pin inspector"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1">
+              {(Object.keys(PIN_CATEGORY_META) as PinCategory[]).map((cat) => {
+                const meta = PIN_CATEGORY_META[cat];
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() =>
+                      sync.upsertPin({
+                        ...selectedPin,
+                        category: cat,
+                        color: meta.color,
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    className={cn(
+                      'px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer border transition-colors',
+                      selectedPin.category === cat
+                        ? 'bg-white/14 text-white border-[#dfc088]/65'
+                        : 'bg-transparent text-slate-400 border-white/12 hover:text-white'
+                    )}
+                  >
+                    {meta.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <textarea
+              id={`${fieldPrefix}-pin-notes`}
+              aria-label="Map pin notes"
+              rows={3}
+              value={selectedPin.notes}
+              onChange={(e) =>
+                sync.upsertPin({
+                  ...selectedPin,
+                  notes: e.target.value,
+                  updatedAt: Date.now(),
+                })
+              }
+              placeholder="Secret DC check, treasure cache, NPC motive, or room lore..."
+              className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-2 text-xs text-slate-200 focus:border-[#dfc088] resize-none"
+            />
+
+            <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+              <button
+                type="button"
+                onClick={() =>
+                  sync.upsertPin({
+                    ...selectedPin,
+                    gmOnly: !selectedPin.gmOnly,
+                    updatedAt: Date.now(),
+                  })
+                }
+                className={cn(
+                  'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
+                  selectedPin.gmOnly
+                    ? 'bg-purple-800/45 text-purple-100'
+                    : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                )}
+              >
+                {selectedPin.gmOnly ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{selectedPin.gmOnly ? 'GM Only' : 'Visible to Party'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sync.deletePin(selectedPin.id);
+                  setSelectedPinId(null);
+                }}
+                className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Right Collapsible Drawer Toggle (dashersw/liquid-glass-js WebGL Surface) */}
+        {!drawerOpen && (
+          <LiquidGlassSurface
+            borderRadius={8}
+            tintOpacity={0.82}
+            className="absolute end-4 top-3 z-20"
+          >
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="h-9 px-3 flex items-center gap-2 text-xs font-sans font-medium text-[#f4efe6] hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              <PanelRightOpen className="w-4 h-4 text-[#dfc088]" />
+              <span>Table Studio</span>
+            </button>
+          </LiquidGlassSurface>
+        )}
+
+        {/* Right Collapsible Tabletop Studio Ledger Drawer (Single-Elevation Obsidian Vellum) */}
+        {drawerOpen && (
+          <aside
+            aria-label="Arcane Table sidebar"
+            className="absolute end-0 top-0 bottom-0 z-20 w-[312px] sm:w-[356px] bg-[#0c0b13]/96 border-s border-white/12 flex flex-col overflow-hidden shadow-[-20px_0_60px_rgba(0,0,0,0.75)]"
+          >
+            {/* Drawer Header & Segmented Tabs */}
+            <div className="px-4 pt-3.5 pb-0 border-b border-white/10 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="font-serif text-[17px] font-semibold text-[#f4efe6] truncate leading-tight">
+                    {sync.roomState.map.name}
+                  </h2>
+                  <p className="text-[11px] font-mono text-slate-400 tabular-nums mt-0.5">
+                    {roomId} · {visiblePeersCount} online
+                    {voicePeersCount > 0 ? ` · ${voicePeersCount} voice` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0 transition-colors"
+                  title="Collapse sidebar"
+                  aria-label="Collapse sidebar"
+                >
+                  <PanelRightClose className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div role="tablist" aria-label="Studio panels" className="grid grid-cols-3 text-xs font-sans">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'tokens'}
+                  onClick={() => setActiveTab('tokens')}
+                  className={cn(
+                    'py-2 flex items-center justify-center gap-1.5 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
+                    activeTab === 'tokens'
+                      ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  )}
+                >
+                  <Users className="w-3.5 h-3.5 text-[#dfc088]" />
+                  <span>Tokens</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'map'}
+                  onClick={() => setActiveTab('map')}
+                  className={cn(
+                    'py-2 flex items-center justify-center gap-1.5 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
+                    activeTab === 'map'
+                      ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  )}
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#dfc088]" />
+                  <span>Map</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'voice'}
+                  onClick={() => setActiveTab('voice')}
+                  className={cn(
+                    'py-2 flex items-center justify-center gap-1.5 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
+                    activeTab === 'voice'
+                      ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  )}
+                >
+                  <Mic className="w-3.5 h-3.5 text-[#dfc088]" />
+                  <span>Voice</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Tab Body */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-5 hide-scrollbar">
+              {uploadNotice && (
+                <div
+                  role="status"
+                  className="border-s-2 border-rose-400 bg-rose-950/35 px-3 py-2 text-xs text-rose-200 flex items-center justify-between gap-2"
+                >
+                  <span>{uploadNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setUploadNotice(null)}
+                    className="text-rose-200 hover:text-white cursor-pointer"
+                    aria-label="Dismiss upload notice"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* TAB 1: TOKENS & PINS */}
+              {activeTab === 'tokens' && (
+                <>
+                  {/* Custom Portrait Token Forge */}
+                  <section className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                        Custom Token Art
+                      </h3>
+                      <label className="px-2.5 py-1 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 border border-[#dfc088]/45 text-xs font-sans font-medium text-[#f5e3be] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload Art</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleUploadCustomTokenImage}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    {customTokenDraft && (
+                      <div className="pt-3 border-t border-white/[0.08] space-y-3">
+                        <div className="flex items-center gap-3">
+                          <div
+                            className={cn(
+                              'w-16 h-16 shrink-0 overflow-hidden bg-[#141122] border-2 relative',
+                              customTokenDraft.shape === 'circle'
+                                ? 'rounded-full'
+                                : customTokenDraft.shape === 'square'
+                                ? 'rounded-lg'
+                                : ''
+                            )}
+                            style={{
+                              borderColor: customTokenDraft.borderColor,
+                              clipPath:
+                                customTokenDraft.shape === 'hex' ? HEX_CLIP_PATH : undefined,
+                            }}
+                          >
+                            <img
+                              src={customTokenDraft.imageUrl}
+                              alt={customTokenDraft.name}
+                              className="w-full h-full object-cover"
+                              style={{
+                                transform: `translate(${customTokenDraft.cropOffsetX}%, ${customTokenDraft.cropOffsetY}%) scale(${customTokenDraft.cropZoom})`,
+                              }}
+                            />
+                          </div>
+                          <div className="flex-1 space-y-1.5 min-w-0">
+                            <input
+                              id={`${fieldPrefix}-custom-tok-name`}
+                              aria-label="Custom token name"
+                              type="text"
+                              value={customTokenDraft.name}
+                              onChange={(e) =>
+                                setCustomTokenDraft((d) =>
+                                  d ? { ...d, name: e.target.value } : d
+                                )
+                              }
+                              placeholder="Token name"
+                              className="w-full bg-[#14121e] border border-white/15 rounded px-2 py-1 text-xs text-white"
+                            />
+                            <div className="flex items-center gap-1">
+                              {(['circle', 'square', 'hex'] as TokenShape[]).map((sh) => (
+                                <button
+                                  key={sh}
+                                  type="button"
+                                  onClick={() =>
+                                    setCustomTokenDraft((d) => (d ? { ...d, shape: sh } : d))
+                                  }
+                                  className={cn(
+                                    'flex-1 py-0.5 rounded text-[11px] capitalize cursor-pointer border transition-colors',
+                                    customTokenDraft.shape === sh
+                                      ? 'bg-white/14 border-[#dfc088]/55 text-[#f5e3be]'
+                                      : 'border-white/10 text-slate-400 hover:text-white'
+                                  )}
+                                >
+                                  {sh}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-400">
+                          <label className="space-y-0.5">
+                            <span>Zoom</span>
+                            <input
+                              type="range"
+                              min={1}
+                              max={2.4}
+                              step={0.05}
+                              value={customTokenDraft.cropZoom}
+                              onChange={(e) =>
+                                setCustomTokenDraft((d) =>
+                                  d ? { ...d, cropZoom: Number(e.target.value) } : d
+                                )
+                              }
+                              className="w-full accent-[#dfc088]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span>Pan X</span>
+                            <input
+                              type="range"
+                              min={-40}
+                              max={40}
+                              value={customTokenDraft.cropOffsetX}
+                              onChange={(e) =>
+                                setCustomTokenDraft((d) =>
+                                  d ? { ...d, cropOffsetX: Number(e.target.value) } : d
+                                )
+                              }
+                              className="w-full accent-[#dfc088]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span>Pan Y</span>
+                            <input
+                              type="range"
+                              min={-40}
+                              max={40}
+                              value={customTokenDraft.cropOffsetY}
+                              onChange={(e) =>
+                                setCustomTokenDraft((d) =>
+                                  d ? { ...d, cropOffsetY: Number(e.target.value) } : d
+                                )
+                              }
+                              className="w-full accent-[#dfc088]"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-1.5">
+                            {ACCENT_COLORS.map((col) => (
+                              <button
+                                key={col}
+                                type="button"
+                                onClick={() =>
+                                  setCustomTokenDraft((d) =>
+                                    d ? { ...d, borderColor: col } : d
+                                  )
+                                }
+                                className={cn(
+                                  'w-4 h-4 rounded-xs border cursor-pointer',
+                                  customTokenDraft.borderColor === col
+                                    ? 'border-white scale-110'
+                                    : 'border-white/25'
+                                )}
+                                style={{ backgroundColor: col }}
+                                aria-label={`Border color ${col}`}
+                              />
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                              <span>HP</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={999}
+                                value={customTokenDraft.hpMax}
+                                onChange={(e) =>
+                                  setCustomTokenDraft((d) =>
+                                    d ? { ...d, hpMax: Math.max(1, Number(e.target.value) || 10) } : d
+                                  )
+                                }
+                                className="w-12 bg-[#14121e] border border-white/15 rounded px-1 py-0.5 text-center font-mono text-white tabular-nums"
+                              />
+                            </label>
+                            <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                              <span>AC</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={35}
+                                value={customTokenDraft.ac}
+                                onChange={(e) =>
+                                  setCustomTokenDraft((d) =>
+                                    d ? { ...d, ac: Math.max(1, Number(e.target.value) || 10) } : d
+                                  )
+                                }
+                                className="w-11 bg-[#14121e] border border-white/15 rounded px-1 py-0.5 text-center font-mono text-white tabular-nums"
+                              />
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setToolMode('token')}
+                            className="flex-1 py-1.5 rounded bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-sans text-xs font-semibold cursor-pointer transition-colors"
+                          >
+                            Click Map to Place
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const tok = buildTokenFromArmedSource(
+                                Math.round(sync.roomState.map.width / 2),
+                                Math.round(sync.roomState.map.height / 2)
+                              );
+                              sync.upsertToken(tok);
+                              setSelectedTokenId(tok.id);
+                              canvasRef.current?.focusPoint(tok.x, tok.y);
+                            }}
+                            className="px-2.5 py-1.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-xs text-white cursor-pointer transition-colors"
+                          >
+                            Drop Center
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCustomTokenDraft(null)}
+                            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
+                            title="Discard draft"
+                            aria-label="Discard custom token draft"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Starter Tokens Tray */}
+                  <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
+                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                      Starter Tokens
+                    </h3>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {STARTER_TOKEN_PRESETS.map((preset) => {
+                        const armed =
+                          !customTokenDraft && armedPreset.id === preset.id && toolMode === 'token';
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              setCustomTokenDraft(null);
+                              setArmedPreset(preset);
+                              setToolMode('token');
+                            }}
+                            className={cn(
+                              'flex items-center gap-2 px-2 py-2 rounded-md border text-left transition-colors cursor-pointer',
+                              armed
+                                ? 'bg-[#dfc088]/16 border-[#dfc088]/65'
+                                : 'bg-white/[0.02] border-white/10 hover:border-white/25'
+                            )}
+                          >
+                            <img
+                              src={preset.imageUrl}
+                              alt={preset.name}
+                              className="w-7 h-7 rounded-full shrink-0 border"
+                              style={{ borderColor: preset.borderColor }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-100 truncate">
+                                {preset.name}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                HP {preset.hpMax} · AC {preset.ac}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Active Tokens Ledger */}
+                  <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
+                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                      On Board ({sync.roomState.tokens.length})
+                    </h3>
+                    <div className="divide-y divide-white/[0.06]">
+                      {sync.roomState.tokens.map((tok) => (
+                        <button
+                          key={tok.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTokenId(tok.id);
+                            setSelectedPinId(null);
+                            canvasRef.current?.focusPoint(tok.x, tok.y);
+                          }}
+                          className={cn(
+                            'w-full flex items-center justify-between gap-2 px-2 py-2 text-left cursor-pointer transition-colors',
+                            selectedTokenId === tok.id
+                              ? 'bg-[#dfc088]/12 text-[#faf0d7]'
+                              : 'hover:bg-white/[0.04] text-slate-200'
+                          )}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={tok.imageUrl}
+                              alt={tok.name}
+                              className="w-6 h-6 rounded-full object-cover border shrink-0"
+                              style={{ borderColor: tok.borderColor }}
+                            />
+                            <span className="text-xs font-medium truncate">{tok.name}</span>
+                          </div>
+                          <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
+                            {tok.hpCurrent}/{tok.hpMax}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  {/* Map Pins Directory */}
+                  <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                        Map Pins ({sync.roomState.pins.length})
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setToolMode('pin')}
+                        className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.14] text-[11px] text-[#f5e3be] flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add Pin</span>
+                      </button>
+                    </div>
+                    <div className="divide-y divide-white/[0.06]">
+                      {sync.roomState.pins.map((pin) => {
+                        if (pin.gmOnly && !isGmView) return null;
+                        return (
+                          <button
+                            key={pin.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedPinId(pin.id);
+                              setSelectedTokenId(null);
+                              canvasRef.current?.focusPoint(pin.x, pin.y);
+                            }}
+                            className={cn(
+                              'w-full flex items-center justify-between gap-2 px-2 py-2 text-left cursor-pointer transition-colors',
+                              selectedPinId === pin.id
+                                ? 'bg-[#dfc088]/12 text-[#faf0d7]'
+                                : 'hover:bg-white/[0.04] text-slate-200'
+                            )}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: pin.color }} />
+                              <span className="text-xs truncate">
+                                {pin.title || 'Map Pin'}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono text-slate-400 capitalize shrink-0">
+                              {pin.gmOnly ? 'GM' : pin.category}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {/* TAB 2: MAP, GRID & FOG */}
+              {activeTab === 'map' && (
+                <>
+                  <section className="space-y-2.5">
+                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                      Battlemap Upload
+                    </h3>
+                    <label className="flex flex-col items-center justify-center border border-dashed border-white/25 hover:border-[#dfc088]/70 rounded-md p-4 cursor-pointer bg-white/[0.02] hover:bg-white/[0.05] transition-colors">
+                      <Upload className="w-4 h-4 text-[#dfc088] mb-1.5" />
+                      <span className="text-xs text-slate-100 font-medium">
+                        Upload Custom Battlemap
+                      </span>
+                      <span className="text-[11px] text-slate-400 mt-0.5">
+                        PNG, JPG, WebP · Auto-scaled &amp; room-synced
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleUploadBattlemap}
+                        className="hidden"
+                      />
+                    </label>
+                  </section>
+
+                  <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
+                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                      Starter Scenes
+                    </h3>
+                    <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
+                      {STARTER_MAP_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            sync.updateMap({
+                              id: preset.id,
+                              name: preset.name,
+                              imageUrl: preset.imageUrl,
+                              width: preset.width,
+                              height: preset.height,
+                              offsetX: 0,
+                              offsetY: 0,
+                              scale: 1,
+                            });
+                            setTimeout(() => canvasRef.current?.fitToMap(), 60);
+                          }}
+                          className={cn(
+                            'w-full px-2 py-2.5 text-left text-xs flex items-center justify-between cursor-pointer transition-colors',
+                            sync.roomState.map.id === preset.id
+                              ? 'bg-[#dfc088]/14 text-[#faf0d7] font-medium'
+                              : 'text-slate-300 hover:bg-white/[0.04]'
+                          )}
+                        >
+                          <span className="truncate">{preset.name}</span>
+                          <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                            {preset.width}×{preset.height}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="space-y-3 pt-3.5 border-t border-white/[0.08] text-xs">
+                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                      Tactical Grid
+                    </h3>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['square', 'hex', 'none'] as const).map((gt) => (
+                        <button
+                          key={gt}
+                          type="button"
+                          onClick={() => sync.updateMap({ gridType: gt })}
+                          className={cn(
+                            'py-1.5 rounded capitalize cursor-pointer border transition-colors',
+                            sync.roomState.map.gridType === gt
+                              ? 'bg-[#dfc088]/22 border-[#dfc088]/65 text-[#faf0d7]'
+                              : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                          )}
+                        >
+                          {gt}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-300">
+                        <label htmlFor={`${fieldPrefix}-cell-size`}>Cell Size</label>
+                        <span className="font-mono text-[#dfc088] tabular-nums">
+                          {sync.roomState.map.gridSizePx}px
+                        </span>
+                      </div>
+                      <input
+                        id={`${fieldPrefix}-cell-size`}
+                        type="range"
+                        min={28}
+                        max={140}
+                        step={2}
+                        value={sync.roomState.map.gridSizePx}
+                        onChange={(e) => sync.updateMap({ gridSizePx: Number(e.target.value) })}
+                        className="w-full accent-[#dfc088] cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-300">
+                        <label htmlFor={`${fieldPrefix}-grid-opacity`}>Grid Opacity</label>
+                        <span className="font-mono text-[#dfc088] tabular-nums">
+                          {Math.round(sync.roomState.map.gridOpacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        id={`${fieldPrefix}-grid-opacity`}
+                        type="range"
+                        min={0}
+                        max={0.85}
+                        step={0.05}
+                        value={sync.roomState.map.gridOpacity}
+                        onChange={(e) => sync.updateMap({ gridOpacity: Number(e.target.value) })}
+                        className="w-full accent-[#dfc088] cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.updateMap({ snapToGrid: !sync.roomState.map.snapToGrid })
+                        }
+                        className={cn(
+                          'flex-1 py-1.5 rounded border cursor-pointer transition-colors',
+                          sync.roomState.map.snapToGrid
+                            ? 'bg-emerald-800/35 border-emerald-400/50 text-emerald-100'
+                            : 'bg-white/[0.03] border-white/10 text-slate-400'
+                        )}
+                      >
+                        Snap: {sync.roomState.map.snapToGrid ? 'On' : 'Off'}
+                      </button>
+                      <select
+                        aria-label="Feet per grid square"
+                        value={sync.roomState.map.feetPerSquare}
+                        onChange={(e) => sync.updateMap({ feetPerSquare: Number(e.target.value) })}
+                        className="bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-200 cursor-pointer"
+                      >
+                        <option value={5}>5 ft / sq</option>
+                        <option value={10}>10 ft / sq</option>
+                      </select>
+                    </div>
+                  </section>
+
+                  <section className="space-y-2.5 pt-3.5 border-t border-white/[0.08] text-xs">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                        Fog of War
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => sync.toggleFog(!sync.roomState.fogEnabled)}
+                        className={cn(
+                          'px-2.5 py-1 rounded border cursor-pointer transition-colors',
+                          sync.roomState.fogEnabled
+                            ? 'bg-purple-800/40 border-purple-400/60 text-purple-100'
+                            : 'bg-white/[0.03] border-white/12 text-slate-300'
+                        )}
+                      >
+                        {sync.roomState.fogEnabled ? 'Enabled' : 'Disabled'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsGmView((v) => !v)}
+                        className="py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer transition-colors"
+                      >
+                        {isGmView ? 'Viewing as GM' : 'Viewing as Player'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => sync.clearFog()}
+                        className="py-1.5 rounded bg-rose-900/35 hover:bg-rose-800/50 text-rose-200 cursor-pointer transition-colors"
+                      >
+                        Reset Fog Cover
+                      </button>
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {/* TAB 3: VOICE CHAT, ROOM & SHARED DICE FEED */}
+              {activeTab === 'voice' && (
+                <>
+                  <VoiceStudioPanel
+                    localPeerId={profile.peerId}
+                    participants={voice.effectiveVoiceParticipants}
+                    voiceJoined={voice.voiceJoined}
+                    testMicActive={voice.testMicActive}
+                    micMuted={voice.micMuted}
+                    rawMuted={voice.rawMuted}
+                    deafened={voice.deafened}
+                    pttEnabled={voice.pttEnabled}
+                    pttKey={voice.pttKey}
+                    pttHeld={voice.pttHeld}
+                    voiceChannel={voice.voiceChannel}
+                    codecPreset={voice.codecPreset}
+                    micGainPercent={voice.micGainPercent}
+                    noiseGateEnabled={voice.noiseGateEnabled}
+                    noiseGateThresholdDb={voice.noiseGateThresholdDb}
+                    gateOpen={voice.gateOpen}
+                    spatialAudioEnabled={voice.spatialAudioEnabled}
+                    isSpeaking={voice.isSpeaking}
+                    micLevel={voice.micLevel}
+                    remoteSpeaking={voice.remoteSpeaking}
+                    voiceError={voice.voiceError}
+                    engineMode={voice.engineMode}
+                    iceProvider={voice.iceProvider}
+                    turnActive={voice.turnActive}
+                    syncRuntime={sync.capabilities.runtime}
+                    cloudflareActors={sync.capabilities.cloudflareActors}
+                    peerVolumes={voice.peerVolumes}
+                    mutedPeers={voice.mutedPeers}
+                    peerTelemetry={voice.peerTelemetry}
+                    inputDevices={voice.inputDevices}
+                    outputDevices={voice.outputDevices}
+                    selectedInputId={voice.selectedInputId}
+                    selectedOutputId={voice.selectedOutputId}
+                    firebaseUser={
+                      voice.firebaseUser
+                        ? {
+                            displayName: voice.firebaseUser.displayName,
+                            email: voice.firebaseUser.email,
+                          }
+                        : null
+                    }
+                    firebaseAuthBusy={voice.firebaseAuthBusy}
+                    usingFirestoreSignaling={voice.usingFirestoreSignaling}
+                    lastSoundboardBanner={soundboardBanner}
+                    onJoinVoice={() => voice.joinVoice()}
+                    onLeaveVoice={() => voice.leaveVoice()}
+                    onToggleMicTest={() => voice.toggleMicTest()}
+                    onToggleMicMute={() => voice.setMicMuted(!voice.rawMuted)}
+                    onToggleDeafen={() => voice.setDeafened(!voice.deafened)}
+                    onTogglePtt={() => voice.setPttEnabled(!voice.pttEnabled)}
+                    onChangePttKey={(key) => voice.setPttKey(key)}
+                    onPttHoldChange={(held) => voice.setPttHeld(held)}
+                    onSwitchChannel={(ch) => voice.switchVoiceChannel(ch)}
+                    onChangeCodecPreset={(preset) => voice.setCodecPreset(preset)}
+                    onChangeMicGain={(percent) => voice.setMicGainPercent(percent)}
+                    onToggleNoiseGate={() => voice.setNoiseGateEnabled(!voice.noiseGateEnabled)}
+                    onChangeNoiseGateThreshold={(db) => voice.setNoiseGateThresholdDb(db)}
+                    onToggleSpatialAudio={() => voice.setSpatialAudioEnabled(!voice.spatialAudioEnabled)}
+                    onSetPeerVolume={(peerId, vol) => voice.setPeerVolume(peerId, vol)}
+                    onTogglePeerMute={(peerId) => voice.togglePeerLocalMute(peerId)}
+                    onSelectInputDevice={(id) => voice.switchInputDevice(id)}
+                    onSelectOutputDevice={(id) => voice.switchOutputDevice(id)}
+                    onTriggerSoundboard={(cueId) => voice.triggerSoundboardCue(cueId)}
+                    onSignInGoogle={() => voice.signInCloudVoice()}
+                    onSignOutGoogle={() => voice.signOutCloudVoice()}
+                  />
+
+                  {/* Room & Identity Settings */}
+                  <section className="space-y-3 pt-3.5 border-t border-white/[0.08] text-xs">
+                    <div className="flex items-baseline justify-between">
+                      <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                        Room &amp; Identity
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {sync.status === 'connected'
+                          ? sync.capabilities.runtime === 'cloudflare-workers'
+                            ? `Cloudflare${sync.rttMs ? ` · ${sync.rttMs}ms` : ''}`
+                            : `WebSocket${sync.rttMs ? ` · ${sync.rttMs}ms` : ''}`
+                          : sync.status === 'connecting'
+                          ? 'Connecting'
+                          : 'Local Sync'}
+                      </span>
+                    </div>
+
+                    <form onSubmit={handleJoinRoomSubmit} className="space-y-1">
+                      <label htmlFor={`${fieldPrefix}-room-slug`} className="block text-[11px] text-slate-400">
+                        Room Slug
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          id={`${fieldPrefix}-room-slug`}
+                          aria-label="Room slug"
+                          type="text"
+                          value={roomInput}
+                          onChange={(e) => setRoomInput(e.target.value)}
+                          placeholder="arcane-hall"
+                          className="flex-1 bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-100 font-mono"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/16 text-white font-medium cursor-pointer transition-colors"
+                        >
+                          Join
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCopyInviteLink}
+                          className="px-2.5 py-1.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 text-[#f5e3be] flex items-center gap-1 cursor-pointer transition-colors"
+                          title="Copy invite link"
+                          aria-label="Copy room invite link"
+                        >
+                          {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor={`${fieldPrefix}-peer-name`} className="block text-[11px] text-slate-400 mb-1">
+                          Display Name
+                        </label>
+                        <input
+                          id={`${fieldPrefix}-peer-name`}
+                          aria-label="Display name"
+                          type="text"
+                          value={profile.name}
+                          onChange={(e) => updateProfile({ name: e.target.value })}
+                          placeholder="Tav"
+                          className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor={`${fieldPrefix}-peer-role`} className="block text-[11px] text-slate-400 mb-1">
+                          Table Role
+                        </label>
+                        <select
+                          id={`${fieldPrefix}-peer-role`}
+                          value={profile.role}
+                          onChange={(e) => {
+                            const role = e.target.value === 'player' ? 'player' : 'gm';
+                            updateProfile({ role });
+                            setIsGmView(role === 'gm');
+                          }}
+                          className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-200 cursor-pointer"
+                        >
+                          <option value="gm">Game Master</option>
+                          <option value="player">Player</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor={`${fieldPrefix}-custom-ws`} className="block text-[11px] text-slate-400 mb-1">
+                        Custom Sync Endpoint (Optional)
+                      </label>
+                      <input
+                        id={`${fieldPrefix}-custom-ws`}
+                        aria-label="Custom sync endpoint URL"
+                        type="url"
+                        value={profile.customWsUrl}
+                        onChange={(e) => updateProfile({ customWsUrl: e.target.value })}
+                        placeholder="wss://worker.example.workers.dev"
+                        className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-[11px] text-slate-300 font-mono"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 pt-1">
+                      <span className="font-mono">
+                        {sync.capabilities.assetStore} ·{' '}
+                        {voice.turnActive || sync.capabilities.turnConfigured
+                          ? 'TURN Relay'
+                          : 'STUN P2P'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleExportRoomSnapshot}
+                          className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 flex items-center gap-1 cursor-pointer transition-colors"
+                          title="Export room JSON backup"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Export</span>
+                        </button>
+                        <label className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 flex items-center gap-1 cursor-pointer transition-colors">
+                          <Upload className="w-3 h-3" />
+                          <span>Import</span>
+                          <input
+                            type="file"
+                            accept="application/json,.json"
+                            onChange={handleImportRoomSnapshot}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Shared Dice Log */}
+                  <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
+                    <div className="flex items-baseline justify-between">
+                      <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                        Table Dice Log
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={onOpenDiceMode}
+                        className="text-[11px] text-[#dfc088] hover:text-[#f5e3be] cursor-pointer"
+                      >
+                        Open 3D Dice
+                      </button>
+                    </div>
+
+                    {sync.roomState.recentRolls.length === 0 ? (
+                      <p className="text-xs text-slate-400">
+                        Roll below or switch to Arcane Dice to share rolls with the party.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-white/[0.06]">
+                        {sync.roomState.recentRolls.slice(0, 8).map((r) => (
+                          <div
+                            key={r.id}
+                            className="py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-200 truncate">
+                                {r.senderName} · {r.checkLabel}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-400 truncate tabular-nums">
+                                {r.notation} [{r.rolls.join(', ')}]
+                              </div>
+                            </div>
+                            <span
+                              className={cn(
+                                'font-serif text-xl font-bold tabular-nums shrink-0',
+                                r.isCriticalSuccess
+                                  ? 'text-amber-300'
+                                  : r.isCriticalFailure
+                                  ? 'text-rose-400'
+                                  : 'text-[#faf6ee]'
+                              )}
+                            >
+                              {r.total}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Bottom Canvas Telemetry & Quick-Dice Bar (dashersw/liquid-glass-js WebGL Surface) */}
+        <LiquidGlassSurface
+          borderRadius={8}
+          tintOpacity={0.82}
+          className={cn(
+            'absolute start-3 sm:start-4 bottom-3 z-20 px-2.5 py-1.5 flex items-center gap-2 text-xs max-w-[calc(100vw-24px)] overflow-x-auto hide-scrollbar',
+            drawerOpen && 'sm:max-w-[calc(100vw-384px)]'
+          )}
+        >
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => canvasRef.current?.zoomBy(0.85)}
+              className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer transition-colors"
+              title="Zoom Out"
+              aria-label="Zoom Out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="font-mono text-[11px] text-[#f5e3be] tabular-nums w-10 text-center">
+              {zoomPercent}%
+            </span>
+            <button
+              type="button"
+              onClick={() => canvasRef.current?.zoomBy(1.18)}
+              className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer transition-colors"
+              title="Zoom In"
+              aria-label="Zoom In"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <span aria-hidden="true" className="w-px h-4 bg-white/15 shrink-0" />
+
+          <div className="hidden sm:flex items-center gap-1.5 font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
+            <Compass className="w-3.5 h-3.5 text-[#dfc088]" />
+            <span>{cursorCoords ? `${cursorCoords.x}, ${cursorCoords.y}` : 'Table'}</span>
+          </div>
+
+          <span aria-hidden="true" className="hidden sm:block w-px h-4 bg-white/15 shrink-0" />
+
+          <div className="flex items-center gap-1 shrink-0">
+            <Dices className="w-3.5 h-3.5 text-[#dfc088] me-0.5" />
+            {QUICK_ROLL_DICE.map((die) => (
+              <button
+                key={die}
+                type="button"
+                onClick={() => handleQuickTableRoll(die)}
+                className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-[#dfc088]/22 border border-white/10 hover:border-[#dfc088]/55 text-[11px] font-mono text-slate-200 hover:text-[#faf0d7] cursor-pointer transition-colors whitespace-nowrap"
+              >
+                {die}
+              </button>
+            ))}
+          </div>
+
+          {sync.roomState.recentRolls[0] && (
+            <>
+              <span aria-hidden="true" className="w-px h-4 bg-white/15 shrink-0" />
+              <span className="font-sans text-[11px] text-slate-200 whitespace-nowrap shrink-0 tabular-nums">
+                {sync.roomState.recentRolls[0].senderName}:{' '}
+                <strong className="text-[#f5e3be] font-mono">
+                  {sync.roomState.recentRolls[0].total}
+                </strong>
+              </span>
+            </>
+          )}
+        </LiquidGlassSurface>
+      </div>
+    </LiquidGlassBackdropProvider>
+  );
+}

@@ -1,0 +1,225 @@
+{
+  "entities": {
+    "VoiceStudioPreferences": {
+      "title": "VoiceStudioPreferences",
+      "description": "Cloud-synced personal Web Audio DSP and voice chat configuration for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the preferences owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "micGainPercent": {
+          "type": "number",
+          "description": "Microphone pre-amp gain percentage (0 to 200)."
+        },
+        "noiseGateEnabled": {
+          "type": "boolean",
+          "description": "Whether AudioWorklet noise gate is active."
+        },
+        "noiseGateThresholdDb": {
+          "type": "number",
+          "description": "Noise gate threshold in decibels (-75 to -12)."
+        },
+        "spatialAudioEnabled": {
+          "type": "boolean",
+          "description": "Whether battlemap spatial audio panning is enabled."
+        },
+        "codecPreset": {
+          "type": "string",
+          "enum": ["speech", "studio"],
+          "maxLength": 16
+        },
+        "pttEnabled": {
+          "type": "boolean"
+        },
+        "pttKey": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "micGainPercent",
+        "noiseGateEnabled",
+        "noiseGateThresholdDb",
+        "spatialAudioEnabled",
+        "codecPreset",
+        "pttEnabled",
+        "pttKey",
+        "updatedAt"
+      ]
+    },
+    "VoiceRoom": {
+      "title": "VoiceRoom",
+      "description": "Serverless Firestore signaling room anchor for Arcane Table voice sessions.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomId", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "VoiceRoomPeer": {
+      "title": "VoiceRoomPeer",
+      "description": "Active voice participant presence document inside a Firestore signaling room.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "peerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "role": {
+          "type": "string",
+          "enum": ["gm", "player"],
+          "maxLength": 12
+        },
+        "voiceJoined": {
+          "type": "boolean"
+        },
+        "micMuted": {
+          "type": "boolean"
+        },
+        "isSpeaking": {
+          "type": "boolean"
+        },
+        "voiceChannel": {
+          "type": "string",
+          "enum": ["main-hall", "whisper-sanctum", "tavern-lounge"],
+          "maxLength": 24
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomId",
+        "peerId",
+        "ownerUid",
+        "name",
+        "color",
+        "role",
+        "voiceJoined",
+        "micMuted",
+        "isSpeaking",
+        "voiceChannel",
+        "updatedAt"
+      ]
+    },
+    "VoiceRtcSignal": {
+      "title": "VoiceRtcSignal",
+      "description": "Point-to-point WebRTC SDP/ICE signaling packet relayed via Firestore.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromPeerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toPeerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["offer", "answer", "ice"],
+          "maxLength": 12
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native SDP description or ICE candidate map."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomId",
+        "fromPeerId",
+        "toPeerId",
+        "fromUid",
+        "toUid",
+        "kind",
+        "payload",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/voicePreferences/{prefId}": {
+      "schema": { "$ref": "#/entities/VoiceStudioPreferences" },
+      "description": "Authenticated user personal Web Audio DSP and PTT preferences."
+    },
+    "/voiceRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/VoiceRoom" },
+      "description": "Serverless Firestore signaling rooms for static/cross-device voice chat."
+    },
+    "/voiceRooms/{roomId}/peers/{peerId}": {
+      "schema": { "$ref": "#/entities/VoiceRoomPeer" },
+      "description": "Active voice channel participants inside a Firestore room."
+    },
+    "/voiceRooms/{roomId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/VoiceRtcSignal" },
+      "description": "Directed WebRTC SDP/ICE signaling envelopes addressed to recipient UID."
+    }
+  }
+}

@@ -1,9 +1,15 @@
 import express from "express";
+import http from "http";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel, GenerateVideosOperation } from "@google/genai";
 import dotenv from "dotenv";
 import { createA2ARouter } from "./src/a2a/serverRouter";
+import {
+  attachTableSocketIo,
+  attachTableWebSocketServer,
+  createTableApiRouter,
+} from "./src/table/tableServer";
 
 dotenv.config();
 
@@ -26,6 +32,9 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// Mount Arcane Table Asset & WebRTC TURN APIs (includes raw image handler)
+app.use(createTableApiRouter());
 
 // Mount A2A (Agent2Agent) Discovery, JSON-RPC Server, Tabletop SSE Bus & Equol Client Proxy
 app.use(createA2ARouter());
@@ -241,7 +250,11 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = http.createServer(app);
+  attachTableWebSocketServer(httpServer);
+  attachTableSocketIo(httpServer);
+
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
 }

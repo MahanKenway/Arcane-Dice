@@ -24,5 +24,10 @@
     "resolveJsonModule": true,
     "esModuleInterop": true,
     "noEmit": true
-  }
+  },
+  "exclude": [
+    "cloudflare",
+    "dist",
+    "node_modules"
+  ]
 }

@@ -19,7 +19,7 @@ import {
   ShieldAlert,
   ChevronDown,
   Network,
-  LayoutDashboard,
+  Compass,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils';
@@ -31,7 +31,7 @@ import { PhysicsDice, PhysicsDiceRef } from './components/PhysicsDice';
 import BardicSoundscapes, { useBardicAudio } from './components/BardicSoundscapes';
 import ArcaneVault from './components/ArcaneVault';
 import A2ABridgeModal from './components/A2ABridgeModal';
-import ArcaneCanvas from './components/ArcaneCanvas';
+import ArcaneTableStudio from './components/ArcaneTableStudio';
 import {
   ArcaneTableInternalAgent,
   computeRollAttestation,
@@ -192,6 +192,13 @@ function createRollId(): string {
 
 export default function App() {
   const bardicPlayer = useBardicAudio();
+  const [workspaceMode, setWorkspaceMode] = useState<'dice' | 'table'>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mode') === 'table') return 'table';
+    }
+    return 'dice';
+  });
   const [history, setHistory] = useState<RollResult[]>([]);
   const [isRolling, setIsRolling] = useState(false);
   const [currentRoll, setCurrentRoll] = useState<RollResult | null>(null);
@@ -325,7 +332,6 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isVaultOpen, setIsVaultOpen] = useState(false);
   const [isA2ABridgeOpen, setIsA2ABridgeOpen] = useState(false);
-  const [isCanvasOpen, setIsCanvasOpen] = useState(false);
   const [isPhysicsReady, setIsPhysicsReady] = useState(false);
   const [campaignState, setCampaignState] = useState<DndCampaignSharedState>(() =>
     loadCampaignState()
@@ -877,6 +883,7 @@ export default function App() {
       }
 
       if (
+        workspaceMode === 'dice' &&
         e.code === 'Space' &&
         !isVaultOpen &&
         !isA2ABridgeOpen &&
@@ -912,6 +919,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    workspaceMode,
     isCheckMenuOpen,
     isHistoryOpen,
     isSettingsOpen,
@@ -1121,9 +1129,26 @@ export default function App() {
     );
   };
 
+  const switchWorkspaceMode = useCallback(
+    (mode: 'dice' | 'table') => {
+      soundFx.click(soundEnabled);
+      setWorkspaceMode(mode);
+      if (typeof window !== 'undefined') {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set('mode', mode);
+          window.history.replaceState(null, '', url.toString());
+        } catch {
+          // Ignore history error
+        }
+      }
+    },
+    [soundEnabled]
+  );
+
   return (
     <div
-      onClick={handleBackgroundClick}
+      onClick={workspaceMode === 'dice' ? handleBackgroundClick : undefined}
       className={cn(
         'min-h-[100dvh] text-slate-100 font-sans overflow-x-hidden flex flex-col relative cursor-default transition-colors duration-1000',
         activeTint.bgClass,
@@ -1146,25 +1171,77 @@ export default function App() {
       />
       <div className="fixed inset-0 z-0 pointer-events-none shadow-[inset_0_0_220px_rgba(0,0,0,0.92)]" />
 
-      {/* Floating Minimalist Liquid Glass Header (Completely Redesigned) */}
-      <header className="relative z-30 w-full px-5 sm:px-8 pt-4 pb-1 flex items-center justify-between gap-4">
-        <span className="font-serif text-xl sm:text-2xl font-semibold tracking-wide text-[#f4efe6] drop-shadow-[0_2px_12px_rgba(0,0,0,0.9)] whitespace-nowrap shrink-0 select-none">
-          Arcane Dice
+      {/* Architectural Top Bar with Arcane Dice | Arcane Table Switcher */}
+      <header
+        className={cn(
+          'relative z-30 w-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4',
+          workspaceMode === 'table'
+            ? 'h-16 bg-[#0b0a12] border-b border-white/12'
+            : 'pt-4 pb-1'
+        )}
+      >
+        <span className="hidden md:inline-block font-serif text-xl font-semibold text-[#f4efe6] whitespace-nowrap shrink-0 select-none">
+          {workspaceMode === 'table' ? 'Arcane Table' : 'Arcane Dice'}
         </span>
 
-        {/* Unified Apple Liquid Glass Action Pill */}
+        {/* Top-Level Mode Switcher: Arcane Dice | Arcane Table */}
         <nav
-          aria-label="Workspace controls"
-          className="liquid-glass-pill rounded-full border border-white/18 p-1 flex items-center gap-0.5 shrink-0"
+          aria-label="Primary studio switcher"
+          className={cn(
+            'p-1 flex items-center gap-1 shrink-0 border',
+            workspaceMode === 'table'
+              ? 'bg-[#12101c] border-white/12 rounded-md'
+              : 'bg-[#0e0c18]/85 border-white/15 rounded-lg'
+          )}
         >
           <button
+            type="button"
+            onClick={() => switchWorkspaceMode('dice')}
+            className={cn(
+              'h-8 sm:h-9 px-3 sm:px-4 rounded flex items-center gap-1.5 text-xs font-sans font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 border',
+              workspaceMode === 'dice'
+                ? 'bg-[#dfc088]/20 border-[#dfc088]/65 text-[#faf0d7]'
+                : 'text-slate-300 hover:text-white hover:bg-white/[0.08] border-transparent'
+            )}
+          >
+            <Dices className="w-3.5 h-3.5 text-[#dfc088]" />
+            <span>Arcane Dice</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchWorkspaceMode('table')}
+            className={cn(
+              'h-8 sm:h-9 px-3 sm:px-4 rounded flex items-center gap-1.5 text-xs font-sans font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 border',
+              workspaceMode === 'table'
+                ? 'bg-[#dfc088]/20 border-[#dfc088]/65 text-[#faf0d7]'
+                : 'text-slate-300 hover:text-white hover:bg-white/[0.08] border-transparent'
+            )}
+          >
+            <Compass className="w-3.5 h-3.5 text-[#dfc088]" />
+            <span>Arcane Table</span>
+          </button>
+        </nav>
+
+        {/* Workspace Controls */}
+        <nav
+          aria-label="Workspace controls"
+          className={cn(
+            'p-1 flex items-center gap-0.5 shrink-0 border',
+            workspaceMode === 'table'
+              ? 'bg-[#12101c] border-white/12 rounded-md'
+              : 'bg-[#0e0c18]/85 border-white/15 rounded-lg'
+          )}
+        >
+          <button
+            type="button"
             onClick={() => {
               const next = !soundEnabled;
               setSoundEnabled(next);
               localStorage.setItem('arcane_dice_sound_fx', String(next));
               if (next) soundFx.click(true);
             }}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-slate-200 hover:bg-white/12 transition-colors cursor-pointer shrink-0"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded flex items-center justify-center text-slate-200 hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
             title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
             aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
           >
@@ -1178,50 +1255,53 @@ export default function App() {
           <span aria-hidden="true" className="w-px h-4 bg-white/15 mx-0.5" />
 
           <button
+            type="button"
             onClick={() => {
               soundFx.click(soundEnabled);
               setIsSettingsOpen(true);
             }}
-            className="h-9 px-3.5 rounded-full flex items-center gap-2 text-xs font-sans font-medium text-slate-100 hover:bg-white/12 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span>Customize</span>
+            <span className="hidden sm:inline">Customize</span>
           </button>
 
           <button
+            type="button"
             onClick={() => {
               soundFx.click(soundEnabled);
               setIsHistoryOpen(true);
             }}
-            className="h-9 px-3.5 rounded-full flex items-center gap-2 text-xs font-sans font-medium text-slate-100 hover:bg-white/12 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <History className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span>History</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundFx.click(soundEnabled);
-              setIsCanvasOpen(true);
-            }}
-            className="h-9 px-3.5 rounded-full flex items-center gap-2 text-xs font-sans font-medium text-slate-100 hover:bg-white/12 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            title="Open shared Arcane Canvas"
-          >
-            <LayoutDashboard className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span>Canvas</span>
+            <span className="hidden sm:inline">History</span>
           </button>
         </nav>
       </header>
 
-      {/* Full-Screen 3D Physics Dice Canvas Overlay (Pointer-Events None) */}
-      <PhysicsDice
-        ref={physicsDiceRef}
-        initialTheme="diceOfRolling"
-        initialThemeColor="#eab308"
-        onReady={() => setIsPhysicsReady(true)}
-      />
+      {/* Arcane Table Virtual Tabletop Studio (kept mounted to preserve live room WS & WebRTC voice when rolling 3D dice) */}
+      <div className={workspaceMode === 'table' ? 'flex-1 relative z-20' : 'hidden'}>
+        <ArcaneTableStudio
+          isActive={workspaceMode === 'table'}
+          soundEnabled={soundEnabled}
+          latestDiceRoll={currentRoll}
+          onOpenDiceMode={() => switchWorkspaceMode('dice')}
+        />
+      </div>
 
-      {/* Main Interactive Stage */}
+      {/* Full-Screen 3D Physics Dice Canvas Overlay (Pointer-Events None) */}
+      <div className={workspaceMode === 'dice' ? 'contents' : 'pointer-events-none opacity-0 invisible'}>
+        <PhysicsDice
+          ref={physicsDiceRef}
+          initialTheme="diceOfRolling"
+          initialThemeColor="#eab308"
+          onReady={() => setIsPhysicsReady(true)}
+        />
+      </div>
+
+      {/* Main Interactive Stage (Arcane Dice Mode) */}
+      {workspaceMode === 'dice' && (
       <main
         onClick={handleMainStageClick}
         className="relative flex-1 flex flex-col items-center justify-center px-4 py-2 sm:py-3 max-w-5xl mx-auto w-full cursor-pointer"
@@ -1715,8 +1795,10 @@ export default function App() {
           </AnimatePresence>
         </div>
       </main>
+      )}
 
       {/* Compact Floating Feature Quick-Rail (Desktop Left Edge — Zero Center/Bottom Crowding) */}
+      {workspaceMode === 'dice' && (
       <aside
         aria-label="Roll modifiers and modes"
         className="bg3-deck hidden md:flex fixed left-5 top-1/2 -translate-y-1/2 z-30 flex-col items-center gap-1.5 liquid-glass-dock border border-white/15 rounded-3xl p-2 w-[74px]"
@@ -1860,8 +1942,10 @@ export default function App() {
           </span>
         </button>
       </aside>
+      )}
 
       {/* Clean Minimal Bottom Section: Tapered Bonus Rule + Compact Mobile Strip + Liquid Glass Dice Dock */}
+      {workspaceMode === 'dice' && (
       <footer className="bg3-deck relative z-30 w-full pb-4 pt-1 px-3 sm:px-6">
         <div className="max-w-3xl mx-auto flex flex-col items-center gap-2">
           {/* Mobile-Only Ultra-Compact Feature Pills */}
@@ -2057,6 +2141,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      )}
 
       {/* History Drawer (Liquid Glass) */}
       <AnimatePresence>
@@ -2385,18 +2470,16 @@ export default function App() {
                   </div>
                 </section>
 
-                {/* Ikol A2A Bridge */}
-                <section className="mt-2 rounded-2xl border border-[#dfc088]/20 bg-[linear-gradient(110deg,rgba(223,192,136,.09),rgba(255,255,255,.025))] p-3.5 flex items-center justify-between gap-4">
+                {/* A2A Protocol & Equol Bridge */}
+                <section className="pt-4 border-t border-white/10 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#dfc088]/35 bg-[#dfc088]/10 text-[#dfc088] shrink-0">
-                      <Network className="w-4 h-4" />
-                    </div>
+                    <Network className="w-4 h-4 text-[#dfc088] shrink-0" />
                     <div>
                       <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
-                        Ikol Table Link
+                        A2A &amp; Equol (ایکول) Bridge
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Connect your D&amp;D story agent without cluttering the table
+                        Internal Table Agent &amp; D&amp;D Storytelling A2A Handoff
                       </p>
                     </div>
                   </div>
@@ -2407,10 +2490,10 @@ export default function App() {
                       setIsA2ABridgeOpen(true);
                       setIsSettingsOpen(false);
                     }}
-                    className="px-3.5 py-2 rounded-xl bg-[#dfc088]/15 hover:bg-[#dfc088]/25 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     <Network className="w-3.5 h-3.5 text-[#dfc088]" />
-                    Open Ikol
+                    Configure
                   </button>
                 </section>
 
@@ -2475,8 +2558,6 @@ export default function App() {
             : { ok: false }
         }
       />
-
-      <ArcaneCanvas isOpen={isCanvasOpen} onClose={() => setIsCanvasOpen(false)} />
     </div>
   );
 }
