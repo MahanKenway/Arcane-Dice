@@ -1,4 +1,8 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { DatabaseSync } from 'node:sqlite';
 import express, { type Router } from 'express';
 import type { Server as HttpServer } from 'http';
 import { Server as SocketIOServer } from 'socket.io';
@@ -9,6 +13,8 @@ import {
   parseCsvUrls,
 } from './rtcAuth';
 import type {
+  PartyMemberSummary,
+  PartySummary,
   TableParticipant,
   TableRoomState,
   TableWsClientMessage,
@@ -16,11 +22,18 @@ import type {
 } from './types';
 import {
   ALLOWED_IMAGE_MIMES,
+  clampNum,
   createDefaultRoomState,
+  formatPartyCode,
+  generateUnambiguousPartyCode,
   MAX_IMAGE_ASSET_BYTES,
+  normalizePartyCode,
+  sanitizeDmToken,
   sanitizeDrawing,
   sanitizeFogShape,
   sanitizeMapPatch,
+  sanitizePartyTitle,
+  sanitizePeerId,
   sanitizePin,
   sanitizeRoomId,
   sanitizeSharedRoll,
@@ -28,6 +41,10 @@ import {
   sanitizeVoiceChannel,
   sanitizeWebRtcSignal,
 } from './validation';
+
+function sha256HexSync(input: string): string {
+  return crypto.createHash('sha256').update(input, 'utf8').digest('hex');
+}
 
 interface ConnectedClient {
   ws: WebSocket;
@@ -69,6 +86,138 @@ const WS_PATH = '/ws/table';
 
 const rooms = new Map<string, RoomRecord>();
 const assets = new Map<string, StoredAsset>();
+
+interface DbPartyRow {
+  code: string;
+  room_id: string;
+  title: string;
+  host_peer_id: string;
+  host_name: string;
+  dm_token_hash: string;
+  locked: number;
+  max_players: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface DbPartyMemberRow {
+  code: string;
+  peer_id: string;
+  name: string;
+  role: string;
+  kicked: number;
+  joined_at: number;
+}
+
+let partyDbInstance: DatabaseSync | null = null;
+
+function getPartyDb(): DatabaseSync {
+  if (partyDbInstance) return partyDbInstance;
+  const dbPath =
+    process.env.ARCANE_PARTY_DB_PATH ||
+    path.join(os.tmpdir(), 'arcane-dice-table-parties.sqlite');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS parties (
+      code TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      host_peer_id TEXT NOT NULL,
+      host_name TEXT NOT NULL,
+      dm_token_hash TEXT NOT NULL,
+      locked INTEGER NOT NULL DEFAULT 0,
+      max_players INTEGER NOT NULL DEFAULT 12,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS party_members (
+      code TEXT NOT NULL,
+      peer_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      kicked INTEGER NOT NULL DEFAULT 0,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (code, peer_id),
+      FOREIGN KEY (code) REFERENCES parties(code) ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  partyDbInstance = db;
+  return db;
+}
+
+function buildPartySummaryFromDb(db: DatabaseSync, row: DbPartyRow): PartySummary {
+  const memberRows = db
+    .prepare(
+      `SELECT code, peer_id, name, role, kicked, joined_at
+       FROM party_members
+       WHERE code = ? AND kicked = 0
+       ORDER BY joined_at ASC`
+    )
+    .all(row.code) as unknown as DbPartyMemberRow[];
+
+  const members: PartyMemberSummary[] = memberRows.map((m) => ({
+    peerId: m.peer_id,
+    name: m.name,
+    role: m.role === 'gm' ? 'gm' : 'player',
+    joinedAt: m.joined_at,
+  }));
+
+  return {
+    code: row.code,
+    formattedCode: formatPartyCode(row.code),
+    roomId: row.room_id,
+    title: row.title,
+    hostPeerId: row.host_peer_id,
+    hostName: row.host_name,
+    locked: Boolean(row.locked),
+    maxPlayers: row.max_players,
+    memberCount: members.length,
+    members,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function getPartyByCode(code: string): DbPartyRow | undefined {
+  const db = getPartyDb();
+  return db.prepare(`SELECT * FROM parties WHERE code = ? LIMIT 1`).get(code) as unknown as
+    | DbPartyRow
+    | undefined;
+}
+
+function getPartyByRoomId(roomId: string): DbPartyRow | undefined {
+  const db = getPartyDb();
+  return db.prepare(`SELECT * FROM parties WHERE room_id = ? LIMIT 1`).get(roomId) as unknown as
+    | DbPartyRow
+    | undefined;
+}
+
+function isMemberKicked(code: string, peerId: string): boolean {
+  const db = getPartyDb();
+  const row = db
+    .prepare(`SELECT kicked FROM party_members WHERE code = ? AND peer_id = ? LIMIT 1`)
+    .get(code, peerId) as unknown as { kicked: number } | undefined;
+  return Boolean(row && row.kicked === 1);
+}
+
+function upsertPartyMember(
+  code: string,
+  peerId: string,
+  name: string,
+  role: 'gm' | 'player'
+): void {
+  const db = getPartyDb();
+  db.prepare(
+    `INSERT INTO party_members (code, peer_id, name, role, kicked, joined_at)
+     VALUES (?, ?, ?, ?, 0, ?)
+     ON CONFLICT(code, peer_id) DO UPDATE SET
+       name = excluded.name,
+       role = excluded.role`
+  ).run(code, peerId, name, role, Date.now());
+}
 
 function rememberAsset(id: string, entry: StoredAsset) {
   if (assets.has(id)) {
@@ -171,6 +320,28 @@ function broadcastToRoom(
     if (entry.client.ws.readyState === WebSocket.OPEN) {
       entry.client.ws.send(serialized);
     }
+  }
+}
+
+function broadcastPartyMetaToRoom(roomId: string, party: PartySummary) {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  broadcastToRoom(room, { type: 'party:meta', party }, undefined, false);
+}
+
+function kickPeerFromActiveRoom(roomId: string, targetPeerId: string, reason: string) {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  const entry = room.peers.get(targetPeerId);
+  if (entry) {
+    sendJson(entry.client.ws, { type: 'party:kicked', reason });
+    try {
+      entry.client.ws.close(4003, reason);
+    } catch {
+      // Ignore close error
+    }
+    room.peers.delete(targetPeerId);
+    broadcastToRoom(room, { type: 'peer:left', peerId: targetPeerId });
   }
 }
 
@@ -286,9 +457,9 @@ export function createTableApiRouter(): Router {
     const lkSecret = process.env.LIVEKIT_API_SECRET?.trim();
 
     if (!lkUrl || !lkKey || !lkSecret) {
-      return res.status(501).json({
+      return res.status(200).json({
+        ok: true,
         configured: false,
-        error: 'LiveKit SFU is not configured on this server.',
       });
     }
 
@@ -371,6 +542,279 @@ export function createTableApiRouter(): Router {
     return res.send(found.data);
   });
 
+  // DM Party Invite Code Directory (Persistent SQLite)
+  router.post('/api/party/create', (req, res) => {
+    try {
+      const hostPeerId = sanitizePeerId(req.body?.hostPeerId);
+      if (!hostPeerId) {
+        return res.status(400).json({ error: 'Missing valid hostPeerId' });
+      }
+      const hostName = String(req.body?.hostName || 'Dungeon Master').trim().slice(0, 40) || 'Dungeon Master';
+      const title = sanitizePartyTitle(req.body?.title);
+      const maxPlayers = clampNum(req.body?.maxPlayers, 2, 40, 12);
+      const requestedRoomId = req.body?.roomId ? sanitizeRoomId(req.body.roomId) : '';
+
+      const db = getPartyDb();
+      const dmToken = `dm_${crypto.randomBytes(24).toString('hex')}`;
+      const dmTokenHash = sha256HexSync(dmToken);
+      const now = Date.now();
+
+      let code = '';
+      for (let i = 0; i < 12; i++) {
+        const candidate = generateUnambiguousPartyCode(6);
+        const exists = db.prepare(`SELECT 1 FROM parties WHERE code = ?`).get(candidate);
+        if (!exists) {
+          code = candidate;
+          break;
+        }
+      }
+      if (!code) {
+        return res.status(500).json({ error: 'Could not allocate unique DM party code' });
+      }
+
+      // Bind to requested roomId if unused, otherwise allocate deterministic party room slug
+      let roomId = requestedRoomId || `party-${code.toLowerCase()}`;
+      const conflict = db.prepare(`SELECT code FROM parties WHERE room_id = ?`).get(roomId) as
+        | { code: string }
+        | undefined;
+      if (conflict) {
+        roomId = `party-${code.toLowerCase()}`;
+      }
+
+      db.prepare(
+        `INSERT INTO parties (code, room_id, title, host_peer_id, host_name, dm_token_hash, locked, max_players, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+      ).run(code, roomId, title, hostPeerId, hostName, dmTokenHash, maxPlayers, now, now);
+
+      upsertPartyMember(code, hostPeerId, hostName, 'gm');
+
+      const row = getPartyByCode(code)!;
+      const party = buildPartySummaryFromDb(db, row);
+      broadcastPartyMetaToRoom(roomId, party);
+
+      return res.json({
+        ok: true,
+        code,
+        formattedCode: party.formattedCode,
+        roomId,
+        dmToken,
+        role: 'gm',
+        party,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to create DM party',
+      });
+    }
+  });
+
+  router.get('/api/party/by-room/:roomId', (req, res) => {
+    const roomId = sanitizeRoomId(req.params.roomId);
+    const db = getPartyDb();
+    const row = getPartyByRoomId(roomId);
+    if (!row) {
+      return res.json({ ok: true, party: null });
+    }
+    return res.json({ ok: true, party: buildPartySummaryFromDb(db, row) });
+  });
+
+  router.get('/api/party/:code', (req, res) => {
+    const code = normalizePartyCode(req.params.code);
+    if (!code) {
+      return res.status(400).json({ ok: false, error: 'Invalid DM party code format' });
+    }
+    const db = getPartyDb();
+    const row = getPartyByCode(code);
+    if (!row) {
+      return res.status(404).json({ ok: false, error: 'No active party found for this DM code' });
+    }
+    return res.json({ ok: true, party: buildPartySummaryFromDb(db, row) });
+  });
+
+  router.post('/api/party/join', (req, res) => {
+    const code = normalizePartyCode(req.body?.code);
+    const peerId = sanitizePeerId(req.body?.peerId);
+    const name = String(req.body?.name || 'Adventurer').trim().slice(0, 40) || 'Adventurer';
+    const dmToken = sanitizeDmToken(req.body?.dmToken);
+
+    if (!code) {
+      return res.status(400).json({ ok: false, error: 'Enter a valid 6-character DM party code.' });
+    }
+    if (!peerId) {
+      return res.status(400).json({ ok: false, error: 'Missing valid player peerId.' });
+    }
+
+    const db = getPartyDb();
+    const row = getPartyByCode(code);
+    if (!row) {
+      return res.status(404).json({ ok: false, error: 'Party code not found or has expired.' });
+    }
+
+    const dmTokenHash = dmToken ? sha256HexSync(dmToken) : '';
+    const isDm = Boolean(dmTokenHash && dmTokenHash === row.dm_token_hash);
+
+    if (!isDm && isMemberKicked(code, peerId)) {
+      return res.status(403).json({
+        ok: false,
+        code: 'KICKED',
+        error: 'You were removed from this party by the DM.',
+      });
+    }
+
+    const existingMember = db
+      .prepare(`SELECT role, kicked FROM party_members WHERE code = ? AND peer_id = ? LIMIT 1`)
+      .get(code, peerId) as unknown as { role: string; kicked: number } | undefined;
+
+    if (!isDm && row.locked === 1 && !existingMember) {
+      return res.status(423).json({
+        ok: false,
+        code: 'LOCKED',
+        error: 'This party is currently locked by the DM.',
+      });
+    }
+
+    const countRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM party_members WHERE code = ? AND kicked = 0`)
+      .get(code) as unknown as { cnt: number };
+
+    if (!isDm && !existingMember && countRow.cnt >= row.max_players) {
+      return res.status(409).json({
+        ok: false,
+        code: 'FULL',
+        error: `Party capacity reached (${row.max_players} adventurers max).`,
+      });
+    }
+
+    const assignedRole: 'gm' | 'player' = isDm ? 'gm' : 'player';
+    upsertPartyMember(code, peerId, name, assignedRole);
+
+    const updated = buildPartySummaryFromDb(db, row);
+    broadcastPartyMetaToRoom(row.room_id, updated);
+
+    return res.json({
+      ok: true,
+      code: row.code,
+      formattedCode: updated.formattedCode,
+      roomId: row.room_id,
+      role: assignedRole,
+      party: updated,
+    });
+  });
+
+  router.post('/api/party/lock', (req, res) => {
+    const code = normalizePartyCode(req.body?.code);
+    const dmToken = sanitizeDmToken(req.body?.dmToken);
+    const locked = Boolean(req.body?.locked);
+    if (!code || !dmToken) {
+      return res.status(400).json({ ok: false, error: 'Missing party code or DM token' });
+    }
+    const db = getPartyDb();
+    const row = getPartyByCode(code);
+    if (!row) return res.status(404).json({ ok: false, error: 'Party not found' });
+
+    const tokenHash = sha256HexSync(dmToken);
+    if (tokenHash !== row.dm_token_hash) {
+      return res.status(403).json({ ok: false, error: 'Only the DM host can lock/unlock this party' });
+    }
+
+    const now = Date.now();
+    db.prepare(`UPDATE parties SET locked = ?, updated_at = ? WHERE code = ?`).run(
+      locked ? 1 : 0,
+      now,
+      code
+    );
+    const nextRow = getPartyByCode(code)!;
+    const party = buildPartySummaryFromDb(db, nextRow);
+    broadcastPartyMetaToRoom(nextRow.room_id, party);
+    return res.json({ ok: true, party });
+  });
+
+  router.post('/api/party/rotate', (req, res) => {
+    const code = normalizePartyCode(req.body?.code);
+    const dmToken = sanitizeDmToken(req.body?.dmToken);
+    if (!code || !dmToken) {
+      return res.status(400).json({ ok: false, error: 'Missing party code or DM token' });
+    }
+    const db = getPartyDb();
+    const row = getPartyByCode(code);
+    if (!row) return res.status(404).json({ ok: false, error: 'Party not found' });
+
+    const tokenHash = sha256HexSync(dmToken);
+    if (tokenHash !== row.dm_token_hash) {
+      return res.status(403).json({ ok: false, error: 'Only the DM host can rotate the party code' });
+    }
+
+    let nextCode = '';
+    for (let i = 0; i < 12; i++) {
+      const candidate = generateUnambiguousPartyCode(6);
+      if (candidate === code) continue;
+      const exists = db.prepare(`SELECT 1 FROM parties WHERE code = ?`).get(candidate);
+      if (!exists) {
+        nextCode = candidate;
+        break;
+      }
+    }
+    if (!nextCode) {
+      return res.status(500).json({ ok: false, error: 'Failed to generate replacement DM code' });
+    }
+
+    const now = Date.now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`UPDATE parties SET code = ?, updated_at = ? WHERE code = ?`).run(
+        nextCode,
+        now,
+        code
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Rotate transaction failed',
+      });
+    }
+
+    const nextRow = getPartyByCode(nextCode)!;
+    const party = buildPartySummaryFromDb(db, nextRow);
+    broadcastPartyMetaToRoom(nextRow.room_id, party);
+    return res.json({ ok: true, previousCode: code, code: nextCode, party });
+  });
+
+  router.post('/api/party/kick', (req, res) => {
+    const code = normalizePartyCode(req.body?.code);
+    const dmToken = sanitizeDmToken(req.body?.dmToken);
+    const targetPeerId = sanitizePeerId(req.body?.targetPeerId);
+    if (!code || !dmToken || !targetPeerId) {
+      return res.status(400).json({ ok: false, error: 'Missing party code, DM token, or targetPeerId' });
+    }
+
+    const db = getPartyDb();
+    const row = getPartyByCode(code);
+    if (!row) return res.status(404).json({ ok: false, error: 'Party not found' });
+
+    const tokenHash = sha256HexSync(dmToken);
+    if (tokenHash !== row.dm_token_hash) {
+      return res.status(403).json({ ok: false, error: 'Only the DM host can remove players' });
+    }
+
+    if (targetPeerId === row.host_peer_id) {
+      return res.status(400).json({ ok: false, error: 'DM host cannot kick themselves' });
+    }
+
+    db.prepare(
+      `INSERT INTO party_members (code, peer_id, name, role, kicked, joined_at)
+       VALUES (?, ?, 'Removed Player', 'player', 1, ?)
+       ON CONFLICT(code, peer_id) DO UPDATE SET kicked = 1`
+    ).run(code, targetPeerId, Date.now());
+
+    kickPeerFromActiveRoom(row.room_id, targetPeerId, 'Removed from party by the Dungeon Master.');
+
+    const updated = buildPartySummaryFromDb(db, row);
+    broadcastPartyMetaToRoom(row.room_id, updated);
+    return res.json({ ok: true, party: updated });
+  });
+
   return router;
 }
 
@@ -449,10 +893,42 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
 
       if (msg.type === 'room:join') {
         const roomId = sanitizeRoomId(msg.roomId || client.roomId);
-        const peerId = String(msg.peer?.peerId || '').slice(0, 64);
+        const peerId = sanitizePeerId(msg.peer?.peerId);
         if (!peerId) {
           sendJson(ws, { type: 'error', message: 'Missing peerId on room:join' });
           return;
+        }
+
+        const partyRow = getPartyByRoomId(roomId);
+        const dmToken = sanitizeDmToken(msg.dmToken);
+        const dmTokenHash = dmToken ? sha256HexSync(dmToken) : '';
+        const isAuthorizedDm = Boolean(partyRow && dmTokenHash && dmTokenHash === partyRow.dm_token_hash);
+
+        if (partyRow) {
+          if (!isAuthorizedDm && isMemberKicked(partyRow.code, peerId)) {
+            sendJson(ws, {
+              type: 'room:join_denied',
+              code: 'KICKED',
+              message: 'You were removed from this party by the DM.',
+            });
+            ws.close(4003, 'Kicked by DM');
+            return;
+          }
+
+          const db = getPartyDb();
+          const alreadyMember = db
+            .prepare(`SELECT 1 FROM party_members WHERE code = ? AND peer_id = ? AND kicked = 0`)
+            .get(partyRow.code, peerId);
+
+          if (!isAuthorizedDm && partyRow.locked === 1 && !alreadyMember) {
+            sendJson(ws, {
+              type: 'room:join_denied',
+              code: 'LOCKED',
+              message: 'This party is locked by the DM.',
+            });
+            ws.close(4003, 'Party locked');
+            return;
+          }
         }
 
         if (client.roomId && client.peerId && client.roomId !== roomId) {
@@ -496,11 +972,25 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         client.roomId = roomId;
         client.peerId = peerId;
 
+        const cleanName = String(msg.peer?.name || 'Adventurer').slice(0, 40);
+        // Server-authoritative role enforcement: if room belongs to a registered DM party, only dmToken grants 'gm'
+        const enforcedRole: 'gm' | 'player' = partyRow
+          ? isAuthorizedDm
+            ? 'gm'
+            : 'player'
+          : msg.peer?.role === 'gm'
+          ? 'gm'
+          : 'player';
+
+        if (partyRow) {
+          upsertPartyMember(partyRow.code, peerId, cleanName, enforcedRole);
+        }
+
         const profile: TableParticipant = {
           peerId,
-          name: String(msg.peer?.name || 'Adventurer').slice(0, 40),
+          name: cleanName,
           color: String(msg.peer?.color || '#dfc088').slice(0, 24),
-          role: msg.peer?.role === 'gm' ? 'gm' : 'player',
+          role: enforcedRole,
           voiceJoined: Boolean(msg.peer?.voiceJoined),
           micMuted: Boolean(msg.peer?.micMuted),
           isSpeaking: Boolean(msg.peer?.isSpeaking),
@@ -516,11 +1006,15 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         room.peers.set(peerId, { client, profile });
         room.lastActiveAt = Date.now();
 
+        const partySummary = partyRow ? buildPartySummaryFromDb(getPartyDb(), partyRow) : null;
+
         sendJson(ws, {
           type: 'room:state',
           state: room.state,
           participants: Array.from(room.peers.values()).map((p) => p.profile),
           yourPeerId: peerId,
+          yourRole: enforcedRole,
+          party: partySummary,
           latestSeq: room.nextSeq,
         });
 
@@ -535,6 +1029,9 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         broadcastToRoom(room, { type: 'peer:joined', peer: profile }, peerId);
+        if (partySummary) {
+          broadcastToRoom(room, { type: 'party:meta', party: partySummary }, peerId, false);
+        }
         return;
       }
 

@@ -3,14 +3,17 @@ import {
   Check,
   Compass,
   Copy,
+  Crown,
   Dices,
   Download,
   Eye,
   EyeOff,
   Hand,
   Heart,
+  KeyRound,
   Layers,
   Lock,
+  LogIn,
   MapPin,
   Maximize2,
   Mic,
@@ -68,14 +71,18 @@ import type {
   VoiceChannelId,
 } from '../table/types';
 import {
+  getDmTokenForRoom,
+  getInitialPartyCodeFromUrl,
   getInitialRoomIdFromUrl,
   loadLocalProfile,
   saveLocalProfile,
   useTableSync,
   type TableLocalProfile,
 } from '../table/useTableSync';
+import { normalizePartyCode } from '../table/validation';
 import { useWebRTCVoice } from '../table/useWebRTCVoice';
 import { VOICE_SOUNDBOARD_CUES } from '../table/voiceAudioEngine';
+import PartyInvitePanel from './PartyInvitePanel';
 import VoiceStudioPanel from './VoiceStudioPanel';
 
 interface ArcaneTableStudioProps {
@@ -129,10 +136,21 @@ export default function ArcaneTableStudio({
   const canvasRef = useRef<ArcaneTableCanvasHandle | null>(null);
   const fieldPrefix = useId();
 
+  const initialPartyCode = useMemo(() => getInitialPartyCodeFromUrl(), []);
   const [roomId, setRoomId] = useState<string>(() => getInitialRoomIdFromUrl());
   const [roomInput, setRoomInput] = useState<string>(() => getInitialRoomIdFromUrl());
   const [profile, setProfile] = useState<TableLocalProfile>(() => loadLocalProfile());
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [joinModalOpen, setJoinModalOpen] = useState<boolean>(() => {
+    const code = getInitialPartyCodeFromUrl();
+    const initialRoom = getInitialRoomIdFromUrl();
+    return Boolean(code) && !getDmTokenForRoom(initialRoom);
+  });
+  const [joinModalCode, setJoinModalCode] = useState<string>(() => getInitialPartyCodeFromUrl());
+  const [joinModalName, setJoinModalName] = useState<string>(() => {
+    const loaded = loadLocalProfile();
+    return loaded.name === 'Dungeon Master' ? '' : loaded.name;
+  });
 
   const [toolMode, setToolMode] = useState<TableToolMode>('select');
   const [drawingKind, setDrawingKind] = useState<DrawingToolKind>('brush');
@@ -246,6 +264,15 @@ export default function ArcaneTableStudio({
     onSoundboardCue: (evt) => {
       const cueMeta = VOICE_SOUNDBOARD_CUES.find((c) => c.id === evt.cueId);
       showSoundboardBanner(`${evt.senderName}: ${cueMeta?.label || evt.cueId}`);
+    },
+    onServerEnforcedRole: (serverRole) => {
+      setProfile((prev) => {
+        if (prev.role === serverRole) return prev;
+        const next = { ...prev, role: serverRole };
+        saveLocalProfile(next);
+        return next;
+      });
+      setIsGmView(serverRole === 'gm');
     },
   });
 
@@ -605,11 +632,33 @@ export default function ArcaneTableStudio({
     }
   };
 
-  const handleCopyInviteLink = async () => {
+  const updateBrowserInviteUrl = useCallback((nextRoomId: string, nextCode?: string) => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('mode', 'table');
+      url.searchParams.set('room', nextRoomId);
+      if (nextCode) {
+        url.searchParams.set('code', nextCode);
+      } else {
+        url.searchParams.delete('code');
+      }
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // Ignore URL rewrite errors in sandboxed frames
+    }
+  }, []);
+
+  const handleCopyInviteLink = async (overrideCode?: string) => {
     try {
       const url = new URL(window.location.href);
       url.searchParams.set('mode', 'table');
       url.searchParams.set('room', roomId);
+      const code = overrideCode || sync.party?.code;
+      if (code) {
+        url.searchParams.set('code', code);
+      } else {
+        url.searchParams.delete('code');
+      }
       await navigator.clipboard.writeText(url.toString());
       setCopiedInvite(true);
       setTimeout(() => setCopiedInvite(false), 1800);
@@ -618,12 +667,60 @@ export default function ArcaneTableStudio({
     }
   };
 
+  const handleCreateParty = async (title: string) => {
+    try {
+      const res = await sync.createParty({
+        title,
+        bindCurrentRoom: false,
+        firestoreUid: voice.firebaseUser?.uid || null,
+      });
+      setRoomId(res.roomId);
+      setRoomInput(res.roomId);
+      updateProfile({ role: 'gm' });
+      setIsGmView(true);
+      updateBrowserInviteUrl(res.roomId, res.party.code);
+      return res.party;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleJoinPartyByCode = async (code: string, playerName: string) => {
+    try {
+      const res = await sync.joinPartyByCode({
+        code,
+        playerName,
+        firestoreUid: voice.firebaseUser?.uid || null,
+      });
+      setRoomId(res.roomId);
+      setRoomInput(res.roomId);
+      updateProfile({ name: playerName, role: res.role });
+      setIsGmView(res.role === 'gm');
+      setJoinModalOpen(false);
+      updateBrowserInviteUrl(res.roomId, res.party.code);
+      return res.party;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleJoinModalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = normalizePartyCode(joinModalCode);
+    if (cleaned.length < 4) return;
+    const playerName =
+      (joinModalName || (profile.name === 'Dungeon Master' ? '' : profile.name) || 'Adventurer').trim() ||
+      'Adventurer';
+    await handleJoinPartyByCode(cleaned, playerName);
+  };
+
   const handleJoinRoomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = roomInput.trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48);
     if (!cleaned) return;
     setRoomId(cleaned);
     setRoomInput(cleaned);
+    updateBrowserInviteUrl(cleaned);
   };
 
   const visiblePeersCount = Math.max(1, voice.effectiveVoiceParticipants.length);
@@ -735,6 +832,125 @@ export default function ArcaneTableStudio({
               <PhoneOff className="w-3 h-3" />
             </button>
           </LiquidGlassSurface>
+        )}
+
+        {/* Party Denied / Kicked Alert Banner */}
+        {sync.partyError && !joinModalOpen && (
+          <div
+            role="alert"
+            className="absolute top-3 start-1/2 -translate-x-1/2 z-30 max-w-md bg-[#160d14]/95 border border-rose-400/50 rounded-md px-3.5 py-2 text-xs text-rose-100 shadow-lg flex items-center gap-2.5"
+          >
+            <span className="flex-1">{sync.partyError}</span>
+            <button
+              type="button"
+              onClick={() => sync.setPartyError(null)}
+              aria-label="Dismiss party alert"
+              className="text-rose-200 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Join by DM Code Modal */}
+        {joinModalOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Join DM Party"
+            className="fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4"
+          >
+            <form
+              onSubmit={handleJoinModalSubmit}
+              className="w-full max-w-sm rounded-lg bg-[#0e0c16] border border-[#dfc088]/40 p-5 space-y-4 shadow-[0_24px_70px_rgba(0,0,0,0.85)]"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-serif text-lg font-semibold text-[#f4efe6] flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[#dfc088]" />
+                    <span>Join DM Party</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Enter your Dungeon Master&apos;s invite code and your character name.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setJoinModalOpen(false)}
+                  aria-label="Close join dialog"
+                  className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {sync.partyError && (
+                <div
+                  role="alert"
+                  className="border-s-2 border-rose-400 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+                >
+                  {sync.partyError}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor={`${fieldPrefix}-modal-dm-code`}
+                    className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    DM Party Code
+                  </label>
+                  <input
+                    id={`${fieldPrefix}-modal-dm-code`}
+                    aria-label="Modal DM Party Code"
+                    type="text"
+                    maxLength={9}
+                    value={joinModalCode}
+                    onChange={(e) => setJoinModalCode(e.target.value.toUpperCase())}
+                    placeholder="K7P-9M2"
+                    className="w-full bg-[#151320] border border-white/15 rounded px-3 py-2 text-base font-mono tracking-[0.16em] text-[#f5e3be] uppercase focus:border-[#dfc088]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={`${fieldPrefix}-modal-player-name`}
+                    className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Your Hero Name
+                  </label>
+                  <input
+                    id={`${fieldPrefix}-modal-player-name`}
+                    aria-label="Modal Hero Name"
+                    type="text"
+                    maxLength={32}
+                    value={joinModalName}
+                    onChange={(e) => setJoinModalName(e.target.value)}
+                    placeholder="Aelar the Ranger"
+                    className="w-full bg-[#151320] border border-white/15 rounded px-3 py-2 text-sm text-slate-100 focus:border-[#dfc088]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setJoinModalOpen(false)}
+                  className="px-3 py-1.5 rounded border border-white/15 text-xs text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={sync.partyBusy || normalizePartyCode(joinModalCode).length < 4}
+                  className="px-4 py-1.5 rounded bg-[#dfc088] hover:bg-[#ebd19f] text-[#090810] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{sync.partyBusy ? 'Joining...' : 'Join Party'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         )}
 
         {/* Left Drafting Tool Rail (dashersw/liquid-glass-js WebGL Surface) */}
@@ -1411,7 +1627,7 @@ export default function ArcaneTableStudio({
             className="absolute end-0 top-0 bottom-0 z-20 w-[312px] sm:w-[356px] bg-[#0c0b13]/96 border-s border-white/12 flex flex-col overflow-hidden shadow-[-20px_0_60px_rgba(0,0,0,0.75)]"
           >
             {/* Drawer Header & Segmented Tabs */}
-            <div className="px-4 pt-3.5 pb-0 border-b border-white/10 space-y-3">
+            <div className="px-4 pt-3.5 pb-0 border-b border-white/10 space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="font-serif text-[17px] font-semibold text-[#f4efe6] truncate leading-tight">
@@ -1431,6 +1647,69 @@ export default function ArcaneTableStudio({
                 >
                   <PanelRightClose className="w-4 h-4" />
                 </button>
+              </div>
+
+              {/* Persistent DM Party Strip (Accessible from every studio tab) */}
+              <div className="flex items-center justify-between gap-2 rounded bg-[#14121e] border border-white/10 px-2.5 py-1.5 text-[11px]">
+                {sync.party ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('voice')}
+                      className="min-w-0 flex items-center gap-1.5 text-left cursor-pointer hover:text-white"
+                      title="Open Party Roster & Voice"
+                    >
+                      <Crown className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
+                      <span className="font-mono font-semibold text-[#f5e3be] tracking-wider tabular-nums truncate">
+                        {sync.party.formattedCode || sync.party.code}
+                      </span>
+                      <span className="text-slate-400 tabular-nums shrink-0">
+                        · {sync.party.memberCount}p
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyInviteLink(sync.party?.code)}
+                        aria-label="Copy party link"
+                        className="px-2 py-0.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 text-[#f5e3be] flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                      >
+                        {copiedInvite ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedInvite ? 'Copied' : 'Invite'}</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={sync.partyBusy}
+                      onClick={() => {
+                        setActiveTab('voice');
+                        void handleCreateParty(sync.roomState.map.name);
+                      }}
+                      className="flex items-center gap-1 text-[#f5e3be] hover:text-white font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Crown className="w-3.5 h-3.5 text-[#dfc088]" />
+                      <span>Host DM Code</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setJoinModalCode(initialPartyCode || '');
+                        setJoinModalOpen(true);
+                      }}
+                      className="px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                    >
+                      <LogIn className="w-3 h-3" />
+                      <span>Join Code</span>
+                    </button>
+                  </>
+                )}
               </div>
 
               <div role="tablist" aria-label="Studio panels" className="grid grid-cols-3 text-xs font-sans">
@@ -2051,9 +2330,31 @@ export default function ArcaneTableStudio({
                 </>
               )}
 
-              {/* TAB 3: VOICE CHAT, ROOM & SHARED DICE FEED */}
+              {/* TAB 3: VOICE CHAT, PARTY & SHARED DICE FEED */}
               {activeTab === 'voice' && (
                 <>
+                  <PartyInvitePanel
+                    party={sync.party}
+                    isHostDm={sync.isHostDm}
+                    partyBusy={sync.partyBusy}
+                    partyError={sync.partyError}
+                    localPeerId={profile.peerId}
+                    localName={profile.name}
+                    participants={voice.effectiveVoiceParticipants}
+                    initialJoinCode={initialPartyCode}
+                    onCreateParty={handleCreateParty}
+                    onJoinPartyByCode={handleJoinPartyByCode}
+                    onToggleLock={(locked) =>
+                      sync.togglePartyLock(locked, voice.firebaseUser?.uid || null)
+                    }
+                    onRotateCode={() => sync.rotatePartyCode()}
+                    onKickMember={(targetPeerId) =>
+                      sync.kickPartyMember(targetPeerId, voice.firebaseUser?.uid || null)
+                    }
+                    onCopyInviteLink={handleCopyInviteLink}
+                    onDismissError={() => sync.setPartyError(null)}
+                  />
+
                   <VoiceStudioPanel
                     localPeerId={profile.peerId}
                     participants={voice.effectiveVoiceParticipants}
@@ -2188,17 +2489,18 @@ export default function ArcaneTableStudio({
                       </div>
                       <div>
                         <label htmlFor={`${fieldPrefix}-peer-role`} className="block text-[11px] text-slate-400 mb-1">
-                          Table Role
+                          Table Role {sync.party && !sync.isHostDm ? '(Party Locked)' : ''}
                         </label>
                         <select
                           id={`${fieldPrefix}-peer-role`}
+                          disabled={Boolean(sync.party && !sync.isHostDm)}
                           value={profile.role}
                           onChange={(e) => {
                             const role = e.target.value === 'player' ? 'player' : 'gm';
                             updateProfile({ role });
                             setIsGmView(role === 'gm');
                           }}
-                          className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-200 cursor-pointer"
+                          className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-200 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                         >
                           <option value="gm">Game Master</option>
                           <option value="player">Player</option>

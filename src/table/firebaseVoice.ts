@@ -20,17 +20,27 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
+  PartySummary,
   TableParticipant,
   VoiceChannelId,
   VoiceCodecPreset,
   WebRtcSignal,
 } from './types';
-import { sanitizeRoomId, sanitizeVoiceChannel } from './validation';
+import {
+  formatPartyCode,
+  generateUnambiguousPartyCode,
+  normalizePartyCode,
+  sanitizePartyTitle,
+  sanitizePeerId,
+  sanitizeRoomId,
+  sanitizeVoiceChannel,
+} from './validation';
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -385,4 +395,156 @@ export function subscribeFirestoreVoiceRoom(params: {
     unsubPeers();
     unsubSignals();
   };
+}
+
+export async function createFirestoreParty(params: {
+  uid: string;
+  hostPeerId: string;
+  hostName: string;
+  title?: string;
+  maxPlayers?: number;
+}): Promise<PartySummary> {
+  const code = generateUnambiguousPartyCode(6);
+  const roomId = sanitizeRoomId(`party-${code.toLowerCase()}`);
+  const hostPeerId = sanitizePeerId(params.hostPeerId) || `dm_${Date.now()}`;
+  const hostName = String(params.hostName || 'Dungeon Master').trim().slice(0, 40) || 'Dungeon Master';
+  const title = sanitizePartyTitle(params.title);
+  const maxPlayers = Math.min(40, Math.max(2, Number(params.maxPlayers || 12)));
+  const now = Date.now();
+
+  const partyPath = `parties/${code}`;
+  try {
+    await setDoc(doc(db, 'parties', code), {
+      code,
+      roomId,
+      title,
+      hostUid: params.uid,
+      hostPeerId,
+      hostName,
+      locked: false,
+      maxPlayers,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'parties', code, 'members', hostPeerId), {
+      code,
+      peerId: hostPeerId,
+      ownerUid: params.uid,
+      name: hostName,
+      role: 'gm',
+      kicked: false,
+      joinedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, partyPath);
+  }
+
+  return {
+    code,
+    formattedCode: formatPartyCode(code),
+    roomId,
+    title,
+    hostPeerId,
+    hostName,
+    locked: false,
+    maxPlayers,
+    memberCount: 1,
+    members: [{ peerId: hostPeerId, name: hostName, role: 'gm', joinedAt: now }],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function joinFirestoreParty(params: {
+  code: string;
+  uid: string;
+  peerId: string;
+  name: string;
+}): Promise<{ party: PartySummary; role: 'gm' | 'player' }> {
+  const code = normalizePartyCode(params.code);
+  const peerId = sanitizePeerId(params.peerId);
+  const name = String(params.name || 'Adventurer').trim().slice(0, 40) || 'Adventurer';
+  if (!code || !peerId) {
+    throw new Error('Invalid DM party code or peer identifier.');
+  }
+
+  const partyPath = `parties/${code}`;
+  try {
+    const snap = await getDoc(doc(db, 'parties', code));
+    if (!snap.exists()) {
+      throw new Error('Party code not found or has expired.');
+    }
+    const data = snap.data();
+    const isDm = data.hostUid === params.uid;
+    const role: 'gm' | 'player' = isDm ? 'gm' : 'player';
+
+    const memberRef = doc(db, 'parties', code, 'members', peerId);
+    const memberSnap = await getDoc(memberRef);
+    if (memberSnap.exists()) {
+      const mData = memberSnap.data();
+      if (!isDm && mData.kicked === true) {
+        throw new Error('You were removed from this party by the DM.');
+      }
+    } else {
+      if (!isDm && data.locked === true) {
+        throw new Error('This party is currently locked by the DM.');
+      }
+      await setDoc(memberRef, {
+        code,
+        peerId,
+        ownerUid: params.uid,
+        name,
+        role,
+        kicked: false,
+        joinedAt: serverTimestamp(),
+      });
+    }
+
+    const now = Date.now();
+    return {
+      role,
+      party: {
+        code,
+        formattedCode: formatPartyCode(code),
+        roomId: sanitizeRoomId(data.roomId),
+        title: sanitizePartyTitle(data.title),
+        hostPeerId: String(data.hostPeerId || ''),
+        hostName: String(data.hostName || 'Dungeon Master'),
+        locked: Boolean(data.locked),
+        maxPlayers: Number(data.maxPlayers || 12),
+        memberCount: 1,
+        members: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, partyPath);
+  }
+}
+
+export async function setFirestorePartyLocked(code: string, locked: boolean): Promise<void> {
+  const clean = normalizePartyCode(code);
+  if (!clean) return;
+  try {
+    await updateDoc(doc(db, 'parties', clean), {
+      locked,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `parties/${clean}`);
+  }
+}
+
+export async function kickFirestorePartyMember(code: string, targetPeerId: string): Promise<void> {
+  const clean = normalizePartyCode(code);
+  const cleanPeer = sanitizePeerId(targetPeerId);
+  if (!clean || !cleanPeer) return;
+  try {
+    await updateDoc(doc(db, 'parties', clean, 'members', cleanPeer), {
+      kicked: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `parties/${clean}/members/${cleanPeer}`);
+  }
 }

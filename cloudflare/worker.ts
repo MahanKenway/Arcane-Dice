@@ -6,6 +6,8 @@ import {
   parseCsvUrls,
 } from '../src/table/rtcAuth';
 import type {
+  PartyMemberSummary,
+  PartySummary,
   TableParticipant,
   TableRoomState,
   TableWsClientMessage,
@@ -13,23 +15,32 @@ import type {
 } from '../src/table/types';
 import {
   ALLOWED_IMAGE_MIMES,
+  clampNum,
   createDefaultRoomState,
+  formatPartyCode,
+  generateUnambiguousPartyCode,
   MAX_IMAGE_ASSET_BYTES,
+  normalizePartyCode,
+  sanitizeDmToken,
   sanitizeDrawing,
   sanitizeFogShape,
   sanitizeMapPatch,
+  sanitizePartyTitle,
+  sanitizePeerId,
   sanitizePin,
   sanitizeRoomId,
   sanitizeSharedRoll,
   sanitizeToken,
   sanitizeVoiceChannel,
   sanitizeWebRtcSignal,
+  sha256HexSync,
 } from '../src/table/validation';
 
 export interface Env {
   ASSETS: Fetcher;
   ARCANE_TABLE_ROOM: DurableObjectNamespace<ArcaneTableRoomDO>;
   ARCANE_ASSET_STORE: DurableObjectNamespace<ArcaneAssetDO>;
+  ARCANE_PARTY_DIR: DurableObjectNamespace<ArcanePartyDirectoryDO>;
   ARCANE_ASSETS?: R2Bucket;
   TURN_KEY_ID?: string;
   TURN_KEY_API_TOKEN?: string;
@@ -85,6 +96,44 @@ const ROOM_MIGRATIONS = [
     `,
   },
 ];
+
+const PARTY_DIR_MIGRATIONS = [
+  {
+    idMonotonicInc: 1,
+    description: 'Create DM party invite registry and roster tables',
+    sql: `
+      CREATE TABLE IF NOT EXISTS parties (
+        code TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        host_peer_id TEXT NOT NULL,
+        host_name TEXT NOT NULL,
+        dm_token_hash TEXT NOT NULL,
+        locked INTEGER NOT NULL DEFAULT 0,
+        max_players INTEGER NOT NULL DEFAULT 12,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS party_members (
+        code TEXT NOT NULL,
+        peer_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        kicked INTEGER NOT NULL DEFAULT 0,
+        joined_at INTEGER NOT NULL,
+        PRIMARY KEY (code, peer_id)
+      );
+    `,
+  },
+];
+
+interface RoomPartyAuthState {
+  code: string;
+  dmTokenHash: string;
+  kickedPeers: string[];
+  memberPeerIds: string[];
+  party: PartySummary;
+}
 
 function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -179,12 +228,342 @@ export class ArcaneAssetDO extends Actor<Env> {
   }
 }
 
+interface CfPartyRow extends Record<string, SqlStorageValue> {
+  code: string;
+  room_id: string;
+  title: string;
+  host_peer_id: string;
+  host_name: string;
+  dm_token_hash: string;
+  locked: number;
+  max_players: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface CfPartyMemberRow extends Record<string, SqlStorageValue> {
+  code: string;
+  peer_id: string;
+  name: string;
+  role: string;
+  kicked: number;
+  joined_at: number;
+}
+
+/**
+ * Cloudflare Actor managing the global DM Party Code directory in embedded SQLite.
+ * Coordinates invite resolution, DM host secret verification, code rotation, locking, and kicks.
+ */
+export class ArcanePartyDirectoryDO extends Actor<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.storage.migrations = PARTY_DIR_MIGRATIONS;
+    ctx.blockConcurrencyWhile(async () => {
+      await this.storage.runMigrations();
+    });
+  }
+
+  protected async onInit() {
+    await this.storage.runMigrations();
+  }
+
+  private getPartyByCode(code: string): CfPartyRow | undefined {
+    const rows = this.sql<CfPartyRow>`SELECT * FROM parties WHERE code = ${code} LIMIT 1`;
+    return rows[0];
+  }
+
+  private getPartyByRoomId(roomId: string): CfPartyRow | undefined {
+    const rows = this.sql<CfPartyRow>`SELECT * FROM parties WHERE room_id = ${roomId} LIMIT 1`;
+    return rows[0];
+  }
+
+  private buildSummary(row: CfPartyRow): {
+    party: PartySummary;
+    kickedPeers: string[];
+    memberPeerIds: string[];
+  } {
+    const allMembers = this.sql<CfPartyMemberRow>`
+      SELECT code, peer_id, name, role, kicked, joined_at
+      FROM party_members
+      WHERE code = ${row.code}
+      ORDER BY joined_at ASC
+    `;
+    const active: PartyMemberSummary[] = [];
+    const kickedPeers: string[] = [];
+    const memberPeerIds: string[] = [];
+
+    for (const m of allMembers) {
+      if (Number(m.kicked) === 1) {
+        kickedPeers.push(m.peer_id);
+      } else {
+        memberPeerIds.push(m.peer_id);
+        active.push({
+          peerId: m.peer_id,
+          name: m.name,
+          role: m.role === 'gm' ? 'gm' : 'player',
+          joinedAt: Number(m.joined_at),
+        });
+      }
+    }
+
+    const party: PartySummary = {
+      code: row.code,
+      formattedCode: formatPartyCode(row.code),
+      roomId: row.room_id,
+      title: row.title,
+      hostPeerId: row.host_peer_id,
+      hostName: row.host_name,
+      locked: Number(row.locked) === 1,
+      maxPlayers: Number(row.max_players),
+      memberCount: active.length,
+      members: active,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+    return { party, kickedPeers, memberPeerIds };
+  }
+
+  private async syncRoomActor(row: CfPartyRow, kickedPeerId?: string) {
+    try {
+      const { party, kickedPeers, memberPeerIds } = this.buildSummary(row);
+      const payload: RoomPartyAuthState & { kickedPeerId?: string } = {
+        code: row.code,
+        dmTokenHash: row.dm_token_hash,
+        kickedPeers,
+        memberPeerIds,
+        party,
+        kickedPeerId,
+      };
+      const stub = this.env.ARCANE_TABLE_ROOM.get(this.env.ARCANE_TABLE_ROOM.idFromName(row.room_id));
+      await stub.setName(row.room_id);
+      await stub.fetch(
+        new Request(`https://table-room.internal/party-sync?room=${encodeURIComponent(row.room_id)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+      );
+    } catch {
+      // Non-fatal if room actor sync fails transiently
+    }
+  }
+
+  protected async onRequest(request: Request): Promise<Response> {
+    await this.storage.runMigrations();
+    const url = new URL(request.url);
+    const route = url.pathname.replace(/^\/+/, '');
+
+    if (request.method === 'POST' && route === 'create') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const hostPeerId = sanitizePeerId(body.hostPeerId);
+      if (!hostPeerId) {
+        return jsonResponse({ error: 'Missing valid hostPeerId' }, 400);
+      }
+      const hostName = String(body.hostName || 'Dungeon Master').trim().slice(0, 40) || 'Dungeon Master';
+      const title = sanitizePartyTitle(body.title);
+      const maxPlayers = clampNum(body.maxPlayers, 2, 40, 12);
+      const requestedRoomId = body.roomId ? sanitizeRoomId(body.roomId) : '';
+
+      const randomBytes = new Uint8Array(24);
+      crypto.getRandomValues(randomBytes);
+      const dmToken = `dm_${Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+      const dmTokenHash = sha256HexSync(dmToken);
+      const now = Date.now();
+
+      let code = '';
+      for (let i = 0; i < 12; i++) {
+        const candidate = generateUnambiguousPartyCode(6);
+        if (!this.getPartyByCode(candidate)) {
+          code = candidate;
+          break;
+        }
+      }
+      if (!code) {
+        return jsonResponse({ error: 'Could not allocate unique DM party code' }, 500);
+      }
+
+      let roomId = requestedRoomId || `party-${code.toLowerCase()}`;
+      if (this.getPartyByRoomId(roomId)) {
+        roomId = `party-${code.toLowerCase()}`;
+      }
+
+      this.sql`
+        INSERT INTO parties (code, room_id, title, host_peer_id, host_name, dm_token_hash, locked, max_players, created_at, updated_at)
+        VALUES (${code}, ${roomId}, ${title}, ${hostPeerId}, ${hostName}, ${dmTokenHash}, 0, ${maxPlayers}, ${now}, ${now})
+      `;
+      this.sql`
+        INSERT OR REPLACE INTO party_members (code, peer_id, name, role, kicked, joined_at)
+        VALUES (${code}, ${hostPeerId}, ${hostName}, ${'gm'}, 0, ${now})
+      `;
+
+      const row = this.getPartyByCode(code)!;
+      const { party } = this.buildSummary(row);
+      await this.syncRoomActor(row);
+      return jsonResponse({
+        ok: true,
+        code,
+        formattedCode: party.formattedCode,
+        roomId,
+        dmToken,
+        role: 'gm',
+        party,
+      });
+    }
+
+    if (request.method === 'GET' && route.startsWith('by-room/')) {
+      const roomId = sanitizeRoomId(route.slice('by-room/'.length));
+      const row = this.getPartyByRoomId(roomId);
+      if (!row) return jsonResponse({ ok: true, party: null }, 200);
+      return jsonResponse({ ok: true, party: this.buildSummary(row).party });
+    }
+
+    if (request.method === 'GET' && route.startsWith('resolve/')) {
+      const code = normalizePartyCode(route.slice('resolve/'.length));
+      if (!code) return jsonResponse({ ok: false, error: 'Invalid DM party code format' }, 400);
+      const row = this.getPartyByCode(code);
+      if (!row) return jsonResponse({ ok: false, error: 'No active party found for this DM code' }, 404);
+      return jsonResponse({ ok: true, party: this.buildSummary(row).party });
+    }
+
+    if (request.method === 'POST' && route === 'join') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const code = normalizePartyCode(body.code);
+      const peerId = sanitizePeerId(body.peerId);
+      const name = String(body.name || 'Adventurer').trim().slice(0, 40) || 'Adventurer';
+      const dmToken = sanitizeDmToken(body.dmToken);
+
+      if (!code) return jsonResponse({ ok: false, error: 'Enter a valid 6-character DM party code.' }, 400);
+      if (!peerId) return jsonResponse({ ok: false, error: 'Missing valid player peerId.' }, 400);
+
+      const row = this.getPartyByCode(code);
+      if (!row) return jsonResponse({ ok: false, error: 'Party code not found or has expired.' }, 404);
+
+      const isDm = Boolean(dmToken && sha256HexSync(dmToken) === row.dm_token_hash);
+      const memberRows = this.sql<CfPartyMemberRow>`
+        SELECT * FROM party_members WHERE code = ${code} AND peer_id = ${peerId} LIMIT 1
+      `;
+      const existing = memberRows[0];
+
+      if (!isDm && existing && Number(existing.kicked) === 1) {
+        return jsonResponse({ ok: false, code: 'KICKED', error: 'You were removed from this party by the DM.' }, 403);
+      }
+
+      if (!isDm && Number(row.locked) === 1 && !existing) {
+        return jsonResponse({ ok: false, code: 'LOCKED', error: 'This party is currently locked by the DM.' }, 423);
+      }
+
+      const activeCountRows = this.sql<{ cnt: number }>`
+        SELECT COUNT(*) as cnt FROM party_members WHERE code = ${code} AND kicked = 0
+      `;
+      const activeCount = Number(activeCountRows[0]?.cnt || 0);
+      if (!isDm && !existing && activeCount >= Number(row.max_players)) {
+        return jsonResponse({ ok: false, code: 'FULL', error: `Party capacity reached (${row.max_players} adventurers max).` }, 409);
+      }
+
+      const assignedRole: 'gm' | 'player' = isDm ? 'gm' : 'player';
+      const joinedAt = existing ? Number(existing.joined_at) : Date.now();
+      this.sql`
+        INSERT OR REPLACE INTO party_members (code, peer_id, name, role, kicked, joined_at)
+        VALUES (${code}, ${peerId}, ${name}, ${assignedRole}, 0, ${joinedAt})
+      `;
+
+      await this.syncRoomActor(row);
+      const { party } = this.buildSummary(row);
+      return jsonResponse({
+        ok: true,
+        code: row.code,
+        formattedCode: party.formattedCode,
+        roomId: row.room_id,
+        role: assignedRole,
+        party,
+      });
+    }
+
+    if (request.method === 'POST' && route === 'lock') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const code = normalizePartyCode(body.code);
+      const dmToken = sanitizeDmToken(body.dmToken);
+      const locked = Boolean(body.locked);
+      if (!code || !dmToken) return jsonResponse({ ok: false, error: 'Missing party code or DM token' }, 400);
+
+      const row = this.getPartyByCode(code);
+      if (!row) return jsonResponse({ ok: false, error: 'Party not found' }, 404);
+      if (sha256HexSync(dmToken) !== row.dm_token_hash) {
+        return jsonResponse({ ok: false, error: 'Only the DM host can lock/unlock this party' }, 403);
+      }
+
+      this.sql`UPDATE parties SET locked = ${locked ? 1 : 0}, updated_at = ${Date.now()} WHERE code = ${code}`;
+      const nextRow = this.getPartyByCode(code)!;
+      await this.syncRoomActor(nextRow);
+      return jsonResponse({ ok: true, party: this.buildSummary(nextRow).party });
+    }
+
+    if (request.method === 'POST' && route === 'rotate') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const code = normalizePartyCode(body.code);
+      const dmToken = sanitizeDmToken(body.dmToken);
+      if (!code || !dmToken) return jsonResponse({ ok: false, error: 'Missing party code or DM token' }, 400);
+
+      const row = this.getPartyByCode(code);
+      if (!row) return jsonResponse({ ok: false, error: 'Party not found' }, 404);
+      if (sha256HexSync(dmToken) !== row.dm_token_hash) {
+        return jsonResponse({ ok: false, error: 'Only the DM host can rotate the party code' }, 403);
+      }
+
+      let nextCode = '';
+      for (let i = 0; i < 12; i++) {
+        const candidate = generateUnambiguousPartyCode(6);
+        if (candidate !== code && !this.getPartyByCode(candidate)) {
+          nextCode = candidate;
+          break;
+        }
+      }
+      if (!nextCode) return jsonResponse({ ok: false, error: 'Failed to generate replacement DM code' }, 500);
+
+      this.sql`UPDATE parties SET code = ${nextCode}, updated_at = ${Date.now()} WHERE code = ${code}`;
+      this.sql`UPDATE party_members SET code = ${nextCode} WHERE code = ${code}`;
+      const nextRow = this.getPartyByCode(nextCode)!;
+      await this.syncRoomActor(nextRow);
+      return jsonResponse({ ok: true, previousCode: code, code: nextCode, party: this.buildSummary(nextRow).party });
+    }
+
+    if (request.method === 'POST' && route === 'kick') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const code = normalizePartyCode(body.code);
+      const dmToken = sanitizeDmToken(body.dmToken);
+      const targetPeerId = sanitizePeerId(body.targetPeerId);
+      if (!code || !dmToken || !targetPeerId) {
+        return jsonResponse({ ok: false, error: 'Missing party code, DM token, or targetPeerId' }, 400);
+      }
+
+      const row = this.getPartyByCode(code);
+      if (!row) return jsonResponse({ ok: false, error: 'Party not found' }, 404);
+      if (sha256HexSync(dmToken) !== row.dm_token_hash) {
+        return jsonResponse({ ok: false, error: 'Only the DM host can remove players' }, 403);
+      }
+      if (targetPeerId === row.host_peer_id) {
+        return jsonResponse({ ok: false, error: 'DM host cannot kick themselves' }, 400);
+      }
+
+      this.sql`
+        INSERT OR REPLACE INTO party_members (code, peer_id, name, role, kicked, joined_at)
+        VALUES (${code}, ${targetPeerId}, ${'Removed Player'}, ${'player'}, 1, ${Date.now()})
+      `;
+      await this.syncRoomActor(row, targetPeerId);
+      return jsonResponse({ ok: true, party: this.buildSummary(row).party });
+    }
+
+    return jsonResponse({ error: 'Not Found' }, 404);
+  }
+}
+
 /**
  * Cloudflare Actor representing one isolated Arcane Table room with Hibernatable WebSockets,
  * SQLite schema migrations, WebRTC signaling relay, and scheduled maintenance alarms.
  */
 export class ArcaneTableRoomDO extends Actor<Env> {
   private cachedState: TableRoomState | null = null;
+  private cachedPartyAuth: RoomPartyAuthState | null = null;
   private roomId = 'arcane-hall';
   private nextSeq = 0;
   private recoveryLog: RecoveryEventEntry[] = [];
@@ -313,9 +692,63 @@ export class ArcaneTableRoomDO extends Actor<Env> {
     }
   }
 
+  private loadPartyAuth(): RoomPartyAuthState | null {
+    if (this.cachedPartyAuth) return this.cachedPartyAuth;
+    const rows = this.sql<{ value: string }>`SELECT value FROM room_kv WHERE key = ${'party_auth'} LIMIT 1`;
+    if (rows.length > 0) {
+      try {
+        const parsed = JSON.parse(rows[0].value) as RoomPartyAuthState;
+        if (parsed && typeof parsed === 'object') {
+          this.cachedPartyAuth = parsed;
+          return parsed;
+        }
+      } catch {
+        // Ignore corrupt JSON
+      }
+    }
+    return null;
+  }
+
+  private savePartyAuth(auth: RoomPartyAuthState) {
+    this.cachedPartyAuth = auth;
+    this.sql`INSERT OR REPLACE INTO room_kv (key, value) VALUES (${'party_auth'}, ${JSON.stringify(auth)})`;
+  }
+
   protected async onRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const roomFromQuery = sanitizeRoomId(url.searchParams.get('room') || this.name || this.roomId);
+
+    if (url.pathname.endsWith('/party-sync') && request.method === 'POST') {
+      const payload = (await request.json().catch(() => null)) as
+        | (RoomPartyAuthState & { kickedPeerId?: string })
+        | null;
+      if (payload && payload.party) {
+        const { kickedPeerId, ...authState } = payload;
+        this.savePartyAuth(authState);
+        this.broadcast({ type: 'party:meta', party: authState.party }, undefined, false);
+        if (kickedPeerId) {
+          for (const sock of this.ctx.getWebSockets()) {
+            const att = sock.deserializeAttachment() as AttachedPeerSocketData | null;
+            if (att?.peerId === kickedPeerId) {
+              try {
+                sock.send(
+                  JSON.stringify({
+                    type: 'party:kicked',
+                    reason: 'Removed from party by the Dungeon Master.',
+                  } satisfies TableWsServerMessage)
+                );
+                sock.close(4003, 'Kicked by DM');
+              } catch {
+                // Ignore socket close failure
+              }
+              this.sockets.connections.delete(kickedPeerId);
+              this.broadcast({ type: 'peer:left', peerId: kickedPeerId }, kickedPeerId);
+            }
+          }
+        }
+      }
+      return jsonResponse({ ok: true });
+    }
 
     if (url.pathname.endsWith('/snapshot') && request.method === 'GET') {
       const state = this.loadState(roomFromQuery);
@@ -370,10 +803,42 @@ export class ArcaneTableRoomDO extends Actor<Env> {
 
     if (msg.type === 'room:join') {
       const reqRoomId = sanitizeRoomId(msg.roomId || this.roomId);
-      const peerId = String(msg.peer?.peerId || '').slice(0, 64);
+      const peerId = sanitizePeerId(msg.peer?.peerId);
       if (!peerId) {
         ws.send(JSON.stringify({ type: 'error', message: 'Missing peerId on room:join' }));
         return;
+      }
+
+      const partyAuth = this.loadPartyAuth();
+      const dmToken = sanitizeDmToken(msg.dmToken);
+      const isAuthorizedDm = Boolean(
+        partyAuth && dmToken && sha256HexSync(dmToken) === partyAuth.dmTokenHash
+      );
+
+      if (partyAuth) {
+        if (!isAuthorizedDm && partyAuth.kickedPeers.includes(peerId)) {
+          ws.send(
+            JSON.stringify({
+              type: 'room:join_denied',
+              code: 'KICKED',
+              message: 'You were removed from this party by the DM.',
+            } satisfies TableWsServerMessage)
+          );
+          ws.close(4003, 'Kicked by DM');
+          return;
+        }
+        const alreadyMember = partyAuth.memberPeerIds.includes(peerId);
+        if (!isAuthorizedDm && partyAuth.party.locked && !alreadyMember) {
+          ws.send(
+            JSON.stringify({
+              type: 'room:join_denied',
+              code: 'LOCKED',
+              message: 'This party is locked by the DM.',
+            } satisfies TableWsServerMessage)
+          );
+          ws.close(4003, 'Party locked');
+          return;
+        }
       }
 
       const state = this.loadState(reqRoomId);
@@ -411,11 +876,19 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         this.saveState(hydrated);
       }
 
+      const enforcedRole: 'gm' | 'player' = partyAuth
+        ? isAuthorizedDm
+          ? 'gm'
+          : 'player'
+        : msg.peer?.role === 'gm'
+        ? 'gm'
+        : 'player';
+
       const profile: TableParticipant = {
         peerId,
         name: String(msg.peer?.name || 'Adventurer').slice(0, 40),
         color: String(msg.peer?.color || '#dfc088').slice(0, 24),
-        role: msg.peer?.role === 'gm' ? 'gm' : 'player',
+        role: enforcedRole,
         voiceJoined: Boolean(msg.peer?.voiceJoined),
         micMuted: Boolean(msg.peer?.micMuted),
         isSpeaking: Boolean(msg.peer?.isSpeaking),
@@ -437,6 +910,8 @@ export class ArcaneTableRoomDO extends Actor<Env> {
           state: latestState,
           participants: this.getConnectedPeers(),
           yourPeerId: peerId,
+          yourRole: enforcedRole,
+          party: partyAuth?.party ?? null,
           latestSeq: this.nextSeq,
         } satisfies TableWsServerMessage)
       );
@@ -964,10 +1439,7 @@ export default {
       const lkKey = env.LIVEKIT_API_KEY?.trim();
       const lkSecret = env.LIVEKIT_API_SECRET?.trim();
       if (!lkUrl || !lkKey || !lkSecret) {
-        return jsonResponse(
-          { configured: false, error: 'LiveKit SFU is not configured at Edge.' },
-          501
-        );
+        return jsonResponse({ ok: true, configured: false }, 200);
       }
 
       let body: Record<string, unknown> = {};
@@ -1067,6 +1539,31 @@ export default {
       const storeStub = env.ARCANE_ASSET_STORE.get(env.ARCANE_ASSET_STORE.idFromName('global-assets'));
       await storeStub.setName('global-assets');
       const res = await storeStub.fetch(new Request(`https://asset-store.internal/${assetId}`, { method: 'GET' }));
+      const out = new Response(res.body, res);
+      out.headers.set('Access-Control-Allow-Origin', '*');
+      return out;
+    }
+
+    // 4b. DM Party Invite Code Directory Actor Routing (/api/party/*)
+    if (url.pathname.startsWith('/api/party/')) {
+      const dirStub = env.ARCANE_PARTY_DIR.get(env.ARCANE_PARTY_DIR.idFromName('global-party-directory'));
+      await dirStub.setName('global-party-directory');
+      const subPath = url.pathname.slice('/api/party/'.length);
+      let mappedPath = subPath;
+      if (
+        request.method === 'GET' &&
+        !subPath.startsWith('by-room/') &&
+        !subPath.startsWith('resolve/')
+      ) {
+        mappedPath = `resolve/${subPath}`;
+      }
+      const res = await dirStub.fetch(
+        new Request(`https://party-dir.internal/${mappedPath}`, {
+          method: request.method,
+          headers: request.headers,
+          body: request.method === 'POST' ? request.body : undefined,
+        })
+      );
       const out = new Response(res.body, res);
       out.headers.set('Access-Control-Allow-Origin', '*');
       return out;

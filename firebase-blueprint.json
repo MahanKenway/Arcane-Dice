@@ -202,6 +202,106 @@
         "payload",
         "createdAt"
       ]
+    },
+    "PartyLobby": {
+      "title": "PartyLobby",
+      "description": "DM-hosted Arcane Table party invite record indexed by 6-char unambiguous code.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hostUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostPeerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "maxPlayers": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "roomId",
+        "title",
+        "hostUid",
+        "hostPeerId",
+        "hostName",
+        "locked",
+        "maxPlayers",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PartyMember": {
+      "title": "PartyMember",
+      "description": "Participant entry inside a Firestore DM-hosted party.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "peerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "role": {
+          "type": "string",
+          "enum": ["gm", "player"],
+          "maxLength": 12
+        },
+        "kicked": {
+          "type": "boolean"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "peerId", "ownerUid", "name", "role", "kicked", "joinedAt"]
     }
   },
   "firestore": {
@@ -220,6 +320,14 @@
     "/voiceRooms/{roomId}/signals/{signalId}": {
       "schema": { "$ref": "#/entities/VoiceRtcSignal" },
       "description": "Directed WebRTC SDP/ICE signaling envelopes addressed to recipient UID."
+    },
+    "/parties/{partyCode}": {
+      "schema": { "$ref": "#/entities/PartyLobby" },
+      "description": "DM invite code registry mapping short codes to Arcane Table room slugs."
+    },
+    "/parties/{partyCode}/members/{peerId}": {
+      "schema": { "$ref": "#/entities/PartyMember" },
+      "description": "Authenticated players admitted into a DM-hosted party."
     }
   }
 }

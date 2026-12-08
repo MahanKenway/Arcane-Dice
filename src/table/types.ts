@@ -154,6 +154,28 @@ export interface TableParticipant {
   cursor?: { x: number; y: number } | null;
 }
 
+export interface PartyMemberSummary {
+  peerId: string;
+  name: string;
+  role: 'gm' | 'player';
+  joinedAt: number;
+}
+
+export interface PartySummary {
+  code: string;
+  formattedCode: string;
+  roomId: string;
+  title: string;
+  hostPeerId: string;
+  hostName: string;
+  locked: boolean;
+  maxPlayers: number;
+  memberCount: number;
+  members: PartyMemberSummary[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface TableRoomState {
   roomId: string;
   version: number;
@@ -172,6 +194,8 @@ export type TableWsClientMessage =
       type: 'room:join';
       roomId: string;
       peer: Omit<TableParticipant, 'cursor'>;
+      dmToken?: string;
+      partyCode?: string;
       initialState?: TableRoomState;
       sinceSeq?: number;
     }
@@ -283,7 +307,23 @@ export type TableWsServerMessage =
       state: TableRoomState;
       participants: TableParticipant[];
       yourPeerId: string;
+      yourRole?: 'gm' | 'player';
+      party?: PartySummary | null;
       latestSeq?: number;
+    }
+  | {
+      type: 'party:meta';
+      party: PartySummary;
+      seq?: number;
+    }
+  | {
+      type: 'party:kicked';
+      reason: string;
+    }
+  | {
+      type: 'room:join_denied';
+      code: 'LOCKED' | 'KICKED' | 'FULL' | 'NOT_FOUND';
+      message: string;
     }
   | {
       type: 'peer:joined';

@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openDB } from 'idb';
 import { io, type Socket } from 'socket.io-client';
+import {
+  createFirestoreParty,
+  joinFirestoreParty,
+  kickFirestorePartyMember,
+  setFirestorePartyLocked,
+} from './firebaseVoice';
 import { createDefaultTableRoomState } from './presets';
 import type {
+  PartySummary,
   TableDrawing,
   TableFogShape,
   TableMapConfig,
@@ -17,10 +24,12 @@ import type {
   VoiceChannelId,
   WebRtcSignal,
 } from './types';
+import { normalizePartyCode } from './validation';
 
 const DB_NAME = 'arcane_table_vtt_db';
 const STORE_NAME = 'rooms';
 const PROFILE_STORAGE_KEY = 'arcane_table_profile_v1';
+const DM_TOKENS_STORAGE_KEY = 'arcane_table_dm_tokens_v1';
 
 export type SyncTransportStatus = 'connecting' | 'connected' | 'local-offline';
 
@@ -98,6 +107,34 @@ export function getInitialRoomIdFromUrl(): string {
     return raw;
   }
   return 'arcane-hall';
+}
+
+export function getInitialPartyCodeFromUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const params = new URLSearchParams(window.location.search);
+  return normalizePartyCode(params.get('code') || '');
+}
+
+export function getDmTokenForRoom(roomId: string): string {
+  try {
+    const raw = localStorage.getItem(DM_TOKENS_STORAGE_KEY);
+    if (!raw) return '';
+    const map = JSON.parse(raw) as Record<string, string>;
+    return typeof map[roomId] === 'string' ? map[roomId] : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveDmTokenForRoom(roomId: string, token: string): void {
+  try {
+    const raw = localStorage.getItem(DM_TOKENS_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[roomId] = token;
+    localStorage.setItem(DM_TOKENS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota error
+  }
 }
 
 async function getDb() {
@@ -181,12 +218,16 @@ export function useTableSync(params: {
   onRemotePing: (ping: TablePingEvent) => void;
   onWebRtcSignal?: (fromPeerId: string, signal: WebRtcSignal) => void;
   onSoundboardCue?: (evt: { channel: VoiceChannelId; cueId: string; senderName: string; fromPeerId: string }) => void;
+  onServerEnforcedRole?: (role: 'gm' | 'player') => void;
 }) {
-  const { roomId, profile, voiceState, onRemotePing, onWebRtcSignal, onSoundboardCue } = params;
+  const { roomId, profile, voiceState, onRemotePing, onWebRtcSignal, onSoundboardCue, onServerEnforcedRole } = params;
   const [roomState, setRoomState] = useState<TableRoomState>(() =>
     createDefaultTableRoomState(roomId)
   );
   const [participants, setParticipants] = useState<TableParticipant[]>([]);
+  const [party, setParty] = useState<PartySummary | null>(null);
+  const [partyBusy, setPartyBusy] = useState<boolean>(false);
+  const [partyError, setPartyError] = useState<string | null>(null);
   const [status, setStatus] = useState<SyncTransportStatus>('connecting');
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [capabilities, setCapabilities] = useState<BackendCapabilities>({
@@ -200,6 +241,9 @@ export function useTableSync(params: {
     assetStore: 'indexeddb',
   });
   const [remoteCursors, setRemoteCursors] = useState<Record<string, { x: number; y: number }>>({});
+  const onServerEnforcedRoleRef = useRef(onServerEnforcedRole);
+  onServerEnforcedRoleRef.current = onServerEnforcedRole;
+  const partyBlockedRef = useRef<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const socketIoRef = useRef<Socket | null>(null);
@@ -321,11 +365,29 @@ export function useTableSync(params: {
       }
       case 'room:state':
         hasJoinedRoomRef.current = true;
+        partyBlockedRef.current = false;
         if (typeof msg.latestSeq === 'number' && msg.latestSeq > lastSeqRef.current) {
           lastSeqRef.current = msg.latestSeq;
         }
         setRoomState(msg.state);
         setParticipants(msg.participants);
+        if (msg.party !== undefined) {
+          setParty(msg.party);
+        }
+        if (msg.yourRole && msg.yourRole !== profileRef.current.role) {
+          onServerEnforcedRoleRef.current?.(msg.yourRole);
+        }
+        break;
+      case 'party:meta':
+        setParty(msg.party);
+        break;
+      case 'party:kicked':
+        partyBlockedRef.current = true;
+        setPartyError(msg.reason || 'Removed from party by the DM.');
+        break;
+      case 'room:join_denied':
+        partyBlockedRef.current = true;
+        setPartyError(msg.message || 'Unable to join this party.');
         break;
       case 'peer:joined':
         setParticipants((prev) =>
@@ -553,6 +615,7 @@ export function useTableSync(params: {
             return;
           }
           attempt = 0;
+          partyBlockedRef.current = false;
           setStatus('connected');
 
           const joinMsg: TableWsClientMessage = {
@@ -565,6 +628,7 @@ export function useTableSync(params: {
               role: profileRef.current.role,
               ...voiceStateRef.current,
             },
+            dmToken: getDmTokenForRoom(roomId) || undefined,
             initialState: initial,
             sinceSeq: hasJoinedRoomRef.current ? lastSeqRef.current : undefined,
           };
@@ -609,6 +673,7 @@ export function useTableSync(params: {
           if (cancelled) return;
           setStatus('local-offline');
           setRttMs(null);
+          if (partyBlockedRef.current) return;
           attempt += 1;
           const jitter = Math.random() * 450;
           const delayMs = Math.min(12000, 900 * Math.pow(1.55, attempt) + jitter);
@@ -721,6 +786,26 @@ export function useTableSync(params: {
     }
   }, [roomId, voiceState.voiceJoined, voiceState.micMuted, voiceState.isSpeaking, voiceState.voiceChannel, emitWs]);
 
+  // Fetch party record attached to current room (if any) on room/origin changes
+  useEffect(() => {
+    let cancelled = false;
+    if (!apiHttpOrigin) return;
+    fetch(`${apiHttpOrigin}/api/party/by-room/${encodeURIComponent(roomId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.ok && data.party) {
+          setParty(data.party as PartySummary);
+        } else {
+          setParty((prev) => (prev && prev.roomId === roomId ? prev : null));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [apiHttpOrigin, roomId]);
+
   useEffect(() => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -728,6 +813,7 @@ export function useTableSync(params: {
         JSON.stringify({
           type: 'room:join',
           roomId,
+          dmToken: getDmTokenForRoom(roomId) || undefined,
           peer: {
             peerId: profile.peerId,
             name: profile.name,
@@ -1040,9 +1126,228 @@ export function useTableSync(params: {
     [roomId, updateMap, upsertToken, upsertPin, toggleFog, emitWs]
   );
 
+  const isHostDm = useMemo(() => {
+    if (!party) return false;
+    return Boolean(getDmTokenForRoom(party.roomId)) || party.hostPeerId === profile.peerId;
+  }, [party, profile.peerId]);
+
+  const createParty = useCallback(
+    async (opts?: { title?: string; maxPlayers?: number; bindCurrentRoom?: boolean; firestoreUid?: string | null }) => {
+      setPartyError(null);
+      setPartyBusy(true);
+      try {
+        if (!apiHttpOrigin) {
+          if (!opts?.firestoreUid) {
+            throw new Error('Sign in with Google or connect a backend server to host a DM Party Code.');
+          }
+          const created = await createFirestoreParty({
+            uid: opts.firestoreUid,
+            hostPeerId: profileRef.current.peerId,
+            hostName: profileRef.current.name,
+            title: opts.title,
+            maxPlayers: opts.maxPlayers,
+          });
+          setParty(created);
+          return { party: created, roomId: created.roomId, role: 'gm' as const };
+        }
+
+        const res = await fetch(`${apiHttpOrigin}/api/party/create`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            hostPeerId: profileRef.current.peerId,
+            hostName: profileRef.current.name,
+            title: opts?.title || roomStateRef.current.map.name,
+            maxPlayers: opts?.maxPlayers || 12,
+            roomId: opts?.bindCurrentRoom ? roomId : undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || 'Could not create DM party code.');
+        }
+        if (typeof data.dmToken === 'string' && data.dmToken) {
+          saveDmTokenForRoom(data.roomId, data.dmToken);
+        }
+        setParty(data.party as PartySummary);
+        return {
+          party: data.party as PartySummary,
+          roomId: String(data.roomId),
+          role: 'gm' as const,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to create DM party.';
+        setPartyError(msg);
+        throw err;
+      } finally {
+        setPartyBusy(false);
+      }
+    },
+    [apiHttpOrigin, roomId]
+  );
+
+  const joinPartyByCode = useCallback(
+    async (opts: { code: string; playerName?: string; firestoreUid?: string | null }) => {
+      setPartyError(null);
+      setPartyBusy(true);
+      try {
+        const cleanCode = normalizePartyCode(opts.code);
+        if (!cleanCode) {
+          throw new Error('Enter a valid 6-character DM party code.');
+        }
+        const playerName = (opts.playerName ?? profileRef.current.name).trim() || 'Adventurer';
+
+        if (!apiHttpOrigin) {
+          if (!opts.firestoreUid) {
+            throw new Error('Sign in with Google or connect a sync endpoint to join by DM code.');
+          }
+          const res = await joinFirestoreParty({
+            code: cleanCode,
+            uid: opts.firestoreUid,
+            peerId: profileRef.current.peerId,
+            name: playerName,
+          });
+          setParty(res.party);
+          return { party: res.party, roomId: res.party.roomId, role: res.role };
+        }
+
+        const lookupRes = await fetch(`${apiHttpOrigin}/api/party/${encodeURIComponent(cleanCode)}`);
+        const lookupData = await lookupRes.json().catch(() => null);
+        if (!lookupRes.ok || !lookupData?.ok) {
+          throw new Error(lookupData?.error || 'Party code not found.');
+        }
+        const existingRoomId = String(lookupData.party?.roomId || '');
+        const storedDmToken = existingRoomId ? getDmTokenForRoom(existingRoomId) : '';
+
+        const res = await fetch(`${apiHttpOrigin}/api/party/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: cleanCode,
+            peerId: profileRef.current.peerId,
+            name: playerName,
+            dmToken: storedDmToken || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || 'Could not join party.');
+        }
+        partyBlockedRef.current = false;
+        setParty(data.party as PartySummary);
+        return {
+          party: data.party as PartySummary,
+          roomId: String(data.roomId),
+          role: (data.role === 'gm' ? 'gm' : 'player') as 'gm' | 'player',
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to join party.';
+        setPartyError(msg);
+        throw err;
+      } finally {
+        setPartyBusy(false);
+      }
+    },
+    [apiHttpOrigin]
+  );
+
+  const togglePartyLock = useCallback(
+    async (locked: boolean, firestoreUid?: string | null) => {
+      if (!party) return;
+      setPartyError(null);
+      setPartyBusy(true);
+      try {
+        if (!apiHttpOrigin) {
+          if (!firestoreUid) throw new Error('Backend server required.');
+          await setFirestorePartyLocked(party.code, locked);
+          setParty((prev) => (prev ? { ...prev, locked } : prev));
+          return;
+        }
+        const dmToken = getDmTokenForRoom(party.roomId);
+        const res = await fetch(`${apiHttpOrigin}/api/party/lock`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: party.code, dmToken, locked }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) throw new Error(data?.error || 'Could not update party lock.');
+        setParty(data.party as PartySummary);
+      } catch (err) {
+        setPartyError(err instanceof Error ? err.message : 'Failed to toggle party lock.');
+      } finally {
+        setPartyBusy(false);
+      }
+    },
+    [apiHttpOrigin, party]
+  );
+
+  const rotatePartyCode = useCallback(async () => {
+    if (!party || !apiHttpOrigin) return;
+    setPartyError(null);
+    setPartyBusy(true);
+    try {
+      const dmToken = getDmTokenForRoom(party.roomId);
+      const res = await fetch(`${apiHttpOrigin}/api/party/rotate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: party.code, dmToken }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) throw new Error(data?.error || 'Could not rotate DM code.');
+      setParty(data.party as PartySummary);
+    } catch (err) {
+      setPartyError(err instanceof Error ? err.message : 'Failed to rotate DM code.');
+    } finally {
+      setPartyBusy(false);
+    }
+  }, [apiHttpOrigin, party]);
+
+  const kickPartyMember = useCallback(
+    async (targetPeerId: string, firestoreUid?: string | null) => {
+      if (!party) return;
+      setPartyError(null);
+      setPartyBusy(true);
+      try {
+        if (!apiHttpOrigin) {
+          if (!firestoreUid) throw new Error('Backend server required.');
+          await kickFirestorePartyMember(party.code, targetPeerId);
+          setParty((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  members: prev.members.filter((m) => m.peerId !== targetPeerId),
+                  memberCount: Math.max(1, prev.memberCount - 1),
+                }
+              : prev
+          );
+          return;
+        }
+        const dmToken = getDmTokenForRoom(party.roomId);
+        const res = await fetch(`${apiHttpOrigin}/api/party/kick`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: party.code, dmToken, targetPeerId }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) throw new Error(data?.error || 'Could not remove player.');
+        setParty(data.party as PartySummary);
+      } catch (err) {
+        setPartyError(err instanceof Error ? err.message : 'Failed to kick player.');
+      } finally {
+        setPartyBusy(false);
+      }
+    },
+    [apiHttpOrigin, party]
+  );
+
   return {
     roomState,
     participants,
+    party,
+    isHostDm,
+    partyBusy,
+    partyError,
+    setPartyError,
     status,
     rttMs,
     capabilities,
@@ -1066,5 +1371,10 @@ export function useTableSync(params: {
     sendWebRtcSignal,
     emitSoundboardCue,
     importRoomSnapshot,
+    createParty,
+    joinPartyByCode,
+    togglePartyLock,
+    rotatePartyCode,
+    kickPartyMember,
   };
 }

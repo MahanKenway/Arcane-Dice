@@ -24,6 +24,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 48 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPartyCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -147,6 +151,50 @@ service cloud.firestore {
         );
     }
 
+    function isValidPartyLobby(data, partyCode) {
+      return data.keys().hasAll([
+          'code', 'roomId', 'title', 'hostUid', 'hostPeerId', 'hostName',
+          'locked', 'maxPlayers', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'roomId', 'title', 'hostUid', 'hostPeerId', 'hostName',
+          'locked', 'maxPlayers', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidPartyCode(data.code) &&
+        data.code == partyCode &&
+        isValidRoomSlug(data.roomId) &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 64 &&
+        isValidId(data.hostUid) &&
+        isValidId(data.hostPeerId) &&
+        data.hostName is string &&
+        data.hostName.size() >= 1 &&
+        data.hostName.size() <= 40 &&
+        data.locked is bool &&
+        data.maxPlayers is number &&
+        data.maxPlayers >= 2 &&
+        data.maxPlayers <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPartyMember(data, partyCode, peerId) {
+      return data.keys().hasAll(['code', 'peerId', 'ownerUid', 'name', 'role', 'kicked', 'joinedAt']) &&
+        data.keys().hasOnly(['code', 'peerId', 'ownerUid', 'name', 'role', 'kicked', 'joinedAt']) &&
+        isValidPartyCode(data.code) &&
+        data.code == partyCode &&
+        isValidId(data.peerId) &&
+        data.peerId == peerId &&
+        isValidId(data.ownerUid) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 40 &&
+        data.role in ['gm', 'player'] &&
+        data.kicked is bool &&
+        data.joinedAt is timestamp;
+    }
+
     // 4. User Voice Studio Preferences (Strict Owner Isolation)
     match /users/{userId}/voicePreferences/{prefId} {
       allow get: if isOwner(userId) && isValidId(userId) && isValidId(prefId);
@@ -253,6 +301,86 @@ service cloud.firestore {
           isValidId(signalId) &&
           (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid) &&
           exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+      }
+    }
+
+    // 6. DM Party Invite Code Directory (Unguessable code lookup only; no listing)
+    match /parties/{partyCode} {
+      allow get: if isVerifiedUser() && isValidPartyCode(partyCode);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidPartyCode(partyCode) &&
+        isValidPartyLobby(incoming(), partyCode) &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().locked == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidPartyCode(partyCode) &&
+        isValidPartyLobby(incoming(), partyCode) &&
+        existing().hostUid == request.auth.uid &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().hostPeerId == existing().hostPeerId &&
+        incoming().roomId == existing().roomId &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['locked', 'title', 'maxPlayers', 'updatedAt']);
+      allow delete: if isVerifiedUser() &&
+        isValidPartyCode(partyCode) &&
+        existing().hostUid == request.auth.uid;
+
+      match /members/{peerId} {
+        allow get: if isVerifiedUser() &&
+          isValidPartyCode(partyCode) &&
+          isValidId(peerId) &&
+          exists(/databases/$(database)/documents/parties/$(partyCode));
+        allow list: if isVerifiedUser() &&
+          existing().code == partyCode &&
+          existing().kicked is bool;
+        allow create: if isVerifiedUser() &&
+          isValidPartyCode(partyCode) &&
+          isValidId(peerId) &&
+          isValidPartyMember(incoming(), partyCode, peerId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().kicked == false &&
+          incoming().joinedAt == request.time &&
+          exists(/databases/$(database)/documents/parties/$(partyCode)) &&
+          (
+            get(/databases/$(database)/documents/parties/$(partyCode)).data.hostUid == request.auth.uid ||
+            (
+              incoming().role == 'player' &&
+              get(/databases/$(database)/documents/parties/$(partyCode)).data.locked == false
+            )
+          );
+        allow update: if isVerifiedUser() &&
+          isValidPartyCode(partyCode) &&
+          isValidId(peerId) &&
+          isValidPartyMember(incoming(), partyCode, peerId) &&
+          incoming().code == existing().code &&
+          incoming().peerId == existing().peerId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().joinedAt == existing().joinedAt &&
+          (
+            (
+              get(/databases/$(database)/documents/parties/$(partyCode)).data.hostUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['kicked', 'role'])
+            ) ||
+            (
+              existing().ownerUid == request.auth.uid &&
+              existing().kicked == false &&
+              incoming().kicked == existing().kicked &&
+              incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['name'])
+            )
+          );
+        allow delete: if isVerifiedUser() &&
+          isValidPartyCode(partyCode) &&
+          isValidId(peerId) &&
+          (
+            existing().ownerUid == request.auth.uid ||
+            get(/databases/$(database)/documents/parties/$(partyCode)).data.hostUid == request.auth.uid
+          );
       }
     }
   }

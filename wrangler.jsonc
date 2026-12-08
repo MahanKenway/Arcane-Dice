@@ -22,6 +22,10 @@
       {
         "name": "ARCANE_ASSET_STORE",
         "class_name": "ArcaneAssetDO"
+      },
+      {
+        "name": "ARCANE_PARTY_DIR",
+        "class_name": "ArcanePartyDirectoryDO"
       }
     ]
   },
@@ -29,6 +33,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["ArcaneTableRoomDO", "ArcaneAssetDO"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["ArcanePartyDirectoryDO"]
     }
   ]
 }

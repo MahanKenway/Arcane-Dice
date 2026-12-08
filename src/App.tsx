@@ -195,7 +195,9 @@ export default function App() {
   const [workspaceMode, setWorkspaceMode] = useState<'dice' | 'table'>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('mode') === 'table') return 'table';
+      if (params.get('mode') === 'table' || params.has('code') || params.has('room')) {
+        return 'table';
+      }
     }
     return 'dice';
   });
