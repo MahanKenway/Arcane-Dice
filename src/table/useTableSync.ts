@@ -174,6 +174,9 @@ export function resolveApiHttpOrigin(customWsUrl: string): string | null {
         const httpProto = parsed.protocol === 'wss:' ? 'https:' : 'http:';
         return `${httpProto}//${parsed.host}`;
       }
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `${parsed.protocol}//${parsed.host}`;
+      }
     } catch {
       return null;
     }
@@ -189,7 +192,12 @@ function buildWebSocketUrl(customWsUrl: string, roomId: string): string | null {
   if (customWsUrl.trim()) {
     try {
       const parsed = new URL(customWsUrl.trim());
+      if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+      else if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
       if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+        if (!parsed.pathname || parsed.pathname === '/') {
+          parsed.pathname = '/ws/table';
+        }
         parsed.searchParams.set('room', roomId);
         return parsed.toString();
       }

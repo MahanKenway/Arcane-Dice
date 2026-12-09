@@ -1577,6 +1577,27 @@ export default {
       return roomStub.fetch(request);
     }
 
+    // 5b. A2A Table State & Events Bridge (prevents SPA HTML fallback / 405 on Edge)
+    if (url.pathname === '/api/a2a/table-events' && request.method === 'GET') {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(': edge-a2a-ready\n\n'));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    }
+
+    if (url.pathname === '/api/a2a/table-state') {
+      return jsonResponse({ ok: true, edge: true });
+    }
+
     // 6. Serve Static Vite SPA Assets (with automatic single-page-application fallback)
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);

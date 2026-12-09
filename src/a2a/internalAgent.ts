@@ -699,6 +699,9 @@ export class ArcaneTableInternalAgent {
   }
 
   public pushSnapshot(snapshot: DndTableSnapshot) {
+    if (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')) {
+      return;
+    }
     if (this.syncTimer !== null) {
       clearTimeout(this.syncTimer);
     }
@@ -716,6 +719,7 @@ export class ArcaneTableInternalAgent {
 
   public mount() {
     if (typeof window === 'undefined') return;
+    const isStaticGhPages = window.location.hostname.endsWith('github.io');
 
     // 1. Expose global in-page Internal Agent handle for Equol extensions/scripts
     (window as any).__ARCANE_INTERNAL_AGENT__ = {
@@ -728,7 +732,7 @@ export class ArcaneTableInternalAgent {
     };
 
     // 2. Subscribe to server SSE bridge so remote Equol A2A requests control the table
-    if (typeof EventSource !== 'undefined') {
+    if (!isStaticGhPages && typeof EventSource !== 'undefined') {
       try {
         this.eventSource = new EventSource('/api/a2a/table-events');
         this.eventSource.addEventListener('table-command', (evt: MessageEvent) => {
