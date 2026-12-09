@@ -58,7 +58,7 @@ app.post("/api/chat", async (req, res) => {
     const tools = useGrounding ? [{ googleSearch: {} }] : undefined;
 
     const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash",
+      model: "gemini-4-hydrogen",
       contents: prompt,
       config: {
         tools,

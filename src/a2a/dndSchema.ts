@@ -1,5 +1,18 @@
 import type { DiceType, RollAttestation, RollResult } from '../gameLogic';
 import type { A2AAgentCard, A2ADataPart, A2AMessage, A2ATask } from './types';
+import type {
+  IkolCanvasContextSummary,
+  IkolChoiceOption,
+  IkolCoDmMode,
+  IkolMapHookSuggestion,
+} from './ikolPersona';
+
+export type {
+  IkolCanvasContextSummary,
+  IkolChoiceOption,
+  IkolCoDmMode,
+  IkolMapHookSuggestion,
+};
 
 export const DND_CONTEXT_MIME = 'application/vnd.arcane.dnd-context+json';
 export const EQUOL_STORY_REQUEST_MIME = 'application/vnd.equol.dnd-story-request+json';
@@ -132,6 +145,7 @@ export interface DndTableSnapshot {
     diceMaterial: string;
   };
   campaignState?: DndCampaignSharedState;
+  canvasContext?: IkolCanvasContextSummary;
 }
 
 export interface DndStoryContextPayload {
@@ -190,6 +204,10 @@ export type InternalAgentAction =
       payload: {
         query: string;
       };
+    }
+  | {
+      type: 'spawn_pin';
+      payload: IkolMapHookSuggestion;
     };
 
 export interface PausedEquolTask {
@@ -205,6 +223,10 @@ export interface EquolTaskDirectives {
   autoTriggerRoll: boolean;
   checkConfig: PrepareCheckPayload | null;
   sceneUpdate: UpdateScenePayload | null;
+  choices: IkolChoiceOption[];
+  mapHooks: IkolMapHookSuggestion[];
+  mode?: IkolCoDmMode;
+  providerUsed?: string;
   promptText: string;
 }
 
@@ -468,6 +490,7 @@ export function buildStoryContextPayload(
 export function createEquolA2AMessage(params: {
   userQuery: string;
   domain: DndQuestionDomain;
+  mode?: IkolCoDmMode;
   preferredLanguage: 'fa' | 'en' | 'bilingual';
   snapshot: DndTableSnapshot | null;
   includeTableContext: boolean;
@@ -514,6 +537,7 @@ export function createEquolA2AMessage(params: {
       sourceAgent: 'arcane-dice-internal-agent',
       targetAgent: 'equol',
       domain: params.domain,
+      ...(params.mode ? { coDmMode: params.mode } : {}),
       preferredLanguage: params.preferredLanguage,
       extensions: [EXT_SHARED_CAMPAIGN_STATE_URI, EXT_ATTESTED_DICE_ROLL_URI, EXT_HITL_CHECK_PROMPT_URI],
     },
@@ -585,6 +609,10 @@ export function parseEquolTaskDirectives(
   let sceneUpdate: UpdateScenePayload | null = null;
   let autoTriggerRoll = false;
   let explicitRollPrompt = false;
+  const choices: IkolChoiceOption[] = [];
+  const mapHooks: IkolMapHookSuggestion[] = [];
+  let mode: IkolCoDmMode | undefined;
+  let providerUsed: string | undefined;
 
   for (const dataObj of extractedData) {
     const actionName =
@@ -594,14 +622,36 @@ export function parseEquolTaskDirectives(
         ? dataObj.type
         : '';
 
+    if (
+      dataObj.mode === 'story_continue' ||
+      dataObj.mode === 'party_decision' ||
+      dataObj.mode === 'npc_voice' ||
+      dataObj.mode === 'table_ruling'
+    ) {
+      mode = dataObj.mode;
+    }
+    if (typeof dataObj.providerUsed === 'string' && dataObj.providerUsed.trim()) {
+      providerUsed = dataObj.providerUsed.trim();
+    }
+
+    const nestedCheck =
+      dataObj.checkConfig && typeof dataObj.checkConfig === 'object'
+        ? (dataObj.checkConfig as Record<string, unknown>)
+        : null;
+    const nestedScene =
+      dataObj.sceneUpdate && typeof dataObj.sceneUpdate === 'object'
+        ? (dataObj.sceneUpdate as Record<string, unknown>)
+        : null;
+
     const rawParams =
       (dataObj.payload && typeof dataObj.payload === 'object'
         ? (dataObj.payload as Record<string, unknown>)
         : dataObj.params && typeof dataObj.params === 'object'
         ? (dataObj.params as Record<string, unknown>)
-        : dataObj) || {};
+        : nestedCheck || dataObj) || {};
 
     if (
+      nestedCheck ||
       actionName === 'prepare_check' ||
       actionName === 'request_roll' ||
       actionName === 'request_check' ||
@@ -610,33 +660,40 @@ export function parseEquolTaskDirectives(
       typeof rawParams.checkLabel === 'string' ||
       typeof rawParams.skill === 'string'
     ) {
-      explicitRollPrompt = true;
+      const checkSrc = nestedCheck || rawParams;
+      if (dataObj.requiresPlayerRoll !== false && actionName !== 'suggest_choices') {
+        explicitRollPrompt = true;
+      } else if (dataObj.requiresPlayerRoll === true) {
+        explicitRollPrompt = true;
+      }
       const skillText =
-        typeof rawParams.checkLabel === 'string'
-          ? rawParams.checkLabel
-          : typeof rawParams.skill === 'string'
-          ? rawParams.skill
+        typeof checkSrc.checkLabel === 'string'
+          ? checkSrc.checkLabel
+          : typeof checkSrc.skill === 'string'
+          ? checkSrc.skill
           : undefined;
       const dcNum =
-        typeof rawParams.dcValue === 'number'
-          ? rawParams.dcValue
-          : typeof rawParams.dc === 'number'
-          ? rawParams.dc
+        typeof checkSrc.dcValue === 'number'
+          ? checkSrc.dcValue
+          : typeof checkSrc.dc === 'number'
+          ? checkSrc.dc
           : undefined;
 
       checkConfig = {
         ...(checkConfig || {}),
         ...(skillText ? { checkLabel: skillText } : {}),
         ...(dcNum !== undefined ? { dcValue: dcNum, dcEnabled: true } : {}),
-        ...(typeof rawParams.diceType === 'string' ? { diceType: rawParams.diceType as DiceType } : {}),
-        ...(typeof rawParams.modifier === 'number' ? { modifier: rawParams.modifier } : {}),
-        ...(rawParams.advantageMode === 'advantage' ||
-        rawParams.advantageMode === 'disadvantage' ||
-        rawParams.advantageMode === 'none'
-          ? { advantageMode: rawParams.advantageMode }
+        ...(typeof checkSrc.diceType === 'string'
+          ? { diceType: checkSrc.diceType as DiceType }
           : {}),
-        ...(typeof rawParams.isGuidanceActive === 'boolean'
-          ? { isGuidanceActive: rawParams.isGuidanceActive }
+        ...(typeof checkSrc.modifier === 'number' ? { modifier: checkSrc.modifier } : {}),
+        ...(checkSrc.advantageMode === 'advantage' ||
+        checkSrc.advantageMode === 'disadvantage' ||
+        checkSrc.advantageMode === 'none'
+          ? { advantageMode: checkSrc.advantageMode }
+          : {}),
+        ...(typeof checkSrc.isGuidanceActive === 'boolean'
+          ? { isGuidanceActive: checkSrc.isGuidanceActive }
           : {}),
       };
     }
@@ -645,29 +702,95 @@ export function parseEquolTaskDirectives(
       autoTriggerRoll = true;
     }
 
+    const sceneSrc = nestedScene || rawParams;
     if (
+      nestedScene ||
       actionName === 'update_scene' ||
-      typeof rawParams.location === 'string' ||
-      typeof rawParams.currentBeat === 'string' ||
-      typeof rawParams.campaignTitle === 'string'
+      typeof sceneSrc.location === 'string' ||
+      typeof sceneSrc.currentBeat === 'string' ||
+      typeof sceneSrc.campaignTitle === 'string'
     ) {
       sceneUpdate = {
         ...(sceneUpdate || {}),
-        ...(typeof rawParams.campaignTitle === 'string' ? { campaignTitle: rawParams.campaignTitle } : {}),
-        ...(typeof rawParams.location === 'string' ? { location: rawParams.location } : {}),
-        ...(typeof rawParams.currentBeat === 'string' ? { currentBeat: rawParams.currentBeat } : {}),
-        ...(typeof rawParams.appendBeat === 'string' ? { appendBeat: rawParams.appendBeat } : {}),
-        ...(Array.isArray(rawParams.activeNpcs)
-          ? { activeNpcs: rawParams.activeNpcs.map(String) }
+        ...(typeof sceneSrc.campaignTitle === 'string'
+          ? { campaignTitle: sceneSrc.campaignTitle }
           : {}),
-        ...(rawParams.sceneTone === 'exploration' ||
-        rawParams.sceneTone === 'social' ||
-        rawParams.sceneTone === 'combat' ||
-        rawParams.sceneTone === 'mystery' ||
-        rawParams.sceneTone === 'rest'
-          ? { sceneTone: rawParams.sceneTone }
+        ...(typeof sceneSrc.location === 'string' ? { location: sceneSrc.location } : {}),
+        ...(typeof sceneSrc.currentBeat === 'string' ? { currentBeat: sceneSrc.currentBeat } : {}),
+        ...(typeof sceneSrc.appendBeat === 'string' ? { appendBeat: sceneSrc.appendBeat } : {}),
+        ...(Array.isArray(sceneSrc.activeNpcs)
+          ? { activeNpcs: sceneSrc.activeNpcs.map(String) }
+          : {}),
+        ...(sceneSrc.sceneTone === 'exploration' ||
+        sceneSrc.sceneTone === 'social' ||
+        sceneSrc.sceneTone === 'combat' ||
+        sceneSrc.sceneTone === 'mystery' ||
+        sceneSrc.sceneTone === 'rest'
+          ? { sceneTone: sceneSrc.sceneTone }
           : {}),
       };
+    }
+
+    const rawChoices = Array.isArray(dataObj.choices)
+      ? dataObj.choices
+      : Array.isArray(rawParams.choices)
+      ? rawParams.choices
+      : [];
+    for (const item of rawChoices) {
+      if (!item || typeof item !== 'object') continue;
+      const c = item as Record<string, unknown>;
+      const label = typeof c.label === 'string' ? c.label.trim() : '';
+      if (!label) continue;
+      choices.push({
+        id:
+          typeof c.id === 'string' && c.id.trim()
+            ? c.id.trim()
+            : `choice_${choices.length + 1}`,
+        label,
+        ...(typeof c.hint === 'string' && c.hint.trim() ? { hint: c.hint.trim() } : {}),
+        ...(typeof c.skill === 'string' && c.skill.trim() ? { skill: c.skill.trim() } : {}),
+        ...(typeof c.dc === 'number' && Number.isFinite(c.dc)
+          ? { dc: Math.min(35, Math.max(2, Math.round(c.dc))) }
+          : {}),
+        ...(c.tone === 'exploration' ||
+        c.tone === 'social' ||
+        c.tone === 'combat' ||
+        c.tone === 'mystery' ||
+        c.tone === 'rest'
+          ? { tone: c.tone }
+          : {}),
+        ...(typeof c.sceneBeat === 'string' && c.sceneBeat.trim()
+          ? { sceneBeat: c.sceneBeat.trim() }
+          : {}),
+      });
+    }
+
+    const rawHooks = Array.isArray(dataObj.mapHooks)
+      ? dataObj.mapHooks
+      : Array.isArray(rawParams.mapHooks)
+      ? rawParams.mapHooks
+      : [];
+    for (const item of rawHooks) {
+      if (!item || typeof item !== 'object') continue;
+      const h = item as Record<string, unknown>;
+      const title = typeof h.title === 'string' ? h.title.trim() : '';
+      const notes = typeof h.notes === 'string' ? h.notes.trim() : '';
+      if (!title || !notes) continue;
+      const category =
+        h.category === 'lore' ||
+        h.category === 'quest' ||
+        h.category === 'danger' ||
+        h.category === 'loot' ||
+        h.category === 'npc' ||
+        h.category === 'secret'
+          ? h.category
+          : 'lore';
+      mapHooks.push({
+        title,
+        category,
+        notes,
+        gmOnly: typeof h.gmOnly === 'boolean' ? h.gmOnly : false,
+      });
     }
   }
 
@@ -694,18 +817,23 @@ export function parseEquolTaskDirectives(
     }
   }
 
-  const requiresPlayerRoll = isInputRequired || explicitRollPrompt;
+  const requiresPlayerRoll =
+    isInputRequired || (task?.status?.state !== 'completed' && explicitRollPrompt);
   const promptText =
     extractedText ||
     (checkConfig?.checkLabel
       ? `Roll ${checkConfig.checkLabel}${checkConfig.dcValue ? ` (DC ${checkConfig.dcValue})` : ''}`
-      : 'Equol awaits your dice roll.');
+      : 'Ikol awaits your dice roll.');
 
   return {
     requiresPlayerRoll,
     autoTriggerRoll,
     checkConfig,
     sceneUpdate,
+    choices: choices.slice(0, 3),
+    mapHooks: mapHooks.slice(0, 2),
+    mode,
+    providerUsed,
     promptText,
   };
 }
@@ -715,10 +843,10 @@ export function buildArcaneDiceAgentCard(origin: string): A2AAgentCard {
   const rpcUrl = `${normalizedOrigin}/a2a`;
 
   return {
-    name: 'Arcane Dice Internal Table Agent',
+    name: 'Ikol Co-DM & Arcane Dice Table Agent',
     description:
-      'Embedded D&D 5e tabletop orchestrator for attested 3D physics rolls, Difficulty Class setup, shared campaign scene state, 18-skill SRD mechanics lookup, and multi-turn input-required A2A handoff with Equol (ایکول).',
-    version: '1.1.0',
+      'Collaborative Persian/English D&D 5e Co-DM, party decision companion, attested 3D dice orchestrator, shared campaign scene keeper, and battlemap hook designer operating natively over Agent2Agent (A2A v1.0 & v0.3).',
+    version: '1.3.0',
     protocolVersion: '1.0',
     url: rpcUrl,
     supportedInterfaces: [
@@ -759,14 +887,35 @@ export function buildArcaneDiceAgentCard(origin: string): A2AAgentCard {
     defaultOutputModes: ['text/plain', 'application/json', DND_CONTEXT_MIME, EQUOL_ROLL_RESULT_MIME],
     skills: [
       {
-        id: 'dnd-table-context',
-        name: 'Read Live D&D Table Context',
+        id: 'ikol-story-copilot',
+        name: 'Ikol Co-DM & Persian Story Continuation',
         description:
-          'Returns the live tabletop state including active dice, Difficulty Class, resolved 5e skill/ability, modifiers, Advantage/Disadvantage, Guidance (+1d4), attested roll provenance, and shared scene state.',
+          'Helps Dungeon Masters continue the scene organically with warm, human Persian or English narration, Fail Forward outcomes, NPC reactions, and battlemap pins.',
+        tags: ['ikol', 'equol', 'dnd', 'persian', 'storytelling', 'co-dm', 'a2a'],
+        examples: [
+          'کمک کن صحنه بعد از شکست تاس متقاعدسازی با یک اتفاق جالب ادامه پیدا کنه',
+          'ادامه داستان در میخانه شهر پایین چی می‌تونه باشه؟',
+        ],
+      },
+      {
+        id: 'ikol-party-council',
+        name: 'Party Decision Advisor & Action Branches',
+        description:
+          'Weighs tactical, social, and stealth options calmly for the party and outputs one-click A2A decision branches that arm checks and Difficulty Classes.',
+        tags: ['ikol', 'decision', 'choices', 'party', 'dnd', 'strategy'],
+        examples: [
+          'گروه سر دوراهی مونده؛ چه انتخاب‌هایی جلومون هست؟',
+          'به جای درگیری مستقیم چه راه‌های خلاقانه‌ای برای رد شدن داریم؟',
+        ],
+      },
+      {
+        id: 'dnd-table-context',
+        name: 'Read Live D&D Table & Canvas Context',
+        description:
+          'Returns live dice check state, Difficulty Class, active battlemap tokens/pins, attested roll provenance, and shared scene state.',
         tags: ['dnd', '5e', 'tabletop', 'context', 'dice', 'equol'],
         examples: [
           'What is the current Difficulty Class, scene state, and last attested roll?',
-          'Get tabletop context for storytelling narration.',
         ],
       },
       {
@@ -777,7 +926,6 @@ export function buildArcaneDiceAgentCard(origin: string): A2AAgentCard {
         tags: ['dnd', 'check', 'dc', 'advantage', 'disadvantage', 'dm-tools'],
         examples: [
           'Set a DC 18 Persuasion check with Advantage.',
-          'Enable Guidance (+1d4) and set Arcana DC 15.',
         ],
       },
       {
@@ -792,20 +940,19 @@ export function buildArcaneDiceAgentCard(origin: string): A2AAgentCard {
         id: 'dnd-scene-sync',
         name: 'Sync Shared Campaign & Scene State',
         description:
-          'Reads or updates the shared campaign scene (location, tone, active NPCs, current narrative beat) kept in lockstep between the player table and Equol.',
+          'Reads or updates the shared campaign scene (location, tone, active NPCs, current narrative beat) kept in lockstep between the player table and Ikol.',
         tags: ['dnd', 'storytelling', 'scene', 'npc', 'shared-state'],
         examples: [
           'Update scene location to Moonrise Towers and add Ketheric to active NPCs.',
-          'Append narrative beat after Critical Success.',
         ],
       },
       {
         id: 'dnd-srd-rules',
         name: 'SRD 5e Deterministic Rules & 18-Skill Engine',
         description:
-          'Provides deterministic 5e mechanics data (all 18 Skills->Ability mappings, DC tiers, Advantage/Disadvantage, Action Economy, Cover, Resting, Conditions) to ground Equol storytelling.',
+          'Provides deterministic 5e mechanics data (all 18 Skills->Ability mappings, DC tiers, Advantage/Disadvantage, Action Economy, Cover, Resting, Conditions).',
         tags: ['dnd', 'rules', 'srd', 'mechanics', 'skills', 'reference'],
-        examples: ['Look up DC tiers and Cover bonuses', 'Resolve Investigation ability mapping'],
+        examples: ['Look up DC tiers and Cover bonuses'],
       },
     ],
   };

@@ -84,12 +84,16 @@ import { useWebRTCVoice } from '../table/useWebRTCVoice';
 import { VOICE_SOUNDBOARD_CUES } from '../table/voiceAudioEngine';
 import PartyInvitePanel from './PartyInvitePanel';
 import VoiceStudioPanel from './VoiceStudioPanel';
+import type { IkolCanvasContextSummary, IkolMapHookSuggestion } from '../a2a/dndSchema';
 
 interface ArcaneTableStudioProps {
   isActive: boolean;
   soundEnabled: boolean;
   latestDiceRoll: RollResult | null;
   onOpenDiceMode: () => void;
+  onCanvasContextChange?: (ctx: IkolCanvasContextSummary) => void;
+  pendingIkolPin?: IkolMapHookSuggestion | null;
+  onConsumePendingIkolPin?: () => void;
 }
 
 interface CustomTokenDraft {
@@ -132,6 +136,9 @@ export default function ArcaneTableStudio({
   soundEnabled,
   latestDiceRoll,
   onOpenDiceMode,
+  onCanvasContextChange,
+  pendingIkolPin,
+  onConsumePendingIkolPin,
 }: ArcaneTableStudioProps) {
   const canvasRef = useRef<ArcaneTableCanvasHandle | null>(null);
   const fieldPrefix = useId();
@@ -337,6 +344,74 @@ export default function ArcaneTableStudio({
     };
     sync.broadcastRoll(shared);
   }, [latestDiceRoll, profile.name, profile.color, sync.broadcastRoll]);
+
+  // Report compact battlemap context (map, visible tokens, pins) to Ikol Co-DM
+  useEffect(() => {
+    if (!onCanvasContextChange) return;
+    const visibleTokens = sync.roomState.tokens
+      .filter((t) => !t.hiddenFromPlayers)
+      .slice(0, 12)
+      .map((t) => ({
+        name: t.name,
+        hpCurrent: t.hpCurrent,
+        hpMax: t.hpMax,
+        ac: t.ac,
+        conditions: t.conditions,
+      }));
+    const visiblePins = sync.roomState.pins
+      .filter((p) => !p.gmOnly)
+      .slice(0, 10)
+      .map((p) => ({
+        title: p.title,
+        category: p.category,
+        notes: p.notes,
+      }));
+    onCanvasContextChange({
+      mapName: sync.roomState.map.name,
+      tokenCount: sync.roomState.tokens.length,
+      pinCount: sync.roomState.pins.length,
+      visibleTokens,
+      visiblePins,
+    });
+  }, [
+    onCanvasContextChange,
+    sync.roomState.map.name,
+    sync.roomState.tokens,
+    sync.roomState.pins,
+  ]);
+
+  // Materialize map pins spawned directly by Ikol Co-DM into the active Canvas room
+  useEffect(() => {
+    if (!pendingIkolPin) return;
+    const mapW = sync.roomState.map.width || 1200;
+    const mapH = sync.roomState.map.height || 800;
+    const jitterX = (Math.random() - 0.5) * 140;
+    const jitterY = (Math.random() - 0.5) * 120;
+    const newPin: TablePin = {
+      id: createUid('pin'),
+      x: Math.round(mapW / 2 + jitterX),
+      y: Math.round(mapH / 2 + jitterY),
+      title: pendingIkolPin.title,
+      notes: pendingIkolPin.notes,
+      category: pendingIkolPin.category,
+      color: PIN_CATEGORY_META[pendingIkolPin.category]?.color || PIN_CATEGORY_META.lore.color,
+      gmOnly: Boolean(pendingIkolPin.gmOnly),
+      createdBy: 'Ikol Co-DM',
+      updatedAt: Date.now(),
+    };
+    sync.upsertPin(newPin);
+    setSelectedPinId(newPin.id);
+    setSelectedTokenId(null);
+    showSoundboardBanner(`Ikol pinned "${pendingIkolPin.title}"`);
+    onConsumePendingIkolPin?.();
+  }, [
+    pendingIkolPin,
+    sync.roomState.map.width,
+    sync.roomState.map.height,
+    sync.upsertPin,
+    showSoundboardBanner,
+    onConsumePendingIkolPin,
+  ]);
 
   const handleQuickTableRoll = (dice: DiceType) => {
     soundFx.rollStart(soundEnabled);

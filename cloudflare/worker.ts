@@ -1,5 +1,12 @@
 import { Actor, type ActorConfiguration } from '@cloudflare/actors';
-import { buildArcaneDiceAgentCard } from '../src/a2a/dndSchema';
+import { buildArcaneDiceAgentCard, type DndTableSnapshot } from '../src/a2a/dndSchema';
+import {
+  getEdgeCachedSnapshot,
+  handleEdgeA2ARequest,
+  handleEdgeEquolProxy,
+  setEdgeCachedSnapshot,
+  type EdgeAiBinding,
+} from './ikolEdge';
 import {
   generateCoturnIceServer,
   mintLiveKitAccessToken,
@@ -50,6 +57,7 @@ export interface Env {
   LIVEKIT_API_KEY?: string;
   LIVEKIT_API_SECRET?: string;
   GEMINI_API_KEY?: string;
+  AI?: EdgeAiBinding;
 }
 
 const MAX_TOKENS_PER_ROOM = 250;
@@ -765,6 +773,37 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       return jsonResponse({ ok: true });
     }
 
+    if (url.pathname.endsWith('/a2a-snapshot')) {
+      if (request.method === 'POST') {
+        const body = (await request.json().catch(() => null)) as {
+          snapshot?: DndTableSnapshot;
+        } | null;
+        if (!body || !body.snapshot || typeof body.snapshot !== 'object') {
+          return jsonResponse({ error: 'Invalid tabletop snapshot payload' }, 400);
+        }
+        const raw = JSON.stringify(body.snapshot);
+        this.sql`INSERT OR REPLACE INTO room_kv (key, value) VALUES (${'a2a_table_snapshot'}, ${raw})`;
+        return jsonResponse({ ok: true, updatedAt: body.snapshot.updatedAt || Date.now() });
+      }
+      if (request.method === 'GET') {
+        const rows = this.sql<{ value: string }>`
+          SELECT value FROM room_kv WHERE key = ${'a2a_table_snapshot'} LIMIT 1
+        `;
+        let snapshot: DndTableSnapshot | null = null;
+        if (rows.length > 0) {
+          try {
+            snapshot = JSON.parse(rows[0].value) as DndTableSnapshot;
+          } catch {
+            snapshot = null;
+          }
+        }
+        return jsonResponse({
+          snapshot,
+          activeBrowsers: this.ctx.getWebSockets().length,
+        });
+      }
+    }
+
     if (url.pathname.endsWith('/snapshot') && request.method === 'GET') {
       const state = this.loadState(roomFromQuery);
       return jsonResponse({
@@ -1294,7 +1333,7 @@ export default {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, A2A-Version, X-A2A-Extensions',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, A2A-Version, X-A2A-Extensions',
         },
       });
     }
@@ -1324,11 +1363,13 @@ export default {
           livekitConfigured,
           assetStore: env.ARCANE_ASSETS ? 'r2' : 'actors-sqlite',
           geminiConfigured: Boolean(env.GEMINI_API_KEY),
+          workersAiConfigured: Boolean(env.AI),
+          ikolCoDmReady: Boolean(env.GEMINI_API_KEY || env.AI),
         },
       });
     }
 
-    // 2. A2A Agent Discovery Card & Edge JSON-RPC Endpoint
+    // 2. A2A Agent Discovery Card, Full Ikol Co-DM /a2a Server & External A2A Proxy
     if (
       url.pathname === '/.well-known/agent-card.json' ||
       url.pathname === '/.well-known/agent.json'
@@ -1339,51 +1380,31 @@ export default {
     }
 
     if (url.pathname === '/a2a' && request.method === 'POST') {
-      const rpc = (await request.json().catch(() => null)) as Record<string, any> | null;
-      if (!rpc || rpc.jsonrpc !== '2.0' || typeof rpc.method !== 'string') {
-        return jsonResponse(
-          { jsonrpc: '2.0', id: rpc?.id ?? null, error: { code: -32600, message: 'Invalid JSON-RPC request' } },
-          400
-        );
+      let currentSnapshot = getEdgeCachedSnapshot();
+      if (!currentSnapshot) {
+        try {
+          const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName('arcane-hall'));
+          await roomStub.setName('arcane-hall');
+          const snapRes = await roomStub.fetch(
+            new Request('https://table-room.internal/a2a-snapshot?room=arcane-hall', { method: 'GET' })
+          );
+          if (snapRes.ok) {
+            const snapJson = (await snapRes.json()) as { snapshot?: DndTableSnapshot | null };
+            if (snapJson.snapshot) {
+              currentSnapshot = snapJson.snapshot;
+              setEdgeCachedSnapshot(snapJson.snapshot);
+            }
+          }
+        } catch {
+          // Non-fatal fallback to message-embedded snapshot
+        }
       }
-      if (rpc.method !== 'message/send' && rpc.method !== 'tasks/send' && rpc.method !== 'SendMessage') {
-        return jsonResponse(
-          { jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32601, message: `Method not found: ${rpc.method}` } },
-          404
-        );
-      }
-      const message = rpc.params?.message || { parts: [{ kind: 'text', text: '' }] };
-      const text = (Array.isArray(message.parts) ? message.parts : [])
-        .map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
-        .filter(Boolean)
-        .join('\n')
-        .trim();
-      const taskId = message.taskId || crypto.randomUUID();
-      const contextId = message.contextId || crypto.randomUUID();
-      const action = /\b(roll|پرتاب|تاس)\b/i.test(text) ? 'roll-requested' : 'context-ready';
-      const responseText =
-        action === 'roll-requested'
-          ? 'A roll request is ready for the active Arcane Table room.'
-          : 'Arcane Dice & Arcane Table Actors are online at Cloudflare Edge.';
+      return handleEdgeA2ARequest(request, env, currentSnapshot);
+    }
 
-      return jsonResponse({
-        jsonrpc: '2.0',
-        id: rpc.id ?? null,
-        result: {
-          id: taskId,
-          contextId,
-          status: { state: 'completed', timestamp: new Date().toISOString() },
-          artifacts: [
-            {
-              artifactId: `artifact_${taskId}`,
-              parts: [
-                { kind: 'text', text: responseText },
-                { kind: 'data', data: { action, query: text, provider: 'arcane-dice-actors' } },
-              ],
-            },
-          ],
-        },
-      });
+    if (url.pathname.startsWith('/api/a2a/equol/')) {
+      const proxyRes = await handleEdgeEquolProxy(url.pathname, request);
+      if (proxyRes) return proxyRes;
     }
 
     // 3. Cloudflare Realtime TURN + Coturn HMAC Ephemeral ICE Credentials
@@ -1626,7 +1647,34 @@ export default {
     }
 
     if (url.pathname === '/api/a2a/table-state') {
-      return jsonResponse({ ok: true, edge: true });
+      const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName('arcane-hall'));
+      await roomStub.setName('arcane-hall');
+      if (request.method === 'POST') {
+        const clonedBody = await request.text();
+        try {
+          const parsed = JSON.parse(clonedBody) as { snapshot?: DndTableSnapshot };
+          if (parsed?.snapshot) {
+            setEdgeCachedSnapshot(parsed.snapshot);
+          }
+        } catch {
+          // Let DO validate malformed JSON
+        }
+        const res = await roomStub.fetch(
+          new Request('https://table-room.internal/a2a-snapshot?room=arcane-hall', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: clonedBody,
+          })
+        );
+        return res;
+      }
+      if (request.method === 'GET') {
+        return roomStub.fetch(
+          new Request('https://table-room.internal/a2a-snapshot?room=arcane-hall', {
+            method: 'GET',
+          })
+        );
+      }
     }
 
     // 6. Serve Static Vite SPA Assets (with automatic single-page-application fallback)

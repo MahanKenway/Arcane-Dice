@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import crypto from 'crypto';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type {
   A2AArtifact,
   A2AJsonRpcRequest,
@@ -12,16 +13,40 @@ import type {
 } from './types';
 import {
   DND_CONTEXT_MIME,
+  EQUOL_ROLL_RESULT_MIME,
+  EQUOL_STORY_REQUEST_MIME,
   buildArcaneDiceAgentCard,
   createDefaultCampaignState,
   lookupSrdRules,
   mergeCampaignState,
   resolveDndSkill,
+  type DndQuestionDomain,
+  type DndStoryContextPayload,
   type DndTableSnapshot,
   type InternalAgentAction,
 } from './dndSchema';
+import {
+  IKOL_CO_DM_RESPONSE_JSON_SCHEMA,
+  buildIkolSystemInstruction,
+  buildIkolUserPrompt,
+  parseIkolModelOutput,
+  type IkolCoDmMode,
+} from './ikolPersona';
 
 const MAX_TASKS = 200;
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
 
 interface TableCommandEvent {
   commandId: string;
@@ -238,6 +263,253 @@ function executeInternalAgentAction(action: InternalAgentAction): {
   }
 }
 
+function isExplicitMachineCommand(message: A2AMessage): boolean {
+  for (const part of message.parts || []) {
+    if ('data' in part && part.data && typeof part.data === 'object') {
+      const dataObj = part.data as Record<string, unknown>;
+      const kindName =
+        typeof dataObj.type === 'string'
+          ? dataObj.type
+          : typeof dataObj.action === 'string'
+          ? dataObj.action
+          : '';
+      if (
+        kindName === 'get_context' ||
+        kindName === 'prepare_check' ||
+        kindName === 'trigger_roll' ||
+        kindName === 'update_scene' ||
+        kindName === 'lookup_srd_rule'
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isConversationalCoDmMessage(message: A2AMessage): boolean {
+  if (isExplicitMachineCommand(message)) return false;
+
+  const meta = (message.metadata || {}) as Record<string, unknown>;
+  if (
+    meta.targetAgent === 'equol' ||
+    meta.targetAgent === 'ikol' ||
+    meta.resumedFromInputRequired === true ||
+    typeof meta.coDmMode === 'string'
+  ) {
+    return true;
+  }
+
+  for (const part of message.parts || []) {
+    if (
+      part &&
+      typeof part === 'object' &&
+      'mediaType' in part &&
+      (part.mediaType === EQUOL_STORY_REQUEST_MIME || part.mediaType === EQUOL_ROLL_RESULT_MIME)
+    ) {
+      return true;
+    }
+  }
+
+  const text = extractTextFromParts(message.parts).trim();
+  if (!text) return false;
+  // Explicit short imperative machine phrasing stays deterministic unless story context is attached
+  if (/^(roll|set\s*dc|prepare\s*check)\b/i.test(text) && text.length < 48) {
+    return false;
+  }
+  return true;
+}
+
+function inferIkolMode(message: A2AMessage, queryText: string): IkolCoDmMode {
+  const metaMode = (message.metadata as Record<string, unknown> | undefined)?.coDmMode;
+  if (
+    metaMode === 'story_continue' ||
+    metaMode === 'party_decision' ||
+    metaMode === 'npc_voice' ||
+    metaMode === 'table_ruling'
+  ) {
+    return metaMode;
+  }
+  const q = queryText.toLowerCase();
+  if (/(تصمیم|گزینه|انتخاب|مشورت|چیکار کنیم|چکار کنیم|decision|option|choose|choice)/.test(q)) {
+    return 'party_decision';
+  }
+  if (/(npc|دیالوگ|شخصیت|صحبت|حرف بزن|واکنش|dialog|roleplay)/.test(q)) {
+    return 'npc_voice';
+  }
+  if (/(قانون|قوانین|مکانیک|rule|srd|mechanic|condition|cover|action economy)/.test(q)) {
+    return 'table_ruling';
+  }
+  return 'story_continue';
+}
+
+function detectPreferredLanguage(
+  message: A2AMessage,
+  queryText: string
+): 'fa' | 'en' | 'bilingual' {
+  const metaLang = (message.metadata as Record<string, unknown> | undefined)?.preferredLanguage;
+  if (metaLang === 'fa' || metaLang === 'en' || metaLang === 'bilingual') {
+    return metaLang;
+  }
+  return /[\u0600-\u06FF]/.test(queryText) ? 'fa' : 'bilingual';
+}
+
+async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
+  const taskId = message.taskId || crypto.randomUUID();
+  const contextId = message.contextId || crypto.randomUUID();
+  const existing = taskStore.get(taskId);
+  const queryText = extractTextFromParts(message.parts) || 'ادامه صحنه فعلی را پیشنهاد بده.';
+
+  let incomingSnapshot: DndTableSnapshot | null = latestTableSnapshot;
+  let resumedRollSummary: string | undefined;
+
+  for (const part of message.parts || []) {
+    if ('data' in part && part.data && typeof part.data === 'object') {
+      const dataObj = part.data as Record<string, unknown>;
+      if (dataObj.schema === 'arcane-dice.dnd-story-context.v1') {
+        const ctxPayload = dataObj as unknown as DndStoryContextPayload;
+        if (ctxPayload.tableSnapshot) {
+          incomingSnapshot = ctxPayload.tableSnapshot;
+          latestTableSnapshot = ctxPayload.tableSnapshot;
+        }
+      } else if (dataObj.schema === 'arcane-dice.hitl-roll-resume.v1') {
+        if (dataObj.tableSnapshot && typeof dataObj.tableSnapshot === 'object') {
+          incomingSnapshot = dataObj.tableSnapshot as DndTableSnapshot;
+          latestTableSnapshot = incomingSnapshot;
+        }
+        resumedRollSummary = queryText;
+      }
+    }
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+
+  const meta = (message.metadata || {}) as Record<string, unknown>;
+  const mode = inferIkolMode(message, queryText);
+  const preferredLanguage = detectPreferredLanguage(message, queryText);
+  const domain =
+    typeof meta.domain === 'string'
+      ? (meta.domain as DndQuestionDomain)
+      : mode === 'party_decision'
+      ? 'storytelling'
+      : mode === 'npc_voice'
+      ? 'npc_roleplay'
+      : mode === 'table_ruling'
+      ? 'rules'
+      : 'storytelling';
+
+  const historyLines = (existing?.history || [])
+    .slice(-6)
+    .map((m) => `${m.role === 'user' ? 'Table' : 'Ikol'}: ${extractTextFromParts(m.parts).slice(0, 240)}`)
+    .filter(Boolean);
+
+  const systemInstruction = buildIkolSystemInstruction({
+    preferredLanguage,
+    mode,
+    domain,
+  });
+
+  const userPrompt = buildIkolUserPrompt({
+    userQuery: queryText,
+    mode,
+    domain,
+    preferredLanguage,
+    snapshot: incomingSnapshot,
+    campaignState: incomingSnapshot?.campaignState || createDefaultCampaignState(),
+    historyLines,
+    resumedRollSummary,
+  });
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: userPrompt,
+    config: {
+      systemInstruction,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseJsonSchema: IKOL_CO_DM_RESPONSE_JSON_SCHEMA,
+    },
+  });
+
+  const structured = parseIkolModelOutput(response.text || '');
+
+  if (structured.sceneUpdate) {
+    const baseScene = latestTableSnapshot?.campaignState || createDefaultCampaignState();
+    const updatedScene = mergeCampaignState(baseScene, structured.sceneUpdate);
+    if (latestTableSnapshot) {
+      latestTableSnapshot = {
+        ...latestTableSnapshot,
+        campaignState: updatedScene,
+        updatedAt: updatedScene.updatedAt,
+      };
+    }
+    broadcastTableCommand({ type: 'update_scene', payload: structured.sceneUpdate });
+  }
+
+  if (structured.checkConfig) {
+    broadcastTableCommand({ type: 'prepare_check', payload: structured.checkConfig });
+  }
+
+  const responseParts: A2APart[] = [
+    { kind: 'text', text: structured.replyText, mediaType: 'text/plain' },
+    {
+      kind: 'data',
+      mediaType: DND_CONTEXT_MIME,
+      data: {
+        action: structured.requiresPlayerRoll ? 'prepare_check' : 'suggest_choices',
+        mode,
+        requiresPlayerRoll: structured.requiresPlayerRoll,
+        checkConfig: structured.checkConfig,
+        sceneUpdate: structured.sceneUpdate,
+        choices: structured.choices,
+        mapHooks: structured.mapHooks,
+        providerUsed: 'gemini-4-hydrogen',
+      },
+    },
+  ];
+
+  const responseMessage: A2AMessage = {
+    messageId: crypto.randomUUID(),
+    contextId,
+    taskId,
+    role: 'agent',
+    parts: responseParts,
+  };
+
+  const artifact: A2AArtifact = {
+    artifactId: `artifact_${crypto.randomUUID()}`,
+    name: `ikol_${mode}`,
+    description: 'Co-DM narration, player choices, and A2A tabletop directives from Ikol',
+    parts: responseParts,
+    index: 0,
+    lastChunk: true,
+  };
+
+  const nextState = structured.requiresPlayerRoll ? 'input-required' : 'completed';
+  const task: A2ATask = {
+    id: taskId,
+    contextId,
+    status: {
+      state: nextState,
+      message: responseMessage,
+      timestamp: new Date().toISOString(),
+    },
+    artifacts: [artifact],
+    history: [...(existing?.history || []), message, responseMessage].slice(-16),
+    metadata: {
+      handledBy: 'ikol-codm-gemini',
+      mode,
+      providerUsed: 'gemini-4-hydrogen',
+    },
+  };
+
+  rememberTask(task);
+  return task;
+}
+
 function buildCompletedTask(message: A2AMessage): A2ATask {
   const taskId = message.taskId || crypto.randomUUID();
   const contextId = message.contextId || crypto.randomUUID();
@@ -360,8 +632,8 @@ export function createA2ARouter(): Router {
     res.json({ snapshot: latestTableSnapshot, activeBrowsers: sseClients.size });
   });
 
-  // Standard A2A JSON-RPC 2.0 Server Endpoint
-  router.post('/a2a', (req, res) => {
+  // Standard A2A JSON-RPC 2.0 Server Endpoint (supports v0.3 + v1.0 + PlayChive SendMessage)
+  router.post('/a2a', async (req, res) => {
     const rpc = req.body as A2AJsonRpcRequest<any>;
     const rpcId = rpc?.id ?? null;
 
@@ -375,7 +647,11 @@ export function createA2ARouter(): Router {
       return;
     }
 
-    if (rpc.method === 'message/send' || rpc.method === 'tasks/send') {
+    if (
+      rpc.method === 'message/send' ||
+      rpc.method === 'tasks/send' ||
+      rpc.method === 'SendMessage'
+    ) {
       const message = rpc.params?.message as A2AMessage | undefined;
       if (!message || !Array.isArray(message.parts)) {
         res.status(400).json({
@@ -385,12 +661,27 @@ export function createA2ARouter(): Router {
         });
         return;
       }
-      const task = buildCompletedTask(message);
-      res.json({ jsonrpc: '2.0', id: rpcId, result: task } satisfies A2AJsonRpcResponse<A2ATask>);
+
+      try {
+        const task = isConversationalCoDmMessage(message)
+          ? await runIkolCoDmTurn(message)
+          : buildCompletedTask(message);
+        res.json({ jsonrpc: '2.0', id: rpcId, result: task } satisfies A2AJsonRpcResponse<A2ATask>);
+      } catch (err: any) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          id: rpcId,
+          error: { code: -32000, message: err?.message || 'Ikol Co-DM orchestration failed' },
+        });
+      }
       return;
     }
 
-    if (rpc.method === 'message/stream' || rpc.method === 'tasks/sendSubscribe') {
+    if (
+      rpc.method === 'message/stream' ||
+      rpc.method === 'tasks/sendSubscribe' ||
+      rpc.method === 'SendStreamingMessage'
+    ) {
       const message = rpc.params?.message as A2AMessage | undefined;
       if (!message || !Array.isArray(message.parts)) {
         res.status(400).json({
@@ -406,37 +697,53 @@ export function createA2ARouter(): Router {
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
 
-      const completedTask = buildCompletedTask(message);
+      const prelimTaskId = message.taskId || crypto.randomUUID();
+      const prelimContextId = message.contextId || crypto.randomUUID();
+
       const workingEvent: A2ATaskStatusUpdateEvent = {
         kind: 'status-update',
-        taskId: completedTask.id,
-        contextId: completedTask.contextId,
+        taskId: prelimTaskId,
+        contextId: prelimContextId,
         status: { state: 'working', timestamp: new Date().toISOString() },
         final: false,
       };
       res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: workingEvent })}\n\n`);
 
-      if (completedTask.artifacts?.[0]) {
-        const artifactEvent: A2ATaskArtifactUpdateEvent = {
-          kind: 'artifact-update',
+      try {
+        const completedTask = isConversationalCoDmMessage(message)
+          ? await runIkolCoDmTurn({ ...message, taskId: prelimTaskId, contextId: prelimContextId })
+          : buildCompletedTask({ ...message, taskId: prelimTaskId, contextId: prelimContextId });
+
+        if (completedTask.artifacts?.[0]) {
+          const artifactEvent: A2ATaskArtifactUpdateEvent = {
+            kind: 'artifact-update',
+            taskId: completedTask.id,
+            contextId: completedTask.contextId,
+            artifact: completedTask.artifacts[0],
+            append: false,
+            lastChunk: true,
+          };
+          res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: artifactEvent })}\n\n`);
+        }
+
+        const finalEvent: A2ATaskStatusUpdateEvent = {
+          kind: 'status-update',
           taskId: completedTask.id,
           contextId: completedTask.contextId,
-          artifact: completedTask.artifacts[0],
-          append: false,
-          lastChunk: true,
+          status: completedTask.status,
+          final: true,
         };
-        res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: artifactEvent })}\n\n`);
+        res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: finalEvent })}\n\n`);
+        res.end();
+      } catch (err: any) {
+        const errPayload = {
+          jsonrpc: '2.0',
+          id: rpcId,
+          error: { code: -32000, message: err?.message || 'Ikol Co-DM stream failed' },
+        };
+        res.write(`data: ${JSON.stringify(errPayload)}\n\n`);
+        res.end();
       }
-
-      const finalEvent: A2ATaskStatusUpdateEvent = {
-        kind: 'status-update',
-        taskId: completedTask.id,
-        contextId: completedTask.contextId,
-        status: completedTask.status,
-        final: true,
-      };
-      res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: finalEvent })}\n\n`);
-      res.end();
       return;
     }
 

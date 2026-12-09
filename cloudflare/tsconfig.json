@@ -9,5 +9,12 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["./**/*.ts", "../src/table/types.ts", "../src/table/validation.ts", "../src/a2a/dndSchema.ts"]
+  "include": [
+    "./**/*.ts",
+    "../src/table/types.ts",
+    "../src/table/validation.ts",
+    "../src/a2a/types.ts",
+    "../src/a2a/dndSchema.ts",
+    "../src/a2a/ikolPersona.ts"
+  ]
 }

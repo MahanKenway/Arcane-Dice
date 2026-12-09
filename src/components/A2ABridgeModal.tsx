@@ -2,20 +2,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
-  Network,
   Compass,
   Send,
   Copy,
   Check,
   Sparkles,
   BookOpen,
-  Cpu,
-  CheckCircle2,
   AlertCircle,
-  Code2,
   RotateCcw,
   ShieldCheck,
   Dices,
+  MapPin,
+  Square,
+  ChevronRight,
+  SlidersHorizontal,
+  Globe,
 } from 'lucide-react';
 import type { A2AAgentCard, A2ATaskState, EquolConnectionConfig } from '../a2a/types';
 import {
@@ -26,12 +27,18 @@ import {
   type DndQuestionDomain,
   type DndSceneTone,
   type DndTableSnapshot,
+  type EquolTaskDirectives,
+  type IkolChoiceOption,
+  type IkolCoDmMode,
+  type IkolMapHookSuggestion,
   type InternalAgentAction,
   type PausedEquolTask,
   type UpdateScenePayload,
 } from '../a2a/dndSchema';
+import { IKOL_MODE_LABELS } from '../a2a/ikolPersona';
 import {
   discoverEquolAgentCard,
+  isBuiltinIkolMode,
   loadEquolConfig,
   resumeEquolTaskWithRoll,
   saveEquolConfig,
@@ -54,20 +61,46 @@ interface A2ABridgeModalProps {
 
 interface ThreadEntry {
   id: string;
-  sender: 'player' | 'equol';
+  sender: 'player' | 'ikol';
   text: string;
-  domain?: DndQuestionDomain;
+  mode?: IkolCoDmMode;
   taskState?: A2ATaskState;
+  directives?: EquolTaskDirectives;
   timestamp: string;
 }
 
-const QUESTION_DOMAINS: { id: DndQuestionDomain; label: string }[] = [
-  { id: 'storytelling', label: 'Storytelling' },
-  { id: 'rules', label: 'D&D 5e Rules' },
-  { id: 'combat', label: 'Combat' },
-  { id: 'npc_roleplay', label: 'NPC Roleplay' },
-  { id: 'world_lore', label: 'World Lore' },
-  { id: 'encounter_design', label: 'Encounter' },
+const CODM_MODES: IkolCoDmMode[] = [
+  'story_continue',
+  'party_decision',
+  'npc_voice',
+  'table_ruling',
+];
+
+const QUICK_PROMPTS: Array<{
+  label: string;
+  query: string;
+  mode: IkolCoDmMode;
+}> = [
+  {
+    label: 'ادامه صحنه فعلی',
+    query: 'به عنوان کمک‌داور، با توجه به موقعیت فعلی صحنه و آخرین تاس میز، کمک کن داستان به‌شکل طبیعی و جذاب ادامه پیدا کنه.',
+    mode: 'story_continue',
+  },
+  {
+    label: 'گزینه‌های تصمیم گروه',
+    query: 'گروه الان سر یک دوراهی هست. چند انتخاب منطقی و متنوع (اجتماعی، مخفی‌کاری یا خلاقانه) با پیامدهای احتمالی پیشنهاد بده تا تصمیم بگیریم.',
+    mode: 'party_decision',
+  },
+  {
+    label: 'دیالوگ و واکنش NPC',
+    query: 'شخصیت‌های حاضر در این صحنه الان چه حسی دارن و با چه لحنی به گروه واکنش نشون میدن؟ یک دیالوگ کوتاه و طبیعی بگو.',
+    mode: 'npc_voice',
+  },
+  {
+    label: 'پیشنهاد تاس بعدی',
+    query: 'با توجه به شرایط الان میز، چه چک یا تاسی الان طبیعی‌تره و درجه سختی مناسبش چقدره؟',
+    mode: 'table_ruling',
+  },
 ];
 
 const SCENE_TONES: { id: DndSceneTone; label: string }[] = [
@@ -89,19 +122,11 @@ export default function A2ABridgeModal({
   agentCard,
   onExecuteInternalAction,
 }: A2ABridgeModalProps) {
-  const [activeTab, setActiveTab] = useState<'equol' | 'internal' | 'contract'>('equol');
-  const [showAdvancedConnection, setShowAdvancedConnection] = useState(false);
+  const [activeTab, setActiveTab] = useState<'companion' | 'scene' | 'connections'>('companion');
   const [config, setConfig] = useState<EquolConnectionConfig>(() => loadEquolConfig());
 
-  const [discoveredCard, setDiscoveredCard] = useState<A2AAgentCard | null>(null);
-  const [discoveredUrl, setDiscoveredUrl] = useState<string | null>(null);
-  const [isDiscovering, setIsDiscovering] = useState(false);
-  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
-
-  const [domain, setDomain] = useState<DndQuestionDomain>('storytelling');
-  const [testQuery, setTestQuery] = useState(
-    'با توجه به نتیجه تاس و درجه سختی فعلی میز، پیامد داستانی این لحظه را روایت کن.'
-  );
+  const [coDmMode, setCoDmMode] = useState<IkolCoDmMode>('story_continue');
+  const [queryText, setQueryText] = useState('');
   const [contextId, setContextId] = useState<string>(() =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -109,19 +134,27 @@ export default function A2ABridgeModal({
   );
   const [thread, setThread] = useState<ThreadEntry[]>([]);
   const [streamingPreview, setStreamingPreview] = useState<string>('');
-  const [streamingState, setStreamingState] = useState<A2ATaskState | null>(null);
-
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [dispatchResult, setDispatchResult] = useState<EquolDispatchResult | null>(null);
 
+  const [appliedChoiceId, setAppliedChoiceId] = useState<string | null>(null);
+  const [pinnedHookTitles, setPinnedHookTitles] = useState<Record<string, boolean>>({});
+
+  const [discoveredCard, setDiscoveredCard] = useState<A2AAgentCard | null>(null);
+  const [discoveredUrl, setDiscoveredUrl] = useState<string | null>(null);
+  const [isDiscovering, setIsDiscovering] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+
   const [npcInput, setNpcInput] = useState(() => campaignState.activeNpcs.join(', '));
   const [srdQuery, setSrdQuery] = useState('persuasion');
-  const [internalTestLog, setInternalTestLog] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+
+  const builtinMode = isBuiltinIkolMode(config);
 
   useEffect(() => {
     saveEquolConfig(config);
@@ -149,6 +182,25 @@ export default function A2ABridgeModal({
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (isOpen && threadEndRef.current) {
+      threadEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [isOpen, thread.length, streamingPreview]);
+
+  const mapModeToDomain = (mode: IkolCoDmMode): DndQuestionDomain => {
+    switch (mode) {
+      case 'npc_voice':
+        return 'npc_roleplay';
+      case 'table_ruling':
+        return 'rules';
+      case 'party_decision':
+      case 'story_continue':
+      default:
+        return 'storytelling';
+    }
+  };
 
   const copyText = async (key: string, value: string) => {
     try {
@@ -194,42 +246,17 @@ export default function A2ABridgeModal({
     }
   };
 
-  const handleDiscover = async () => {
-    if (!config.baseUrl.trim()) {
-      setDiscoveryError('Enter Equol base URL (e.g. https://your-equol-agent.example.com).');
-      return;
-    }
-    setIsDiscovering(true);
-    setDiscoveryError(null);
-    try {
-      const res = await discoverEquolAgentCard(config.baseUrl, config.authToken);
-      setDiscoveredCard(res.card);
-      setDiscoveredUrl(res.discoveredAt);
-      setConfig((prev) => ({
-        ...prev,
-        agentName: res.card.name || prev.agentName,
-        rpcEndpoint: res.preferredRpcUrl,
-        useStreaming:
-          res.card.capabilities?.streaming !== undefined
-            ? Boolean(res.card.capabilities.streaming)
-            : prev.useStreaming,
-      }));
-    } catch (err: any) {
-      setDiscoveredCard(null);
-      setDiscoveredUrl(null);
-      setDiscoveryError(err?.message || 'Discovery failed.');
-    } finally {
-      setIsDiscovering(false);
-    }
-  };
+  const sendPrompt = async (customQuery?: string, overrideMode?: IkolCoDmMode) => {
+    const cleanQuery = (customQuery ?? queryText).trim();
+    if (!cleanQuery || isSending) return;
 
-  const handleSendToEquol = async () => {
-    if (!testQuery.trim() || isSending) return;
-    const queryText = testQuery.trim();
+    const activeMode = overrideMode || coDmMode;
+    if (overrideMode) setCoDmMode(overrideMode);
+    if (!customQuery) setQueryText('');
+
     setIsSending(true);
     setSendError(null);
     setStreamingPreview('');
-    setStreamingState('working');
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -239,8 +266,8 @@ export default function A2ABridgeModal({
       {
         id: `p_${Date.now()}`,
         sender: 'player',
-        text: queryText,
-        domain,
+        text: cleanQuery,
+        mode: activeMode,
         timestamp: new Date().toISOString(),
       },
     ]);
@@ -248,13 +275,13 @@ export default function A2ABridgeModal({
     try {
       const res = await sendQueryToEquol({
         config,
-        userQuery: queryText,
-        domain,
+        userQuery: cleanQuery,
+        domain: mapModeToDomain(activeMode),
+        mode: activeMode,
         snapshot: tableSnapshot,
         contextId,
         signal: controller.signal,
         onProgress: (prog) => {
-          setStreamingState(prog.state);
           if (prog.partialText) setStreamingPreview(prog.partialText);
         },
       });
@@ -267,21 +294,22 @@ export default function A2ABridgeModal({
       setThread((prev) => [
         ...prev,
         {
-          id: `e_${Date.now()}`,
-          sender: 'equol',
-          text: res.extractedText || 'Structured response received (see JSON payload below).',
+          id: `i_${Date.now()}`,
+          sender: 'ikol',
+          text: res.extractedText || 'پاسخ دریافت شد.',
+          mode: res.directives.mode || activeMode,
           taskState: res.task?.status?.state,
+          directives: res.directives,
           timestamp: new Date().toISOString(),
         },
       ]);
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
-        setSendError(err?.message || 'Failed to send A2A message to Equol.');
+        setSendError(err?.message || 'ارتباط با ایکول برقرار نشد.');
       }
     } finally {
       abortRef.current = null;
       setStreamingPreview('');
-      setStreamingState(null);
       setIsSending(false);
     }
   };
@@ -291,12 +319,11 @@ export default function A2ABridgeModal({
     setIsSending(true);
     setSendError(null);
     setStreamingPreview('');
-    setStreamingState('working');
 
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const rollSummary = `Rolled ${tableSnapshot.lastRoll.total} (${tableSnapshot.lastRoll.notation}) for ${tableSnapshot.lastRoll.checkLabel || tableSnapshot.checkLabel}`;
+    const rollSummary = `نتیجه تاس ${tableSnapshot.lastRoll.checkLabel || tableSnapshot.checkLabel}: ${tableSnapshot.lastRoll.total} (${tableSnapshot.lastRoll.notation})`;
     setThread((prev) => [
       ...prev,
       {
@@ -316,7 +343,6 @@ export default function A2ABridgeModal({
         snapshot: tableSnapshot,
         signal: controller.signal,
         onProgress: (prog) => {
-          setStreamingState(prog.state);
           if (prog.partialText) setStreamingPreview(prog.partialText);
         },
       });
@@ -325,22 +351,86 @@ export default function A2ABridgeModal({
       setThread((prev) => [
         ...prev,
         {
-          id: `e_roll_${Date.now()}`,
-          sender: 'equol',
-          text: res.extractedText || 'Task resumed.',
+          id: `i_roll_${Date.now()}`,
+          sender: 'ikol',
+          text: res.extractedText || 'داستان با نتیجه تاس ادامه پیدا کرد.',
           taskState: res.task?.status?.state,
+          directives: res.directives,
           timestamp: new Date().toISOString(),
         },
       ]);
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
-        setSendError(err?.message || 'Failed to resume Equol task.');
+        setSendError(err?.message || 'ادامه گفتگو با نتیجه تاس ناموفق بود.');
       }
     } finally {
       abortRef.current = null;
       setStreamingPreview('');
-      setStreamingState(null);
       setIsSending(false);
+    }
+  };
+
+  const handleApplyChoice = (choice: IkolChoiceOption, andRoll: boolean) => {
+    setAppliedChoiceId(choice.id);
+    if (choice.skill || choice.dc) {
+      onExecuteInternalAction({
+        type: 'prepare_check',
+        payload: {
+          ...(choice.skill ? { checkLabel: choice.skill } : {}),
+          ...(choice.dc ? { dcValue: choice.dc, dcEnabled: true } : {}),
+          diceType: 'd20',
+        },
+      });
+    }
+    if (choice.sceneBeat || choice.tone) {
+      onExecuteInternalAction({
+        type: 'update_scene',
+        payload: {
+          ...(choice.sceneBeat ? { currentBeat: choice.sceneBeat, appendBeat: choice.label } : { appendBeat: choice.label }),
+          ...(choice.tone ? { sceneTone: choice.tone } : {}),
+        },
+      });
+    }
+    if (andRoll) {
+      onClose();
+      setTimeout(() => {
+        onExecuteInternalAction({ type: 'trigger_roll', payload: { diceType: 'd20', count: 1 } });
+      }, 120);
+    }
+  };
+
+  const handleSpawnMapHook = (hook: IkolMapHookSuggestion) => {
+    onExecuteInternalAction({ type: 'spawn_pin', payload: hook });
+    setPinnedHookTitles((prev) => ({ ...prev, [hook.title]: true }));
+  };
+
+  const handleDiscover = async () => {
+    if (!config.baseUrl.trim()) {
+      setDiscoveryError('Enter an external A2A base URL first.');
+      return;
+    }
+    setIsDiscovering(true);
+    setDiscoveryError(null);
+    try {
+      const res = await discoverEquolAgentCard(config.baseUrl, config.authToken);
+      setDiscoveredCard(res.card);
+      setDiscoveredUrl(res.discoveredAt);
+      setConfig((prev) => ({
+        ...prev,
+        mode: 'external',
+        agentName: res.card.name || prev.agentName,
+        rpcEndpoint: res.preferredRpcUrl,
+        useStreaming:
+          res.card.capabilities?.streaming !== undefined
+            ? Boolean(res.card.capabilities.streaming)
+            : prev.useStreaming,
+      }));
+    } catch (err: any) {
+      setDiscoveredCard(null);
+      setDiscoveredUrl(null);
+      setDiscoveryError(err?.message || 'Discovery failed.');
+    } finally {
+      setIsDiscovering(false);
     }
   };
 
@@ -354,25 +444,15 @@ export default function A2ABridgeModal({
     setThread([]);
     setDispatchResult(null);
     setSendError(null);
+    setAppliedChoiceId(null);
     onSetPausedEquolTask(null);
   };
 
-  const sampleEquolRequestEnvelope = {
-    jsonrpc: '2.0',
-    id: 'equol-story-sample-1',
-    method: config.useStreaming ? 'message/stream' : 'message/send',
-    params: {
-      message: createEquolA2AMessage({
-        userQuery: testQuery.trim() || 'Explain this D&D check outcome dramatically.',
-        domain,
-        preferredLanguage: config.preferredLanguage || 'fa',
-        snapshot: tableSnapshot,
-        includeTableContext: config.includeTableContext,
-        includeRecentHistory: config.includeRecentHistory,
-        contextId,
-      }),
-    },
-  };
+  const hasFreshRollForPausedTask = Boolean(
+    pausedEquolTask &&
+      tableSnapshot.lastRoll &&
+      tableSnapshot.lastRoll.timestamp >= new Date(pausedEquolTask.createdAt).getTime()
+  );
 
   const originUrl =
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
@@ -386,11 +466,23 @@ export default function A2ABridgeModal({
       s.ability.toLowerCase() === cleanSrdQ
   ).slice(0, 8);
 
-  const hasFreshRollForPausedTask = Boolean(
-    pausedEquolTask &&
-      tableSnapshot.lastRoll &&
-      tableSnapshot.lastRoll.timestamp >= new Date(pausedEquolTask.createdAt).getTime()
-  );
+  const sampleEnvelope = {
+    jsonrpc: '2.0',
+    id: 'ikol-sample-1',
+    method: config.useStreaming ? 'message/stream' : 'message/send',
+    params: {
+      message: createEquolA2AMessage({
+        userQuery: queryText.trim() || 'ادامه صحنه فعلی را پیشنهاد بده.',
+        domain: mapModeToDomain(coDmMode),
+        mode: coDmMode,
+        preferredLanguage: config.preferredLanguage || 'fa',
+        snapshot: tableSnapshot,
+        includeTableContext: config.includeTableContext,
+        includeRecentHistory: config.includeRecentHistory,
+        contextId,
+      }),
+    },
+  };
 
   return (
     <AnimatePresence>
@@ -398,9 +490,9 @@ export default function A2ABridgeModal({
         <div
           role="dialog"
           aria-modal="true"
-          aria-labelledby="a2a-bridge-title"
+          aria-labelledby="ikol-companion-title"
           onClick={(e) => e.stopPropagation()}
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-[#05050a]/78 backdrop-blur-xl"
+          className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-6 bg-[#05050a]/75 backdrop-blur-xl"
         >
           <motion.div
             initial={{ opacity: 0 }}
@@ -411,689 +503,847 @@ export default function A2ABridgeModal({
           />
 
           <motion.div
-            initial={{ scale: 0.96, y: 18, opacity: 0 }}
+            initial={{ scale: 0.97, y: 14, opacity: 0 }}
             animate={{ scale: 1, y: 0, opacity: 1 }}
-            exit={{ scale: 0.96, y: 18, opacity: 0 }}
-            transition={{ type: 'spring', damping: 28, stiffness: 330 }}
-            className="relative w-full max-w-6xl h-[min(900px,92vh)] flex flex-col bg-[linear-gradient(145deg,rgba(28,23,35,.98),rgba(10,11,20,.98))] border border-white/15 rounded-[28px] overflow-hidden shadow-[0_28px_100px_rgba(0,0,0,.7),0_0_80px_rgba(201,164,97,.08)] z-10"
+            exit={{ scale: 0.97, y: 14, opacity: 0 }}
+            transition={{ type: 'spring', damping: 30, stiffness: 340 }}
+            className="relative w-full max-w-5xl h-[min(860px,92vh)] flex flex-col bg-[linear-gradient(155deg,rgba(24,20,33,.94),rgba(10,11,18,.96))] border border-white/14 rounded-[26px] overflow-hidden shadow-[0_32px_110px_rgba(0,0,0,.78)] z-10"
           >
-            {/* Header */}
-            <div className="relative flex items-center justify-between px-5 sm:px-7 py-4 bg-white/[.035] border-b border-white/10 shrink-0">
-              <div className="pointer-events-none absolute inset-x-20 -top-20 h-32 bg-[#c9a461]/10 blur-3xl" />
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="relative flex h-11 w-11 items-center justify-center rounded-2xl border border-[#dfc088]/45 bg-[radial-gradient(circle_at_35%_25%,rgba(245,226,183,.34),rgba(201,164,97,.1)_45%,transparent_70%)] text-[#f5e3be] shadow-[0_0_24px_rgba(223,192,136,.12)] shrink-0">
-                  <Network className="w-5 h-5" />
-                  <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#17131f] bg-emerald-400" />
+            {/* Clean Anti-Slop Header */}
+            <header className="px-5 sm:px-7 py-4 border-b border-white/10 flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="h-10 w-10 rounded-xl border border-[#dfc088]/35 bg-[#dfc088]/10 flex items-center justify-center text-[#f3dfb6] shrink-0">
+                  <Sparkles className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <h2
-                    id="a2a-bridge-title"
-                    className="text-lg sm:text-xl font-semibold font-serif text-[#f4efe6] tracking-wide truncate"
-                  >
-                    Ikol Link <span className="text-[#dfc088]/65">·</span> Arcane Dice
-                  </h2>
-                  <p className="text-xs text-slate-400 truncate">
-                    A calm control room for your table agent, shared scene and roll handoff
+                  <div className="flex items-baseline gap-2.5">
+                    <h2
+                      id="ikol-companion-title"
+                      className="text-lg sm:text-xl font-serif font-semibold text-[#f6f1e8] tracking-wide truncate"
+                    >
+                      Ikol
+                    </h2>
+                    <span className="text-xs text-slate-400 truncate">
+                      هم‌سفر داستان و کمک‌داور D&amp;D
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400/90 mt-0.5 truncate">
+                    {builtinMode ? 'Built-in A2A Co-DM' : config.agentName} ·{' '}
+                    {config.preferredLanguage === 'en'
+                      ? 'English'
+                      : config.preferredLanguage === 'bilingual'
+                      ? 'فارسی / EN'
+                      : 'فارسی'}{' '}
+                    · {tableSnapshot.checkLabel}
+                    {tableSnapshot.dcEnabled ? ` DC ${tableSnapshot.dcValue}` : ''}
+                    {tableSnapshot.canvasContext?.mapName
+                      ? ` · ${tableSnapshot.canvasContext.mapName}`
+                      : ''}
                   </p>
                 </div>
-                <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/8 px-2.5 py-1 text-[10px] font-medium text-emerald-200 whitespace-nowrap">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" /> A2A ready
-                </span>
               </div>
 
-              <button
-                onClick={onClose}
-                className="relative p-2.5 rounded-full border border-white/10 text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-                aria-label="Close A2A Bridge"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleResetThread}
+                  className="p-2 rounded-full border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  title="شروع گفتگوی تازه / New conversation"
+                  aria-label="New conversation"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="p-2 rounded-full border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  aria-label="Close Ikol"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </header>
+
+            {/* Minimal Segmented Tabs */}
+            <div className="px-5 sm:px-7 border-b border-white/8 flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-5 overflow-x-auto hide-scrollbar">
+                {(
+                  [
+                    { id: 'companion', label: 'هم‌سفر و داستان' },
+                    { id: 'scene', label: 'صحنه و قوانین 5e' },
+                    { id: 'connections', label: 'اتصال A2A' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={cn(
+                      'py-3 text-xs sm:text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap',
+                      activeTab === tab.id
+                        ? 'border-[#dfc088] text-[#f5e3be]'
+                        : 'border-transparent text-slate-400 hover:text-slate-200'
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Quiet Language Toggle */}
+              <div className="hidden sm:flex items-center gap-1 text-[11px] text-slate-400">
+                {(['fa', 'bilingual', 'en'] as const).map((lang) => (
+                  <button
+                    key={lang}
+                    type="button"
+                    onClick={() => setConfig((prev) => ({ ...prev, preferredLanguage: lang }))}
+                    className={cn(
+                      'px-2 py-1 rounded-md transition-colors cursor-pointer',
+                      config.preferredLanguage === lang
+                        ? 'bg-white/10 text-[#f5e3be]'
+                        : 'hover:text-slate-200'
+                    )}
+                  >
+                    {lang === 'fa' ? 'فارسی' : lang === 'bilingual' ? 'دوزبانه' : 'EN'}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* Tabs */}
-            <div className="px-4 sm:px-6 py-3 bg-black/15 border-b border-white/8 flex items-center gap-2 overflow-x-auto hide-scrollbar shrink-0">
-              <button
-                onClick={() => setActiveTab('equol')}
-                className={cn(
-                  'px-3.5 py-2 rounded-xl text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
-                  activeTab === 'equol'
-                    ? 'bg-[#dfc088]/12 border border-[#dfc088]/45 text-[#f6e2b7] shadow-[0_4px_18px_rgba(201,164,97,.1)]'
-                    : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/6'
-                )}
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                Ikol Connector
-              </button>
+            {/* Tab 1: Ask Ikol (Main Co-DM Conversation Canvas) */}
+            {activeTab === 'companion' && (
+              <div className="flex-1 min-h-0 flex flex-col">
+                {/* Co-DM Focus Selector & Live Context Summary */}
+                <div className="px-5 sm:px-7 py-2.5 border-b border-white/6 flex flex-wrap items-center justify-between gap-2 bg-white/[0.015] shrink-0">
+                  <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar">
+                    {CODM_MODES.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setCoDmMode(m)}
+                        title={IKOL_MODE_LABELS[m].hintFa}
+                        className={cn(
+                          'px-3 py-1.5 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap',
+                          coDmMode === m
+                            ? 'bg-[#dfc088]/16 text-[#f5e3be] border border-[#dfc088]/40'
+                            : 'text-slate-400 hover:text-slate-200 border border-transparent hover:bg-white/[0.04]'
+                        )}
+                      >
+                        {IKOL_MODE_LABELS[m].fa}
+                      </button>
+                    ))}
+                  </div>
 
-              <button
-                onClick={() => setActiveTab('internal')}
-                className={cn(
-                  'px-3.5 py-2 rounded-xl text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
-                  activeTab === 'internal'
-                    ? 'bg-[#dfc088]/12 border border-[#dfc088]/45 text-[#f6e2b7] shadow-[0_4px_18px_rgba(201,164,97,.1)]'
-                    : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/6'
-                )}
-              >
-                <Cpu className="w-3.5 h-3.5" />
-                Internal Table Agent
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('scene')}
+                    className="text-[11px] text-slate-400 hover:text-[#f5e3be] flex items-center gap-1 transition-colors cursor-pointer truncate max-w-xs"
+                  >
+                    <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{campaignState.location}</span>
+                    <ChevronRight className="w-3 h-3 shrink-0" />
+                  </button>
+                </div>
 
-              <button
-                onClick={() => setActiveTab('contract')}
-                className={cn(
-                  'px-3.5 py-2 rounded-xl text-xs font-sans font-medium flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0',
-                  activeTab === 'contract'
-                    ? 'bg-[#dfc088]/12 border border-[#dfc088]/45 text-[#f6e2b7] shadow-[0_4px_18px_rgba(201,164,97,.1)]'
-                    : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/6'
-                )}
-              >
-                <Code2 className="w-3.5 h-3.5" />
-                Payload &amp; Protocol Spec
-              </button>
-            </div>
-
-            {/* Body */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-7 space-y-6 hide-scrollbar">
-              {activeTab === 'equol' && (
-                <div className="space-y-5">
-                  <section className="relative overflow-hidden rounded-[24px] border border-[#dfc088]/25 bg-[radial-gradient(circle_at_88%_12%,rgba(223,192,136,.2),transparent_35%),linear-gradient(135deg,rgba(223,192,136,.11),rgba(255,255,255,.025)_48%,rgba(8,9,17,.34))] p-5 sm:p-6">
-                    <div className="pointer-events-none absolute -right-16 -top-20 h-48 w-48 rounded-full border border-[#dfc088]/10 shadow-[0_0_80px_rgba(223,192,136,.12)]" />
-                    <div className="relative flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-                      <div className="max-w-xl">
-                        <div className="mb-3 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[.22em] text-[#dfc088]/80">
-                          <Sparkles className="h-3.5 w-3.5" /> Companion layer
-                        </div>
-                        <h3 className="font-serif text-3xl leading-tight text-[#fff7e7] sm:text-4xl">
-                          Let Ikol hold the thread.
+                {/* Conversation Thread */}
+                <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-5 space-y-5 hide-scrollbar">
+                  {thread.length === 0 && !streamingPreview ? (
+                    <div className="h-full flex flex-col justify-center max-w-2xl mx-auto py-6 space-y-6">
+                      <div dir="rtl" className="space-y-2 text-right">
+                        <h3 className="font-serif text-2xl sm:text-3xl font-medium text-[#f6f1e8] leading-snug">
+                          بگو سر میز چه خبره تا با هم ادامه‌ش بدیم.
                         </h3>
-                        <p className="mt-2 max-w-lg text-sm leading-relaxed text-slate-300/85">
-                          Send the live table context to your story agent, ask for a ruling or let it turn the last roll into the next scene.
+                        <p className="text-sm text-slate-400 leading-relaxed">
+                          می‌تونی برای ادامه صحنه نظر بخوای، سر دوراهی‌های گروه مشورت بگیری، دیالوگ NPC بسازی یا از ایکول بخوای چک و درجه سختی بعدی میز رو تنظیم کنه.
                         </p>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2 rounded-2xl border border-white/10 bg-black/20 px-3 py-2.5">
-                        <span className={cn('h-2.5 w-2.5 rounded-full', discoveredCard ? 'bg-emerald-300 shadow-[0_0_12px_rgba(110,231,183,.8)]' : 'bg-amber-300')} />
-                        <div>
-                          <p className="text-[11px] font-semibold text-slate-200">{discoveredCard ? 'Agent discovered' : 'Not connected'}</p>
-                          <p className="text-[10px] text-slate-500">{discoveredCard?.name || 'Ready for discovery'}</p>
-                        </div>
+
+                      <div dir="rtl" className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {QUICK_PROMPTS.map((item) => (
+                          <button
+                            key={item.label}
+                            type="button"
+                            onClick={() => sendPrompt(item.query, item.mode)}
+                            disabled={isSending}
+                            className="group text-right p-3.5 rounded-2xl border border-white/10 bg-white/[0.025] hover:bg-white/[0.06] hover:border-[#dfc088]/35 transition-all cursor-pointer disabled:opacity-50"
+                          >
+                            <p className="text-sm font-medium text-[#f5e3be] group-hover:text-white">
+                              {item.label}
+                            </p>
+                            <p className="text-xs text-slate-400 mt-1 line-clamp-2 leading-relaxed">
+                              {item.query}
+                            </p>
+                          </button>
+                        ))}
                       </div>
                     </div>
-                    <div className="relative mt-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {[
-                        ['01', 'Scene-aware', 'Shares the active table context'],
-                        ['02', 'Roll handoff', 'Pauses and resumes with real rolls'],
-                        ['03', 'Private by default', 'Token stays in this browser'],
-                      ].map(([number, title, detail]) => (
-                        <div key={number} className="rounded-2xl border border-white/10 bg-black/15 p-3">
-                          <span className="font-mono text-[10px] text-[#dfc088]/70">{number}</span>
-                          <p className="mt-1 text-xs font-semibold text-[#f6e2b7]">{title}</p>
-                          <p className="mt-1 text-[11px] leading-relaxed text-slate-500">{detail}</p>
+                  ) : (
+                    <div className="max-w-3xl mx-auto space-y-5">
+                      {thread.map((entry) => {
+                        if (entry.sender === 'player') {
+                          return (
+                            <div key={entry.id} className="flex justify-end">
+                              <div
+                                dir="auto"
+                                className="max-w-[85%] rounded-2xl rounded-tr-sm bg-white/[0.06] border border-white/10 px-4 py-3 text-sm text-slate-100 leading-relaxed whitespace-pre-wrap"
+                              >
+                                {entry.text}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        const d = entry.directives;
+                        return (
+                          <article
+                            key={entry.id}
+                            className="space-y-3 border-s-2 border-[#dfc088]/45 ps-4 py-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                              <span className="font-medium text-[#dfc088]">
+                                Ikol · {entry.mode ? IKOL_MODE_LABELS[entry.mode].fa : 'هم‌سفر'}
+                                {d?.providerUsed ? ` · ${d.providerUsed}` : ''}
+                              </span>
+                              <span className="font-mono tabular-nums">
+                                {new Date(entry.timestamp).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </div>
+
+                            <div
+                              dir="auto"
+                              className="text-sm sm:text-[15px] text-[#f3eee5] leading-[1.85] whitespace-pre-wrap"
+                            >
+                              {entry.text}
+                            </div>
+
+                            {/* Actionable Choices */}
+                            {d && d.choices.length > 0 && (
+                              <div dir="auto" className="pt-1 space-y-2">
+                                <p className="text-[11px] text-slate-400">
+                                  گزینه‌های پیشنهادی برای ادامه (با کلیک روی میز ست می‌شود):
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  {d.choices.map((choice) => {
+                                    const isApplied = appliedChoiceId === choice.id;
+                                    return (
+                                      <div
+                                        key={choice.id}
+                                        className={cn(
+                                          'rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition-colors',
+                                          isApplied
+                                            ? 'border-[#dfc088]/60 bg-[#dfc088]/10'
+                                            : 'border-white/10 bg-white/[0.03] hover:border-white/25'
+                                        )}
+                                      >
+                                        <div className="space-y-1">
+                                          <p className="text-xs font-semibold text-[#f5e3be] leading-snug">
+                                            {choice.label}
+                                          </p>
+                                          {choice.hint && (
+                                            <p className="text-[11px] text-slate-400 leading-relaxed">
+                                              {choice.hint}
+                                            </p>
+                                          )}
+                                          {(choice.skill || choice.dc) && (
+                                            <p className="text-[10px] font-mono text-[#dfc088]/90 pt-0.5">
+                                              {choice.skill || 'Ability Check'}
+                                              {choice.dc ? ` · DC ${choice.dc}` : ''}
+                                            </p>
+                                          )}
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5 pt-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleApplyChoice(choice, false)}
+                                            className="flex-1 py-1.5 px-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[11px] text-slate-100 cursor-pointer transition-colors whitespace-nowrap"
+                                          >
+                                            {isApplied ? 'اعمال شد' : 'انتخاب'}
+                                          </button>
+                                          {(choice.skill || choice.dc) && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleApplyChoice(choice, true)}
+                                              className="py-1.5 px-2.5 rounded-lg bg-[#dfc088]/20 hover:bg-[#dfc088]/35 text-[11px] text-[#f6e2b7] cursor-pointer transition-colors flex items-center gap-1 whitespace-nowrap"
+                                              title="ست کردن چک و پرتاب تاس"
+                                            >
+                                              <Dices className="w-3 h-3" />
+                                              <span>تاس</span>
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Suggested Check Bar */}
+                            {d?.checkConfig && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs border-t border-white/8">
+                                <span className="text-slate-300">
+                                  چک پیشنهادی:{' '}
+                                  <strong className="text-[#f5e3be] font-medium">
+                                    {d.checkConfig.checkLabel || tableSnapshot.checkLabel}
+                                  </strong>
+                                  {d.checkConfig.dcValue ? ` · DC ${d.checkConfig.dcValue}` : ''}
+                                  {d.checkConfig.advantageMode && d.checkConfig.advantageMode !== 'none'
+                                    ? ` · ${d.checkConfig.advantageMode}`
+                                    : ''}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onExecuteInternalAction({
+                                      type: 'prepare_check',
+                                      payload: d.checkConfig!,
+                                    });
+                                    onClose();
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-[#dfc088]/20 hover:bg-[#dfc088]/32 text-[#f6e2b7] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                                >
+                                  <Dices className="w-3.5 h-3.5" />
+                                  <span>برو روی میز سه‌بعدی</span>
+                                </button>
+                              </div>
+                            )}
+
+                            {/* Suggested Map Pins for Canvas */}
+                            {d && d.mapHooks.length > 0 && (
+                              <div dir="auto" className="flex flex-wrap gap-2 pt-1">
+                                {d.mapHooks.map((hook) => {
+                                  const pinned = pinnedHookTitles[hook.title];
+                                  return (
+                                    <button
+                                      key={hook.title}
+                                      type="button"
+                                      disabled={pinned}
+                                      onClick={() => handleSpawnMapHook(hook)}
+                                      className={cn(
+                                        'px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-1.5 transition-colors cursor-pointer',
+                                        pinned
+                                          ? 'border-emerald-400/30 text-emerald-200 bg-emerald-400/10'
+                                          : 'border-white/12 bg-white/[0.03] hover:border-[#dfc088]/45 text-slate-200'
+                                      )}
+                                      title={hook.notes}
+                                    >
+                                      <MapPin className="w-3 h-3 text-[#dfc088]" />
+                                      <span>{pinned ? `پین شد: ${hook.title}` : `پین نقشه: ${hook.title}`}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </article>
+                        );
+                      })}
+
+                      {streamingPreview && (
+                        <article className="space-y-2 border-s-2 border-[#dfc088]/60 ps-4 py-0.5">
+                          <span className="text-[11px] font-medium text-[#dfc088]">
+                            Ikol · در حال پاسخ...
+                          </span>
+                          <p
+                            dir="auto"
+                            className="text-sm text-[#f3eee5] leading-[1.85] whitespace-pre-wrap"
+                          >
+                            {streamingPreview}
+                          </p>
+                        </article>
+                      )}
+                      <div ref={threadEndRef} />
+                    </div>
+                  )}
+                </div>
+
+                {/* HITL Input-Required Prompt & Composer */}
+                <div className="px-5 sm:px-7 py-4 border-t border-white/10 bg-[#0b0913]/85 space-y-3 shrink-0">
+                  {pausedEquolTask && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[#dfc088]/40 bg-[#dfc088]/10 text-xs">
+                      <span dir="auto" className="text-[#f5e3be] flex-1 min-w-[200px]">
+                        منتظر نتیجه تاس روی میز
+                        {pausedEquolTask.requestedCheck?.checkLabel
+                          ? ` (${pausedEquolTask.requestedCheck.checkLabel}${
+                              pausedEquolTask.requestedCheck.dcValue
+                                ? ` DC ${pausedEquolTask.requestedCheck.dcValue}`
+                                : ''
+                            })`
+                          : ''}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {hasFreshRollForPausedTask ? (
+                          <button
+                            type="button"
+                            onClick={handleResumeWithLastRoll}
+                            disabled={isSending}
+                            className="px-3 py-1.5 rounded-lg bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>ادامه با تاس ({tableSnapshot.lastRoll?.total})</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={onClose}
+                            className="px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-[#f6e2b7] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Dices className="w-3.5 h-3.5" />
+                            <span>پرتاب روی میز سه‌بعدی</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onSetPausedEquolTask(null)}
+                          className="text-slate-400 hover:text-white px-1.5 py-1 cursor-pointer"
+                        >
+                          بستن
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {sendError && (
+                    <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span dir="auto" className="flex-1">{sendError}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-end gap-2.5 max-w-3xl mx-auto">
+                    <textarea
+                      dir="auto"
+                      rows={2}
+                      value={queryText}
+                      onChange={(e) => setQueryText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void sendPrompt();
+                        }
+                      }}
+                      placeholder="از ایکول بپرس: مثلاً ادامه داستان چی بشه؟ یا بین دو راه کدوم منطقی‌تره؟ (Enter برای ارسال)"
+                      className="flex-1 px-4 py-3 rounded-2xl bg-white/[0.045] border border-white/14 focus:border-[#dfc088]/70 text-sm text-slate-100 placeholder:text-slate-500 outline-none resize-none leading-relaxed"
+                    />
+                    {isSending ? (
+                      <button
+                        type="button"
+                        onClick={() => abortRef.current?.abort()}
+                        className="h-11 px-4 rounded-2xl border border-rose-400/45 bg-rose-500/15 text-rose-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <Square className="w-3.5 h-3.5 fill-current" />
+                        <span>توقف</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void sendPrompt()}
+                        disabled={!queryText.trim()}
+                        className="h-11 px-5 rounded-2xl bg-[#dfc088] hover:bg-[#ebd19f] text-[#110d1a] text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shrink-0 whitespace-nowrap"
+                      >
+                        <Send className="w-4 h-4" />
+                        <span>بپرس</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Tab 2: Shared Scene & Deterministic 5e Rules */}
+            {activeTab === 'scene' && (
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-6 hide-scrollbar">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
+                  {/* Left: Shared Scene State Editor */}
+                  <section className="space-y-4">
+                    <div className="border-b border-white/10 pb-2.5 flex items-baseline justify-between">
+                      <h3 className="font-serif text-lg font-medium text-[#f5e3be]">
+                        وضعیت صحنه و کمپین
+                      </h3>
+                      <span className="text-[11px] text-slate-400">هم‌زمان برای ایکول و میز</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <label className="block text-slate-400 mb-1.5">Campaign Title</label>
+                        <input
+                          dir="auto"
+                          type="text"
+                          value={campaignState.campaignTitle}
+                          onChange={(e) => onUpdateCampaignState({ campaignTitle: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/12 focus:border-[#dfc088] text-slate-100 outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1.5">Location</label>
+                        <input
+                          dir="auto"
+                          type="text"
+                          value={campaignState.location}
+                          onChange={(e) => onUpdateCampaignState({ location: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/12 focus:border-[#dfc088] text-slate-100 outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 text-xs">
+                      <span className="block text-slate-400">Scene Tone</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {SCENE_TONES.map((tone) => (
+                          <button
+                            key={tone.id}
+                            type="button"
+                            onClick={() => onUpdateCampaignState({ sceneTone: tone.id })}
+                            className={cn(
+                              'px-3 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap',
+                              campaignState.sceneTone === tone.id
+                                ? 'bg-[#dfc088]/18 border-[#dfc088]/55 text-[#f6e2b7]'
+                                : 'border-white/10 text-slate-400 hover:text-white'
+                            )}
+                          >
+                            {tone.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="text-xs">
+                      <label className="block text-slate-400 mb-1.5">Active NPCs</label>
+                      <input
+                        dir="auto"
+                        type="text"
+                        value={npcInput}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNpcInput(val);
+                          onUpdateCampaignState({
+                            activeNpcs: val
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          });
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/12 focus:border-[#dfc088] text-slate-100 outline-none"
+                      />
+                    </div>
+
+                    <div className="text-xs">
+                      <label className="block text-slate-400 mb-1.5">Current Narrative Beat</label>
+                      <textarea
+                        dir="auto"
+                        rows={3}
+                        value={campaignState.currentBeat}
+                        onChange={(e) => onUpdateCampaignState({ currentBeat: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/12 focus:border-[#dfc088] text-slate-100 outline-none resize-none leading-relaxed"
+                      />
+                    </div>
+
+                    {tableSnapshot.lastRoll?.attestation && (
+                      <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-xs text-slate-300">
+                        <span className="flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                          <span>
+                            Last Roll Attested · {tableSnapshot.lastRoll.total} ({tableSnapshot.lastRoll.attestation.source})
+                          </span>
+                        </span>
+                        <code className="font-mono text-[10px] text-slate-400 truncate max-w-[140px]">
+                          {tableSnapshot.lastRoll.attestation.digest}
+                        </code>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Right: 5e Skills & SRD Lookup */}
+                  <section className="space-y-4">
+                    <div className="border-b border-white/10 pb-2.5 flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-[#dfc088]" />
+                      <h3 className="font-serif text-lg font-medium text-[#f5e3be]">
+                        مهارت‌ها و مرجع سریع D&amp;D 5e
+                      </h3>
+                    </div>
+
+                    <input
+                      dir="auto"
+                      type="text"
+                      value={srdQuery}
+                      onChange={(e) => setSrdQuery(e.target.value)}
+                      placeholder="جستجو در مهارت یا قانون: persuasion, stealth, cover, rest..."
+                      className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/12 focus:border-[#dfc088] text-xs text-slate-100 outline-none"
+                    />
+
+                    {matchedSkills.length > 0 && (
+                      <div className="grid grid-cols-2 gap-1.5 text-xs">
+                        {matchedSkills.map((sk) => (
+                          <button
+                            key={sk.id}
+                            type="button"
+                            onClick={() =>
+                              onExecuteInternalAction({
+                                type: 'prepare_check',
+                                payload: { checkLabel: sk.nameEn },
+                              })
+                            }
+                            className="flex items-center justify-between px-3 py-2 rounded-lg bg-white/[0.03] border border-white/8 hover:border-[#dfc088]/45 text-left cursor-pointer transition-colors"
+                          >
+                            <span className="text-slate-200 truncate">{sk.nameEn}</span>
+                            <span className="font-mono text-[10px] text-[#dfc088] ml-2 shrink-0">
+                              {sk.ability}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="space-y-2.5 pt-1">
+                      {srdMatches.slice(0, 4).map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="pb-2.5 border-b border-white/8 last:border-b-0 space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-serif font-semibold text-[#f5e3be]">
+                              {entry.title}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-500">
+                              {entry.category}
+                            </span>
+                          </div>
+                          <p dir="rtl" className="text-xs text-slate-300 leading-relaxed">
+                            {entry.summaryFa}
+                          </p>
+                          <p className="text-[11px] text-slate-400 leading-relaxed">
+                            {entry.summaryEn}
+                          </p>
                         </div>
                       ))}
                     </div>
                   </section>
+                </div>
+              </div>
+            )}
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                  {/* Left Column: Endpoint + Shared Scene State */}
-                  <div className="space-y-5">
-                    <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-3.5">
-                      <div className="flex items-center justify-between gap-3">
-                        <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
-                          01. Connect to Ikol Agent
-                        </h3>
-                        <button
-                          onClick={() => setShowAdvancedConnection((value) => !value)}
-                          className="rounded-lg border border-white/10 px-2.5 py-1 text-[10px] text-slate-400 transition-colors hover:border-[#dfc088]/35 hover:text-[#f6e2b7]"
-                        >
-                          {showAdvancedConnection ? 'Simple view' : 'Advanced'}
-                        </button>
-                      </div>
-                      <div className="space-y-2.5 text-xs">
+            {/* Tab 3: A2A Provider & Protocol Contract */}
+            {activeTab === 'connections' && (
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-6 space-y-6 hide-scrollbar">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
+                  {/* Left: Mode Toggle + External Federation */}
+                  <section className="space-y-4">
+                    <div className="border-b border-white/10 pb-2.5 flex items-center justify-between">
+                      <h3 className="font-serif text-lg font-medium text-[#f5e3be]">
+                        مسیر اجرای ایجنت A2A
+                      </h3>
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        {builtinMode ? '/a2a (Local / Edge)' : 'External A2A'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfig((prev) => ({
+                            ...prev,
+                            mode: 'builtin',
+                            agentName: 'Ikol Co-DM (ایکول)',
+                          }))
+                        }
+                        className={cn(
+                          'p-3 rounded-xl border text-left transition-colors cursor-pointer space-y-1',
+                          builtinMode
+                            ? 'border-[#dfc088]/60 bg-[#dfc088]/10 text-[#f5e3be]'
+                            : 'border-white/10 bg-white/[0.02] text-slate-300 hover:border-white/25'
+                        )}
+                      >
+                        <p className="font-semibold">Built-in Ikol Co-DM</p>
+                        <p className="text-[11px] text-slate-400">
+                          اجرای مستقیم روی سرور خود اپ و کلادفلر ورکر
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfig((prev) => ({
+                            ...prev,
+                            mode: 'external',
+                          }))
+                        }
+                        className={cn(
+                          'p-3 rounded-xl border text-left transition-colors cursor-pointer space-y-1',
+                          !builtinMode
+                            ? 'border-[#dfc088]/60 bg-[#dfc088]/10 text-[#f5e3be]'
+                            : 'border-white/10 bg-white/[0.02] text-slate-300 hover:border-white/25'
+                        )}
+                      >
+                        <p className="font-semibold">External A2A Agent</p>
+                        <p className="text-[11px] text-slate-400">
+                          اتصال به ورکر یا سرور A2A دلخواه
+                        </p>
+                      </button>
+                    </div>
+
+                    {!builtinMode && (
+                      <div className="space-y-3 pt-1 text-xs">
                         <div>
-                          <label className="block text-slate-400 mb-1">Ikol Base URL</label>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">External Agent Base URL</label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfig((prev) => ({
+                                  ...prev,
+                                  baseUrl: 'https://ikol.mahankenway.workers.dev',
+                                  rpcEndpoint: 'https://ikol.mahankenway.workers.dev/a2a',
+                                }))
+                              }
+                              className="text-[11px] text-[#dfc088] hover:underline flex items-center gap-1 cursor-pointer"
+                            >
+                              <Globe className="w-3 h-3" />
+                              <span>ikol.mahankenway.workers.dev</span>
+                            </button>
+                          </div>
                           <input
                             type="url"
                             value={config.baseUrl}
                             onChange={(e) =>
                               setConfig((prev) => ({ ...prev, baseUrl: e.target.value }))
                             }
-                            placeholder="https://your-equol-host.example.com"
-                            className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 font-mono text-xs outline-none"
+                            placeholder="https://your-a2a-worker.workers.dev"
+                            className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/14 focus:border-[#dfc088] text-slate-100 font-mono outline-none"
                           />
                         </div>
 
-                        {showAdvancedConnection && (
-                          <div className="space-y-2.5 rounded-xl border border-white/8 bg-black/15 p-2.5">
-                            <div>
-                              <label className="block text-slate-400 mb-1">
-                                JSON-RPC Endpoint (auto-filled by discovery or custom)
-                              </label>
-                              <input
-                                type="url"
-                                value={config.rpcEndpoint || ''}
-                                onChange={(e) =>
-                                  setConfig((prev) => ({ ...prev, rpcEndpoint: e.target.value }))
-                                }
-                                placeholder="https://your-equol-host.example.com/a2a"
-                                className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 font-mono text-xs outline-none"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-slate-400 mb-1">
-                                Bearer Token (optional, kept local in browser)
-                              </label>
-                              <input
-                                type="password"
-                                value={config.authToken || ''}
-                                onChange={(e) =>
-                                  setConfig((prev) => ({ ...prev, authToken: e.target.value }))
-                                }
-                                placeholder="Optional authentication token"
-                                className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 font-mono text-xs outline-none"
-                              />
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-2 gap-2 pt-1">
-                          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={config.includeTableContext}
-                              onChange={(e) =>
-                                setConfig((prev) => ({
-                                  ...prev,
-                                  includeTableContext: e.target.checked,
-                                }))
-                              }
-                              className="accent-[#dfc088]"
-                            />
-                            <span>Attach Tabletop State</span>
-                          </label>
-                          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={config.includeRecentHistory}
-                              onChange={(e) =>
-                                setConfig((prev) => ({
-                                  ...prev,
-                                  includeRecentHistory: e.target.checked,
-                                }))
-                              }
-                              className="accent-[#dfc088]"
-                            />
-                            <span>Include Roll History</span>
-                          </label>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 pt-1">
-                          <span className="text-slate-400">Language Hint</span>
-                          <div className="flex items-center gap-1">
-                            {(['fa', 'en', 'bilingual'] as const).map((lang) => (
-                              <button
-                                key={lang}
-                                onClick={() =>
-                                  setConfig((prev) => ({ ...prev, preferredLanguage: lang }))
-                                }
-                                className={cn(
-                                  'px-2.5 py-1 rounded-lg border text-[11px] font-mono uppercase cursor-pointer whitespace-nowrap',
-                                  config.preferredLanguage === lang
-                                    ? 'bg-[#c9a461]/22 border-[#dfc088]/60 text-[#f6e2b7]'
-                                    : 'border-white/10 text-slate-400 hover:text-white'
-                                )}
-                              >
-                                {lang}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        onClick={handleDiscover}
-                        disabled={isDiscovering}
-                        className="w-full py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/16 border border-[#dfc088]/45 text-xs font-sans font-medium text-[#f6e2b7] flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                      >
-                        <Compass className="w-4 h-4" />
-                        {isDiscovering ? 'Discovering Agent Card...' : 'Discover Ikol Agent Card'}
-                      </button>
-
-                      {discoveryError && (
-                        <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200">
-                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                          <span>{discoveryError}</span>
-                        </div>
-                      )}
-
-                      {discoveredCard && (
-                        <div className="pt-3 border-t border-white/10 space-y-1.5 text-xs">
-                          <div className="flex items-center justify-between gap-2 text-emerald-300 font-semibold">
-                            <span className="flex items-center gap-1.5 truncate">
-                              <CheckCircle2 className="w-4 h-4 shrink-0" />
-                              {discoveredCard.name}
-                            </span>
-                            <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                              v{discoveredCard.version}
-                            </span>
-                          </div>
-                          <p className="text-slate-300 leading-relaxed">{discoveredCard.description}</p>
-                          {discoveredUrl && (
-                            <p className="text-[11px] font-mono text-slate-400 truncate">
-                              {discoveredUrl}
-                            </p>
-                          )}
-                          {discoveredCard.skills?.length > 0 && (
-                            <p className="text-[11px] font-mono text-emerald-300/90">
-                              Skills: {discoveredCard.skills.map((s) => s.id).join(' · ')}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </section>
-
-                    {/* Single Shared Campaign / Scene State */}
-                    <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
-                          02. Shared Scene &amp; Story Context
-                        </h3>
-                        <span className="text-[11px] text-slate-400">Synced to Ikol</span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                         <div>
-                          <label className="block text-slate-400 mb-1">Campaign Title</label>
+                          <label className="block text-slate-400 mb-1">JSON-RPC Endpoint</label>
                           <input
-                            type="text"
-                            value={campaignState.campaignTitle}
+                            type="url"
+                            value={config.rpcEndpoint || ''}
                             onChange={(e) =>
-                              onUpdateCampaignState({ campaignTitle: e.target.value })
+                              setConfig((prev) => ({ ...prev, rpcEndpoint: e.target.value }))
                             }
-                            className="w-full px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 outline-none"
+                            placeholder="https://your-a2a-worker.workers.dev/a2a"
+                            className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/14 focus:border-[#dfc088] text-slate-100 font-mono outline-none"
                           />
                         </div>
+
                         <div>
-                          <label className="block text-slate-400 mb-1">Scene Location</label>
+                          <label className="block text-slate-400 mb-1">Bearer Token (Optional)</label>
                           <input
-                            type="text"
-                            value={campaignState.location}
-                            onChange={(e) => onUpdateCampaignState({ location: e.target.value })}
-                            className="w-full px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 outline-none"
+                            type="password"
+                            value={config.authToken || ''}
+                            onChange={(e) =>
+                              setConfig((prev) => ({ ...prev, authToken: e.target.value }))
+                            }
+                            placeholder="Optional token stored locally in browser"
+                            className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/14 focus:border-[#dfc088] text-slate-100 font-mono outline-none"
                           />
                         </div>
-                      </div>
 
-                      <div className="space-y-1.5 text-xs">
-                        <span className="block text-slate-400">Scene Tone</span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {SCENE_TONES.map((tone) => (
-                            <button
-                              key={tone.id}
-                              onClick={() => onUpdateCampaignState({ sceneTone: tone.id })}
-                              className={cn(
-                                'px-2.5 py-1 rounded-lg border text-[11px] transition-colors cursor-pointer whitespace-nowrap',
-                                campaignState.sceneTone === tone.id
-                                  ? 'bg-[#c9a461]/22 border-[#dfc088]/60 text-[#f6e2b7]'
-                                  : 'border-white/10 text-slate-400 hover:text-white'
-                              )}
-                            >
-                              {tone.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="text-xs">
-                        <label className="block text-slate-400 mb-1">
-                          Active NPCs (comma-separated)
-                        </label>
-                        <input
-                          type="text"
-                          value={npcInput}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setNpcInput(val);
-                            onUpdateCampaignState({
-                              activeNpcs: val
-                                .split(',')
-                                .map((s) => s.trim())
-                                .filter(Boolean),
-                            });
-                          }}
-                          className="w-full px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 outline-none"
-                        />
-                      </div>
-
-                      <div className="text-xs">
-                        <label className="block text-slate-400 mb-1">Current Narrative Beat</label>
-                        <textarea
-                          rows={2}
-                          value={campaignState.currentBeat}
-                          onChange={(e) =>
-                            onUpdateCampaignState({ currentBeat: e.target.value })
-                          }
-                          className="w-full px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-slate-100 outline-none resize-none"
-                        />
-                      </div>
-                    </section>
-                  </div>
-
-                  {/* Right Column: Multi-Turn Thread, Streaming & HITL Roll Handoff */}
-                  <div className="space-y-4">
-                    <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
-                            03. Multi-Turn D&amp;D &amp; Story Session
-                          </h3>
-                          <p className="text-[11px] font-mono text-slate-400 tabular-nums">
-                            contextId: {contextId.slice(0, 12)}…
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <div className="flex items-center p-0.5 rounded-lg bg-black/50 border border-white/10 text-[11px]">
-                            <button
-                              onClick={() =>
-                                setConfig((prev) => ({ ...prev, useStreaming: true }))
-                              }
-                              className={cn(
-                                'px-2.5 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap',
-                                config.useStreaming
-                                  ? 'bg-[#c9a461]/25 text-[#f6e2b7]'
-                                  : 'text-slate-400 hover:text-white'
-                              )}
-                            >
-                              Stream
-                            </button>
-                            <button
-                              onClick={() =>
-                                setConfig((prev) => ({ ...prev, useStreaming: false }))
-                              }
-                              className={cn(
-                                'px-2.5 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap',
-                                !config.useStreaming
-                                  ? 'bg-[#c9a461]/25 text-[#f6e2b7]'
-                                  : 'text-slate-400 hover:text-white'
-                              )}
-                            >
-                              Blocking
-                            </button>
-                          </div>
-
-                          <button
-                            onClick={handleResetThread}
-                            className="p-1.5 rounded-lg border border-white/10 text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
-                            title="Reset conversation context"
-                            aria-label="Reset conversation context"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* HITL Input-Required Prompt Banner */}
-                      {pausedEquolTask && (
-                        <div className="p-3 rounded-xl bg-[#c9a461]/12 border border-[#dfc088]/45 space-y-2 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-[#f6e2b7]">
-                              Input Required · Ikol Requests Tabletop Roll
-                            </span>
-                            <span className="font-mono text-[11px] text-slate-400">
-                              task: {pausedEquolTask.taskId.slice(0, 8)}
-                            </span>
-                          </div>
-                          <p className="text-slate-200">{pausedEquolTask.promptText}</p>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {hasFreshRollForPausedTask ? (
-                              <button
-                                onClick={handleResumeWithLastRoll}
-                                disabled={isSending}
-                                className="px-3 py-1.5 rounded-lg bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                              >
-                                <Send className="w-3.5 h-3.5" />
-                                Resume with Roll ({tableSnapshot.lastRoll?.total})
-                              </button>
-                            ) : (
-                              <button
-                                onClick={onClose}
-                                className="px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 border border-[#dfc088]/50 text-[#f6e2b7] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                              >
-                                <Dices className="w-3.5 h-3.5" />
-                                Roll on 3D Table
-                              </button>
-                            )}
-                            <button
-                              onClick={() => onSetPausedEquolTask(null)}
-                              className="px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
-                            >
-                              Dismiss
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Domain Pills */}
-                      <div className="flex flex-wrap gap-1.5">
-                        {QUESTION_DOMAINS.map((d) => (
-                          <button
-                            key={d.id}
-                            onClick={() => setDomain(d.id)}
-                            className={cn(
-                              'px-2.5 py-1 rounded-lg text-[11px] border transition-colors cursor-pointer whitespace-nowrap',
-                              domain === d.id
-                                ? 'bg-[#c9a461]/22 border-[#dfc088]/60 text-[#f6e2b7]'
-                                : 'border-white/10 text-slate-400 hover:text-white'
-                            )}
-                          >
-                            {d.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {/* Multi-Turn History / Empty State */}
-                      <div className="max-h-56 overflow-y-auto space-y-2.5 pr-1 hide-scrollbar border-y border-white/8 py-3">
-                        {thread.length === 0 && !streamingPreview ? (
-                          <p className="text-xs text-slate-400 text-center py-6">
-                            No messages yet in this A2A context. Send a D&amp;D rule or narrative prompt below.
-                          </p>
-                        ) : (
-                          thread.map((entry) => (
-                            <div
-                              key={entry.id}
-                              className={cn(
-                                'p-3 rounded-xl text-xs space-y-1',
-                                entry.sender === 'player'
-                                  ? 'bg-white/[0.05] text-slate-200 ml-6'
-                                  : 'bg-[#0c0a16] border border-[#c9a461]/25 text-slate-100 mr-6'
-                              )}
-                            >
-                              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                                <span className="font-medium text-[#dfc088]">
-                                  {entry.sender === 'player' ? 'Tabletop Query' : config.agentName}
-                                  {entry.domain ? ` · ${entry.domain}` : ''}
-                                  {entry.taskState ? ` · ${entry.taskState}` : ''}
-                                </span>
-                                <span className="font-mono tabular-nums">
-                                  {new Date(entry.timestamp).toLocaleTimeString([], {
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })}
-                                </span>
-                              </div>
-                              <p className="whitespace-pre-wrap leading-relaxed">{entry.text}</p>
-                            </div>
-                          ))
-                        )}
-
-                        {streamingPreview && (
-                          <div className="p-3 rounded-xl bg-[#0c0a16] border border-[#dfc088]/40 text-xs text-slate-100 mr-6 space-y-1">
-                            <span className="text-[11px] font-mono text-[#dfc088]">
-                              {config.agentName} · {streamingState || 'working'}
-                            </span>
-                            <p className="whitespace-pre-wrap leading-relaxed">{streamingPreview}</p>
-                          </div>
-                        )}
-                      </div>
-
-                      <textarea
-                        rows={3}
-                        value={testQuery}
-                        onChange={(e) => setTestQuery(e.target.value)}
-                        placeholder="Ask Ikol a D&D 5e rule or storytelling question..."
-                        className="w-full p-3 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-sm text-slate-100 outline-none resize-none"
-                      />
-
-                      <div className="flex items-center gap-2">
                         <button
-                          onClick={handleSendToEquol}
-                          disabled={isSending || !testQuery.trim()}
-                          className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-b from-[#dfc088]/30 to-[#9c7a3c]/25 border border-[#dfc088]/60 hover:border-[#f5e2ba] text-xs font-sans font-semibold text-[#f6e2b7] flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                          type="button"
+                          onClick={handleDiscover}
+                          disabled={isDiscovering}
+                          className="w-full py-2.5 px-4 rounded-xl border border-[#dfc088]/45 bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#f6e2b7] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                         >
-                          <Send className="w-4 h-4" />
-                          {isSending
-                            ? config.useStreaming
-                              ? 'Streaming via message/stream...'
-                              : 'Sending via message/send...'
-                            : config.useStreaming
-                            ? 'Send via A2A Stream'
-                            : 'Send via A2A Blocking'}
+                          <Compass className="w-4 h-4" />
+                          <span>{isDiscovering ? 'Discovering...' : 'Discover External Agent Card'}</span>
                         </button>
-                        {isSending && (
-                          <button
-                            onClick={() => abortRef.current?.abort()}
-                            className="py-2.5 px-3 rounded-xl border border-rose-500/40 text-xs text-rose-200 hover:bg-rose-950/40 cursor-pointer whitespace-nowrap"
-                          >
-                            Cancel
-                          </button>
+
+                        {discoveryError && (
+                          <p className="text-xs text-rose-300">{discoveryError}</p>
+                        )}
+
+                        {discoveredCard && (
+                          <div className="pt-2 border-t border-white/10 space-y-1 text-xs">
+                            <p className="text-emerald-300 font-medium">{discoveredCard.name}</p>
+                            <p className="text-slate-400">{discoveredCard.description}</p>
+                            {discoveredUrl && (
+                              <p className="font-mono text-[11px] text-slate-500 truncate">
+                                {discoveredUrl}
+                              </p>
+                            )}
+                          </div>
                         )}
                       </div>
+                    )}
 
-                      {sendError && (
-                        <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200">
-                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                          <span>{sendError}</span>
-                        </div>
-                      )}
+                    <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.includeTableContext}
+                          onChange={(e) =>
+                            setConfig((prev) => ({ ...prev, includeTableContext: e.target.checked }))
+                          }
+                          className="accent-[#dfc088]"
+                        />
+                        <span>ارسال وضعیت میز و نقشه</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.useStreaming !== false}
+                          onChange={(e) =>
+                            setConfig((prev) => ({ ...prev, useStreaming: e.target.checked }))
+                          }
+                          className="accent-[#dfc088]"
+                        />
+                        <span>A2A Streaming (SSE)</span>
+                      </label>
+                    </div>
+                  </section>
 
-                      {dispatchResult && (
-                        <div className="space-y-2 pt-1">
-                          <div className="flex items-center justify-between text-xs text-emerald-300">
-                            <span>
-                              Last Task: {dispatchResult.task?.status?.state || 'received'}
-                            </span>
-                            <button
-                              onClick={() =>
-                                copyText(
-                                  'equol-response',
-                                  JSON.stringify(dispatchResult.response, null, 2)
-                                )
-                              }
-                              className="flex items-center gap-1 text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
-                            >
-                              {copiedKey === 'equol-response' ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                              <span>Copy Raw JSON</span>
-                            </button>
-                          </div>
-                          <pre className="max-h-40 overflow-auto p-3 rounded-xl bg-[#07060e] border border-white/10 text-[11px] font-mono text-slate-300">
-                            {JSON.stringify(dispatchResult.response, null, 2)}
-                          </pre>
-                        </div>
-                      )}
-                    </section>
-                  </div>
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'internal' && (
-                <div className="space-y-5">
-                  {/* Agent Card Discovery + Extensions */}
-                  <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
-                          Arcane Dice Internal Agent (ایجنت درونی)
-                        </h3>
-                        <p className="text-xs text-slate-400">
-                          Exposes live D&amp;D context, roll triggers, scene sync, and 18-skill SRD lookups over A2A v1.0 &amp; v0.3.
-                        </p>
-                      </div>
+                  {/* Right: Local Agent Card & Live Snapshot Inspector */}
+                  <section className="space-y-4">
+                    <div className="border-b border-white/10 pb-2.5 flex items-center justify-between gap-2">
+                      <h3 className="font-serif text-lg font-medium text-[#f5e3be]">
+                        قرارداد و دیسکاوری میز ({agentCard.version})
+                      </h3>
                       <button
-                        onClick={() =>
-                          copyText('card-url', `${originUrl}/.well-known/agent-card.json`)
-                        }
-                        className="px-3 py-1.5 rounded-xl bg-black/50 border border-[#c9a461]/30 text-xs font-mono text-[#f6e2b7] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        type="button"
+                        onClick={() => copyText('card-url', `${originUrl}/.well-known/agent-card.json`)}
+                        className="text-xs font-mono text-[#dfc088] hover:underline flex items-center gap-1 cursor-pointer"
                       >
                         {copiedKey === 'card-url' ? (
                           <Check className="w-3.5 h-3.5 text-emerald-400" />
                         ) : (
                           <Copy className="w-3.5 h-3.5" />
                         )}
-                        <span>/.well-known/agent-card.json</span>
+                        <span>agent-card.json</span>
                       </button>
                     </div>
 
-                    {agentCard.capabilities.extensions && (
-                      <div className="pt-2 border-t border-white/8 space-y-1.5 text-xs">
-                        <span className="font-medium text-slate-300 block">
-                          Declared A2A Protocol Extensions
-                        </span>
-                        <div className="space-y-1">
-                          {agentCard.capabilities.extensions.map((ext) => (
-                            <div
-                              key={ext.uri}
-                              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-[11px] py-1"
-                            >
-                              <code className="font-mono text-[#dfc088]">{ext.uri}</code>
-                              <span className="text-slate-400">{ext.description}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2 border-t border-white/8">
+                    <div className="space-y-1.5 text-xs text-slate-300">
                       {agentCard.skills.map((skill) => (
                         <div
                           key={skill.id}
-                          className="p-3 rounded-xl bg-black/45 border border-white/8 space-y-1"
+                          className="flex items-baseline justify-between gap-3 py-1 border-b border-white/6 last:border-b-0"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-serif font-semibold text-[#f3dfb6] truncate">
-                              {skill.name}
-                            </span>
-                            <span className="text-[10px] font-mono text-[#dfc088]/80 shrink-0">
-                              {skill.id}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-400 leading-relaxed">
-                            {skill.description}
-                          </p>
+                          <span className="font-medium text-[#f5e3be]">{skill.name}</span>
+                          <code className="font-mono text-[10px] text-slate-500 shrink-0">
+                            {skill.id}
+                          </code>
                         </div>
                       ))}
                     </div>
-                  </section>
 
-                  {/* Snapshot + Attestation & Deterministic 5e Engine */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-                    <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h4 className="font-serif text-sm font-semibold text-[#f3dfb6]">
-                          Live Snapshot &amp; Roll Attestation
-                        </h4>
+                    <div className="space-y-2 pt-2">
+                      <div className="flex items-center justify-between text-xs text-slate-400">
+                        <span>Outbound A2A Payload Preview</span>
                         <button
+                          type="button"
                           onClick={() =>
-                            copyText('snapshot', JSON.stringify(tableSnapshot, null, 2))
+                            copyText(
+                              'payload-json',
+                              JSON.stringify(dispatchResult?.response || sampleEnvelope, null, 2)
+                            )
                           }
-                          className="text-xs font-mono text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          className="flex items-center gap-1 hover:text-white cursor-pointer"
                         >
-                          {copiedKey === 'snapshot' ? (
+                          {copiedKey === 'payload-json' ? (
                             <Check className="w-3.5 h-3.5 text-emerald-400" />
                           ) : (
                             <Copy className="w-3.5 h-3.5" />
@@ -1101,203 +1351,14 @@ export default function A2ABridgeModal({
                           <span>Copy JSON</span>
                         </button>
                       </div>
-
-                      {tableSnapshot.lastRoll?.attestation && (
-                        <div className="p-2.5 rounded-xl bg-emerald-950/25 border border-emerald-500/30 text-[11px] space-y-1">
-                          <div className="flex items-center gap-1.5 text-emerald-300 font-medium">
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>
-                              Attested Roll · {tableSnapshot.lastRoll.attestation.source} ·{' '}
-                              {tableSnapshot.lastRoll.attestation.algorithm}
-                            </span>
-                          </div>
-                          <p className="font-mono text-slate-400 truncate">
-                            {tableSnapshot.lastRoll.attestation.digest}
-                          </p>
-                        </div>
-                      )}
-
-                      <pre className="max-h-56 overflow-auto p-3 rounded-xl bg-[#07060e] border border-white/10 text-[11px] font-mono text-slate-300">
-                        {JSON.stringify(tableSnapshot, null, 2)}
+                      <pre className="max-h-52 overflow-auto p-3 rounded-xl bg-black/45 border border-white/10 text-[11px] font-mono text-slate-300">
+                        {JSON.stringify(dispatchResult?.response || sampleEnvelope, null, 2)}
                       </pre>
-
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          onClick={() => {
-                            const res = onExecuteInternalAction({
-                              type: 'prepare_check',
-                              payload: {
-                                checkLabel: 'Persuasion',
-                                dcValue: 18,
-                                dcEnabled: true,
-                                diceType: 'd20',
-                                advantageMode: 'advantage',
-                                isGuidanceActive: true,
-                              },
-                            });
-                            setInternalTestLog(JSON.stringify(res, null, 2));
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/15 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
-                        >
-                          Test: Persuasion DC 18 + Adv
-                        </button>
-                        <button
-                          onClick={() => {
-                            const res = onExecuteInternalAction({
-                              type: 'update_scene',
-                              payload: {
-                                location: 'Moonrise Towers — Audience Chamber',
-                                sceneTone: 'combat',
-                                activeNpcs: ['Ketheric Thorm', 'Isobel'],
-                                appendBeat: 'Initiative tension rising before the altar.',
-                              },
-                            });
-                            setInternalTestLog(JSON.stringify(res, null, 2));
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/15 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
-                        >
-                          Test: Sync Combat Scene
-                        </button>
-                        <button
-                          onClick={() => {
-                            const res = onExecuteInternalAction({
-                              type: 'trigger_roll',
-                              payload: { diceType: 'd20', count: 1 },
-                            });
-                            setInternalTestLog(JSON.stringify(res, null, 2));
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/15 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
-                        >
-                          Test: Roll 1d20
-                        </button>
-                      </div>
-                      {internalTestLog && (
-                        <pre className="p-2.5 rounded-xl bg-black/50 border border-emerald-500/30 text-[11px] font-mono text-emerald-200 overflow-auto max-h-36">
-                          {internalTestLog}
-                        </pre>
-                      )}
-                    </section>
-
-                    {/* Deterministic 5e 18-Skill + SRD Engine */}
-                    <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-3">
-                      <div className="flex items-center gap-2">
-                        <BookOpen className="w-4 h-4 text-[#dfc088]" />
-                        <h4 className="font-serif text-sm font-semibold text-[#f3dfb6]">
-                          Deterministic 5e SRD &amp; 18-Skill Engine
-                        </h4>
-                      </div>
-                      <input
-                        type="text"
-                        value={srdQuery}
-                        onChange={(e) => setSrdQuery(e.target.value)}
-                        placeholder="Search skill or rule: persuasion, arcana, cover, rest, prone..."
-                        className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 focus:border-[#dfc088] text-xs text-slate-100 outline-none"
-                      />
-
-                      {matchedSkills.length > 0 && (
-                        <div className="space-y-1 border-b border-white/8 pb-2.5">
-                          <span className="text-[11px] text-slate-400">5e Skill Mapping</span>
-                          <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                            {matchedSkills.map((sk) => (
-                              <button
-                                key={sk.id}
-                                onClick={() =>
-                                  onExecuteInternalAction({
-                                    type: 'prepare_check',
-                                    payload: { checkLabel: sk.nameEn },
-                                  })
-                                }
-                                className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-black/45 border border-white/8 hover:border-[#dfc088]/45 text-left cursor-pointer"
-                                title="Apply skill label to tabletop"
-                              >
-                                <span className="text-slate-200 truncate">{sk.nameEn}</span>
-                                <span className="font-mono text-[#dfc088] ml-2 shrink-0">
-                                  {sk.ability}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="space-y-2 max-h-56 overflow-y-auto pr-1 hide-scrollbar">
-                        {srdMatches.map((entry) => (
-                          <div
-                            key={entry.id}
-                            className="p-3 rounded-xl bg-black/45 border border-white/8 space-y-1"
-                          >
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-serif font-semibold text-[#f3dfb6]">
-                                {entry.title}
-                              </span>
-                              <span className="text-[10px] font-mono text-slate-400">
-                                {entry.category}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-slate-300 leading-relaxed">
-                              {entry.summaryFa}
-                            </p>
-                            <p className="text-[11px] text-slate-400 leading-relaxed">
-                              {entry.summaryEn}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'contract' && (
-                <div className="space-y-4">
-                  <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="font-serif text-base font-semibold text-[#f3dfb6]">
-                          Ikol Outbound A2A Request Envelope
-                        </h3>
-                        <p className="text-xs text-slate-400">
-                          Includes shared campaign state, SHA-256 roll attestation, resolved 5e skill metadata, and streaming/HITL extension declarations.
-                        </p>
-                      </div>
-                      <button
-                        onClick={() =>
-                          copyText(
-                            'contract-json',
-                            JSON.stringify(sampleEquolRequestEnvelope, null, 2)
-                          )
-                        }
-                        className="px-3 py-1.5 rounded-xl bg-black/50 border border-[#c9a461]/30 text-xs font-mono text-[#f6e2b7] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                      >
-                        {copiedKey === 'contract-json' ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>Copy Envelope</span>
-                      </button>
                     </div>
-
-                    <pre className="max-h-72 overflow-auto p-3.5 rounded-xl bg-[#07060e] border border-white/10 text-[11px] font-mono text-slate-300">
-                      {JSON.stringify(sampleEquolRequestEnvelope, null, 2)}
-                    </pre>
-                  </section>
-
-                  <section className="bg-black/35 border border-white/10 rounded-2xl p-4 space-y-2 text-xs text-slate-300">
-                    <h4 className="font-serif text-sm font-semibold text-[#f3dfb6]">
-                      Bidirectional Actions &amp; HITL Resumption Contract
-                    </h4>
-                    <ul className="space-y-1 font-mono text-[11px] text-slate-300">
-                      <li>• Discovery: GET {originUrl}/.well-known/agent-card.json</li>
-                      <li>• JSON-RPC 2.0: POST {originUrl}/a2a (message/send, message/stream, tasks/get, tasks/list, tasks/cancel)</li>
-                      <li>• Inbound Actions: prepare_check · trigger_roll · update_scene · lookup_srd_rule · get_context</li>
-                      <li>• HITL Flow: Equol returns status.state=&quot;input-required&quot; -&gt; player rolls 3D die -&gt; Arcane Dice resumes same taskId + contextId with attested roll DataPart</li>
-                      <li>• Browser Bridges: window.__ARCANE_INTERNAL_AGENT__ · BroadcastChannel(&quot;arcane-dice-a2a&quot;) · CustomEvent(&quot;arcane:a2a:request&quot;)</li>
-                    </ul>
                   </section>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </motion.div>
         </div>
       )}

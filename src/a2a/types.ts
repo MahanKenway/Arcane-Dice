@@ -192,6 +192,7 @@ export interface A2AJsonRpcResponse<T = unknown> {
 }
 
 export interface EquolConnectionConfig {
+  mode?: 'builtin' | 'external';
   agentName: string;
   baseUrl: string;
   rpcEndpoint?: string;

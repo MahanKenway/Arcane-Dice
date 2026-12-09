@@ -26,6 +26,8 @@ import {
   type DndQuestionDomain,
   type DndTableSnapshot,
   type EquolTaskDirectives,
+  type IkolCoDmMode,
+  type IkolMapHookSuggestion,
   type InternalAgentAction,
   type UpdateScenePayload,
 } from './dndSchema';
@@ -36,6 +38,7 @@ export interface InternalAgentBridgeHandlers {
   onPrepareCheck: (payload: Extract<InternalAgentAction, { type: 'prepare_check' }>['payload']) => void;
   onTriggerRoll: (payload?: Extract<InternalAgentAction, { type: 'trigger_roll' }>['payload']) => void;
   onUpdateScene: (payload: UpdateScenePayload) => void;
+  onSpawnPin?: (hook: IkolMapHookSuggestion) => void;
 }
 
 export interface EquolDispatchResult {
@@ -64,8 +67,20 @@ export function loadEquolConfig(): EquolConnectionConfig {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
+        const inferredMode =
+          parsed.mode === 'external'
+            ? 'external'
+            : parsed.mode === 'builtin'
+            ? 'builtin'
+            : parsed.baseUrl && String(parsed.baseUrl).trim()
+            ? 'external'
+            : 'builtin';
         return {
-          agentName: typeof parsed.agentName === 'string' ? parsed.agentName : 'Equol (ایکول)',
+          mode: inferredMode,
+          agentName:
+            typeof parsed.agentName === 'string' && parsed.agentName.trim()
+              ? parsed.agentName
+              : 'Ikol Co-DM (ایکول)',
           baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
           rpcEndpoint: typeof parsed.rpcEndpoint === 'string' ? parsed.rpcEndpoint : '',
           authToken: typeof parsed.authToken === 'string' ? parsed.authToken : '',
@@ -84,7 +99,8 @@ export function loadEquolConfig(): EquolConnectionConfig {
   }
 
   return {
-    agentName: 'Equol (ایکول)',
+    mode: 'builtin',
+    agentName: 'Ikol Co-DM (ایکول)',
     baseUrl: '',
     rpcEndpoint: '',
     authToken: '',
@@ -266,7 +282,16 @@ export function extractResponseFromA2ATask(payload: unknown): {
   };
 }
 
+export function isBuiltinIkolMode(config: EquolConnectionConfig): boolean {
+  if (config.mode === 'builtin') return true;
+  if (config.mode === 'external') return false;
+  return !config.baseUrl.trim() && !config.rpcEndpoint?.trim();
+}
+
 export function resolveEquolEndpointUrl(config: EquolConnectionConfig): string {
+  if (isBuiltinIkolMode(config)) {
+    return typeof window !== 'undefined' ? `${window.location.origin}/a2a` : '/a2a';
+  }
   return (
     config.rpcEndpoint?.trim() ||
     (config.baseUrl.trim() ? `${config.baseUrl.trim().replace(/\/$/, '')}/a2a` : '')
@@ -311,9 +336,10 @@ async function dispatchA2AMessageBlocking(params: {
   config: EquolConnectionConfig;
   message: A2AMessage;
 }): Promise<EquolDispatchResult> {
+  const builtin = isBuiltinIkolMode(params.config);
   const endpointUrl = resolveEquolEndpointUrl(params.config);
   if (!endpointUrl) {
-    throw new Error('Equol endpoint URL is not configured.');
+    throw new Error('Ikol endpoint URL is not configured.');
   }
 
   const requestEnvelope: A2AJsonRpcRequest = {
@@ -329,22 +355,32 @@ async function dispatchA2AMessageBlocking(params: {
     },
   };
 
-  const res = await fetch('/api/a2a/equol/send', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      endpointUrl,
-      authToken: params.config.authToken,
-      payload: requestEnvelope,
-    }),
-  });
+  const res = builtin
+    ? await fetch('/a2a', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'A2A-Version': '1.0',
+        },
+        body: JSON.stringify(requestEnvelope),
+      })
+    : await fetch('/api/a2a/equol/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          endpointUrl,
+          authToken: params.config.authToken,
+          payload: requestEnvelope,
+        }),
+      });
 
   const response = await res.json();
   if (!res.ok) {
-    throw new Error(response?.error?.message || response?.error || `Equol A2A call failed (${res.status})`);
+    throw new Error(response?.error?.message || response?.error || `Ikol A2A call failed (${res.status})`);
   }
   if (response?.error) {
-    throw new Error(response.error.message || 'Equol returned a JSON-RPC error.');
+    throw new Error(response.error.message || 'Ikol returned a JSON-RPC error.');
   }
 
   const extracted = extractResponseFromA2ATask(response);
@@ -367,9 +403,10 @@ async function dispatchA2AMessageStream(params: {
   onProgress?: (progress: EquolStreamProgress) => void;
   signal?: AbortSignal;
 }): Promise<EquolDispatchResult> {
+  const builtin = isBuiltinIkolMode(params.config);
   const endpointUrl = resolveEquolEndpointUrl(params.config);
   if (!endpointUrl) {
-    throw new Error('Equol endpoint URL is not configured.');
+    throw new Error('Ikol endpoint URL is not configured.');
   }
 
   const requestEnvelope: A2AJsonRpcRequest = {
@@ -385,21 +422,32 @@ async function dispatchA2AMessageStream(params: {
     },
   };
 
-  const res = await fetch('/api/a2a/equol/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      endpointUrl,
-      authToken: params.config.authToken,
-      payload: requestEnvelope,
-    }),
-    signal: params.signal,
-  });
+  const res = builtin
+    ? await fetch('/a2a', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream, application/json',
+          'A2A-Version': '1.0',
+        },
+        body: JSON.stringify(requestEnvelope),
+        signal: params.signal,
+      })
+    : await fetch('/api/a2a/equol/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          endpointUrl,
+          authToken: params.config.authToken,
+          payload: requestEnvelope,
+        }),
+        signal: params.signal,
+      });
 
   if (!res.ok) {
     const errPayload = await res.json().catch(() => ({}));
     throw new Error(
-      errPayload?.error?.message || errPayload?.error || `Equol A2A stream failed (${res.status})`
+      errPayload?.error?.message || errPayload?.error || `Ikol A2A stream failed (${res.status})`
     );
   }
 
@@ -567,6 +615,7 @@ export async function sendQueryToEquol(params: {
   config: EquolConnectionConfig;
   userQuery: string;
   domain: DndQuestionDomain;
+  mode?: IkolCoDmMode;
   snapshot: DndTableSnapshot | null;
   contextId?: string;
   taskId?: string;
@@ -576,6 +625,7 @@ export async function sendQueryToEquol(params: {
   const message = createEquolA2AMessage({
     userQuery: params.userQuery,
     domain: params.domain,
+    mode: params.mode,
     preferredLanguage: params.config.preferredLanguage || 'fa',
     snapshot: params.snapshot,
     includeTableContext: params.config.includeTableContext,
@@ -694,6 +744,12 @@ export class ArcaneTableInternalAgent {
           ok: true,
           skill: resolveDndSkill(action.payload.query),
           matches: lookupSrdRules(action.payload.query),
+        };
+      case 'spawn_pin':
+        this.handlers.onSpawnPin?.(action.payload);
+        return {
+          ok: true,
+          spawnedPin: action.payload,
         };
     }
   }
