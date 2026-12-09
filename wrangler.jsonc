@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "arcane-dice-table",
+  "name": "arcane-dice",
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2026-04-01",
   "compatibility_flags": ["nodejs_compat"],
@@ -32,11 +32,15 @@
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["ArcaneTableRoomDO", "ArcaneAssetDO"]
+      "new_sqlite_classes": ["ArcaneRoom"]
     },
     {
       "tag": "v2",
-      "new_sqlite_classes": ["ArcanePartyDirectoryDO"]
+      "new_sqlite_classes": [
+        "ArcaneTableRoomDO",
+        "ArcaneAssetDO",
+        "ArcanePartyDirectoryDO"
+      ]
     }
   ]
 }

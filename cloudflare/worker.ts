@@ -155,6 +155,21 @@ async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
 }
 
 /**
+ * Legacy Durable Object export retained for zero-downtime migration from earlier
+ * `arcane-dice` deployments that hold persisted `ArcaneRoom` objects (prevents error 10064).
+ */
+export class ArcaneRoom extends Actor<Env> {
+  protected async onRequest(): Promise<Response> {
+    return jsonResponse({
+      ok: true,
+      legacy: true,
+      actor: 'ArcaneRoom',
+      message: 'Legacy ArcaneRoom DO preserved; active sessions route to ArcaneTableRoomDO.',
+    });
+  }
+}
+
+/**
  * Cloudflare Actor storing content-addressed battlemap & token images in embedded SQLite
  * with schema migrations whenever an R2 bucket is not bound.
  */
