@@ -19,7 +19,7 @@ import {
   ShieldAlert,
   ChevronDown,
   Network,
-  Compass,
+  LayoutGrid,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils';
@@ -138,12 +138,12 @@ const BACKGROUNDS = [
 ];
 
 const BACKGROUND_TINTS = [
-  { id: 'slate', name: 'Obsidian Slate', class: 'from-slate-950 via-slate-950/75 to-slate-950/25', bgClass: 'bg-slate-950' },
-  { id: 'indigo', name: 'Astral Indigo', class: 'from-indigo-950 via-indigo-950/75 to-indigo-950/25', bgClass: 'bg-indigo-950' },
-  { id: 'rose', name: 'Crimson Velvet', class: 'from-rose-950 via-rose-950/75 to-rose-950/25', bgClass: 'bg-rose-950' },
-  { id: 'emerald', name: 'Sylvan Emerald', class: 'from-emerald-950 via-emerald-950/75 to-emerald-950/25', bgClass: 'bg-emerald-950' },
-  { id: 'purple', name: 'Shadowweave', class: 'from-[#140e24] via-[#140e24]/75 to-[#140e24]/25', bgClass: 'bg-[#120d20]' },
-  { id: 'none', name: 'Natural Glass', class: 'from-black/75 via-black/35 to-transparent', bgClass: 'bg-black' },
+  { id: 'slate', name: 'Obsidian Slate', class: 'from-slate-950/90 via-slate-950/50 to-slate-950/15', bgClass: 'bg-slate-950' },
+  { id: 'indigo', name: 'Astral Indigo', class: 'from-indigo-950/90 via-indigo-950/50 to-indigo-950/15', bgClass: 'bg-indigo-950' },
+  { id: 'rose', name: 'Crimson Velvet', class: 'from-rose-950/90 via-rose-950/50 to-rose-950/15', bgClass: 'bg-rose-950' },
+  { id: 'emerald', name: 'Sylvan Emerald', class: 'from-emerald-950/90 via-emerald-950/50 to-emerald-950/15', bgClass: 'bg-emerald-950' },
+  { id: 'purple', name: 'Shadowweave', class: 'from-[#140e24]/90 via-[#140e24]/50 to-[#140e24]/15', bgClass: 'bg-[#120d20]' },
+  { id: 'none', name: 'Natural Glass', class: 'from-black/65 via-black/25 to-transparent', bgClass: 'bg-black' },
 ];
 
 const MATERIALS: { id: DiceMaterial; name: string; color: string; hex: string; theme: string }[] = [
@@ -323,7 +323,7 @@ export default function App() {
   const [bgOpacity, setBgOpacity] = useState<number>(() => {
     const saved = localStorage.getItem('arcane_dice_bg_opacity');
     const parsed = saved ? parseFloat(saved) : NaN;
-    return Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 0.44;
+    return Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 0.58;
   });
   const [bgTint, setBgTint] = useState(() => {
     const saved = localStorage.getItem('arcane_dice_bg_tint');
@@ -1171,115 +1171,117 @@ export default function App() {
           activeTint.class
         )}
       />
-      <div className="fixed inset-0 z-0 pointer-events-none shadow-[inset_0_0_220px_rgba(0,0,0,0.92)]" />
+      <div className="fixed inset-0 z-0 pointer-events-none shadow-[inset_0_0_180px_rgba(0,0,0,0.78)]" />
 
-      {/* Architectural Top Bar with Arcane Dice | Arcane Table Switcher */}
+      {/* Top Header: Clean Floating Liquid-Glass Capsule in Dice Mode, Compact Bar in Canvas Mode */}
       <header
         className={cn(
-          'relative z-30 w-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4',
+          'relative z-30 w-full px-4 sm:px-7 flex items-center justify-between gap-3',
           workspaceMode === 'table'
-            ? 'h-16 bg-[#0b0a12] border-b border-white/12'
+            ? 'h-14 bg-[#0b0a12]/72 backdrop-blur-xl border-b border-white/12'
             : 'pt-4 pb-1'
         )}
       >
-        <span className="hidden md:inline-block font-serif text-xl font-semibold text-[#f4efe6] whitespace-nowrap shrink-0 select-none">
-          {workspaceMode === 'table' ? 'Arcane Table' : 'Arcane Dice'}
-        </span>
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-serif text-lg sm:text-2xl font-semibold tracking-wide text-[#f4efe6] whitespace-nowrap shrink-0 select-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
+            {workspaceMode === 'table' ? 'Arcane Table' : 'Arcane Dice'}
+          </span>
+        </div>
 
-        {/* Top-Level Mode Switcher: Arcane Dice | Arcane Table */}
-        <nav
-          aria-label="Primary studio switcher"
-          className={cn(
-            'p-1 flex items-center gap-1 shrink-0 border',
-            workspaceMode === 'table'
-              ? 'bg-[#12101c] border-white/12 rounded-md'
-              : 'bg-[#0e0c18]/85 border-white/15 rounded-lg'
-          )}
-        >
-          <button
-            type="button"
-            onClick={() => switchWorkspaceMode('dice')}
-            className={cn(
-              'h-8 sm:h-9 px-3 sm:px-4 rounded flex items-center gap-1.5 text-xs font-sans font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 border',
-              workspaceMode === 'dice'
-                ? 'bg-[#dfc088]/20 border-[#dfc088]/65 text-[#faf0d7]'
-                : 'text-slate-300 hover:text-white hover:bg-white/[0.08] border-transparent'
-            )}
+        {workspaceMode === 'table' ? (
+          <nav
+            aria-label="Canvas studio controls"
+            className="flex items-center gap-1.5 shrink-0"
           >
-            <Dices className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span>Arcane Dice</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => switchWorkspaceMode('dice')}
+              className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-[#dfc088]/45 text-xs font-sans font-medium text-[#faf0d7] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Dices className="w-3.5 h-3.5 text-[#dfc088]" />
+              <span>Arcane Dice</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => switchWorkspaceMode('table')}
-            className={cn(
-              'h-8 sm:h-9 px-3 sm:px-4 rounded flex items-center gap-1.5 text-xs font-sans font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 border',
-              workspaceMode === 'table'
-                ? 'bg-[#dfc088]/20 border-[#dfc088]/65 text-[#faf0d7]'
-                : 'text-slate-300 hover:text-white hover:bg-white/[0.08] border-transparent'
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !soundEnabled;
+                setSoundEnabled(next);
+                localStorage.setItem('arcane_dice_sound_fx', String(next));
+                if (next) soundFx.click(true);
+              }}
+              className="w-9 h-9 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-white/12 flex items-center justify-center text-slate-200 transition-colors cursor-pointer shrink-0"
+              title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+              aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+            >
+              {soundEnabled ? (
+                <Volume2 className="w-4 h-4 text-[#f0e5cf]" />
+              ) : (
+                <VolumeX className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+          </nav>
+        ) : (
+          <nav
+            aria-label="Workspace controls"
+            className="liquid-glass-pill rounded-full border border-white/22 p-1 flex items-center gap-0.5 shrink-0"
           >
-            <Compass className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span>Arcane Table</span>
-          </button>
-        </nav>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !soundEnabled;
+                setSoundEnabled(next);
+                localStorage.setItem('arcane_dice_sound_fx', String(next));
+                if (next) soundFx.click(true);
+              }}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-200 hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
+              title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+              aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+            >
+              {soundEnabled ? (
+                <Volume2 className="w-4 h-4 text-[#f0e5cf]" />
+              ) : (
+                <VolumeX className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
 
-        {/* Workspace Controls */}
-        <nav
-          aria-label="Workspace controls"
-          className={cn(
-            'p-1 flex items-center gap-0.5 shrink-0 border',
-            workspaceMode === 'table'
-              ? 'bg-[#12101c] border-white/12 rounded-md'
-              : 'bg-[#0e0c18]/85 border-white/15 rounded-lg'
-          )}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              const next = !soundEnabled;
-              setSoundEnabled(next);
-              localStorage.setItem('arcane_dice_sound_fx', String(next));
-              if (next) soundFx.click(true);
-            }}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded flex items-center justify-center text-slate-200 hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
-            title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-            aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-          >
-            {soundEnabled ? (
-              <Volume2 className="w-4 h-4 text-[#f0e5cf]" />
-            ) : (
-              <VolumeX className="w-4 h-4 text-slate-400" />
-            )}
-          </button>
+            <span aria-hidden="true" className="w-px h-4 bg-white/15 mx-0.5" />
 
-          <span aria-hidden="true" className="w-px h-4 bg-white/15 mx-0.5" />
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsSettingsOpen(true);
+              }}
+              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#dfc088]" />
+              <span className="hidden sm:inline">Customize</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundFx.click(soundEnabled);
-              setIsSettingsOpen(true);
-            }}
-            className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span className="hidden sm:inline">Customize</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsHistoryOpen(true);
+              }}
+              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <History className="w-3.5 h-3.5 text-[#dfc088]" />
+              <span className="hidden sm:inline">History</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundFx.click(soundEnabled);
-              setIsHistoryOpen(true);
-            }}
-            className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <History className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span className="hidden sm:inline">History</span>
-          </button>
-        </nav>
+            <button
+              type="button"
+              onClick={() => switchWorkspaceMode('table')}
+              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Open Tabletop Canvas & Voice Party"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-[#dfc088]" />
+              <span>Canvas</span>
+            </button>
+          </nav>
+        )}
       </header>
 
       {/* Arcane Table Virtual Tabletop Studio (kept mounted to preserve live room WS & WebRTC voice when rolling 3D dice) */}
@@ -1567,13 +1569,13 @@ export default function App() {
                     <div className="mt-5 flex items-center justify-center gap-2.5">
                       <button
                         onClick={() => (lastRollWasPool ? handleRoll() : handleRoll(activeDice))}
-                        className="px-5 py-2 rounded-full bg-[#13101d]/90 border border-[#b99557]/75 hover:border-[#ebd5a7] text-[#f4efe6] font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+                        className="px-5 py-2 rounded-full bg-[#13101d]/55 backdrop-blur-md border border-[#b99557]/80 hover:border-[#ebd5a7] text-[#f4efe6] font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
                       >
                         Roll Again
                       </button>
                       <button
                         onClick={handleClear}
-                        className="px-4 py-2 rounded-full bg-white/6 border border-white/15 hover:bg-white/12 text-slate-300 font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+                        className="px-4 py-2 rounded-full bg-white/8 backdrop-blur-md border border-white/18 hover:bg-white/14 text-slate-200 font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
                       >
                         Clear
                       </button>
@@ -1749,7 +1751,7 @@ export default function App() {
                       )}
 
                       {/* Authentic BG3 Slim Action Plaque ("Click dice to roll") */}
-                      <div className="mt-2.5 px-6 py-1.5 rounded-sm bg-[#0d0b14]/88 border border-[#9e7f48]/70 group-hover:border-[#e2c68f] shadow-[0_6px_18px_rgba(0,0,0,0.7)] transition-colors">
+                      <div className="mt-2.5 px-6 py-1.5 rounded-sm bg-[#0d0b14]/50 backdrop-blur-md border border-[#9e7f48]/75 group-hover:border-[#e2c68f] shadow-[0_6px_18px_rgba(0,0,0,0.65)] transition-colors">
                         <span className="font-serif text-base tracking-wide whitespace-nowrap text-[#f2ece1]">
                           {isMultiMode ? (
                             poolTotalCount > 0 ? (
@@ -1803,7 +1805,7 @@ export default function App() {
       {workspaceMode === 'dice' && (
       <aside
         aria-label="Roll modifiers and modes"
-        className="bg3-deck hidden md:flex fixed left-5 top-1/2 -translate-y-1/2 z-30 flex-col items-center gap-1.5 liquid-glass-dock border border-white/15 rounded-3xl p-2 w-[74px]"
+        className="bg3-deck hidden md:flex fixed left-5 top-1/2 -translate-y-1/2 z-30 flex-col items-center gap-1.5 liquid-glass-dock border border-white/15 rounded-[34px] p-2 w-[74px]"
       >
         {/* 1. Modifier Stepper */}
         <div className="w-full rounded-2xl bg-white/[0.04] border border-white/10 py-1.5 px-1 flex flex-col items-center gap-1">
@@ -2107,8 +2109,8 @@ export default function App() {
                   className={cn(
                     'relative flex items-center gap-1.5 px-3 h-10 rounded-full transition-all duration-200 cursor-pointer shrink-0 whitespace-nowrap hover:-translate-y-0.5',
                     isSelected
-                      ? 'bg-white/16 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]'
-                      : 'text-slate-300 hover:text-white hover:bg-white/8'
+                      ? 'bg-white/16 border border-white/20 backdrop-blur-sm text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.32)]'
+                      : 'text-slate-300 hover:text-white hover:bg-white/10 border border-transparent'
                   )}
                   title={isMultiMode ? `Add ${dice} to pool` : `Roll ${dice}`}
                 >

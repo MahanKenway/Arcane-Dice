@@ -1579,12 +1579,7 @@ export default {
 
     // 5b. A2A Table State & Events Bridge (prevents SPA HTML fallback / 405 on Edge)
     if (url.pathname === '/api/a2a/table-events' && request.method === 'GET') {
-      const stream = new ReadableStream({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode(': edge-a2a-ready\n\n'));
-        },
-      });
-      return new Response(stream, {
+      return new Response('event: edge-ready\ndata: {"ok":true,"mode":"edge"}\n\n', {
         status: 200,
         headers: {
           'Content-Type': 'text/event-stream; charset=utf-8',

@@ -62,10 +62,10 @@ interface LiquidGlassSurfaceProps {
 export default function LiquidGlassSurface({
   shape = 'rounded',
   borderRadius = 8,
-  tintOpacity = 0.78,
-  blurRadius = 5.5,
+  tintOpacity = 0.38,
+  blurRadius = 7.5,
   warp = false,
-  rippleEffect = 0.04,
+  rippleEffect = 0.05,
   as = 'div',
   className,
   style,

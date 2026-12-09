@@ -735,6 +735,10 @@ export class ArcaneTableInternalAgent {
     if (!isStaticGhPages && typeof EventSource !== 'undefined') {
       try {
         this.eventSource = new EventSource('/api/a2a/table-events');
+        this.eventSource.addEventListener('edge-ready', () => {
+          this.eventSource?.close();
+          this.eventSource = null;
+        });
         this.eventSource.addEventListener('table-command', (evt: MessageEvent) => {
           try {
             const parsed = JSON.parse(evt.data);

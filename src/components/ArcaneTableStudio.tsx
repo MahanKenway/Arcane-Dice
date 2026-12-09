@@ -784,7 +784,7 @@ export default function ArcaneTableStudio({
         {voice.voiceJoined && (activeTab !== 'voice' || !drawerOpen) && (
           <LiquidGlassSurface
             borderRadius={8}
-            tintOpacity={0.8}
+            tintOpacity={0.38}
             className="hidden sm:flex absolute top-3 start-1/2 -translate-x-1/2 z-20 px-3 py-1.5 items-center gap-2.5 text-xs"
           >
             <span className="font-mono text-[11px] text-emerald-300 whitespace-nowrap">
@@ -957,7 +957,7 @@ export default function ArcaneTableStudio({
         <LiquidGlassSurface
           as="aside"
           borderRadius={10}
-          tintOpacity={0.82}
+          tintOpacity={0.40}
           aria-label="Arcane Table canvas tools"
           className="absolute start-3 sm:start-4 top-3 z-20 flex flex-col items-center gap-0.5 p-1"
         >
@@ -1606,7 +1606,7 @@ export default function ArcaneTableStudio({
         {!drawerOpen && (
           <LiquidGlassSurface
             borderRadius={8}
-            tintOpacity={0.82}
+            tintOpacity={0.40}
             className="absolute end-4 top-3 z-20"
           >
             <button
@@ -1620,11 +1620,11 @@ export default function ArcaneTableStudio({
           </LiquidGlassSurface>
         )}
 
-        {/* Right Collapsible Tabletop Studio Ledger Drawer (Single-Elevation Obsidian Vellum) */}
+        {/* Right Collapsible Tabletop Studio Ledger Drawer (Liquid Glass) */}
         {drawerOpen && (
           <aside
             aria-label="Arcane Table sidebar"
-            className="absolute end-0 top-0 bottom-0 z-20 w-[312px] sm:w-[356px] bg-[#0c0b13]/96 border-s border-white/12 flex flex-col overflow-hidden shadow-[-20px_0_60px_rgba(0,0,0,0.75)]"
+            className="absolute end-0 top-0 bottom-0 z-20 w-[312px] sm:w-[356px] liquid-glass-drawer border-s border-white/14 flex flex-col overflow-hidden"
           >
             {/* Drawer Header & Segmented Tabs */}
             <div className="px-4 pt-3.5 pb-0 border-b border-white/10 space-y-2.5">
@@ -2614,7 +2614,7 @@ export default function ArcaneTableStudio({
         {/* Bottom Canvas Telemetry & Quick-Dice Bar (dashersw/liquid-glass-js WebGL Surface) */}
         <LiquidGlassSurface
           borderRadius={8}
-          tintOpacity={0.82}
+          tintOpacity={0.40}
           className={cn(
             'absolute start-3 sm:start-4 bottom-3 z-20 px-2.5 py-1.5 flex items-center gap-2 text-xs max-w-[calc(100vw-24px)] overflow-x-auto hide-scrollbar',
             drawerOpen && 'sm:max-w-[calc(100vw-384px)]'
