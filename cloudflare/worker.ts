@@ -896,9 +896,22 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         cursor: null,
       };
 
+      // Close any superseded zombie socket for this same peerId before registering the active socket
+      for (const existingSock of this.ctx.getWebSockets()) {
+        if (existingSock === ws) continue;
+        const oldAtt = existingSock.deserializeAttachment() as AttachedPeerSocketData | null;
+        if (oldAtt?.peerId === peerId) {
+          try {
+            existingSock.close(4001, 'Superseded by reconnect');
+          } catch {
+            // Ignore already-closed socket
+          }
+        }
+      }
+
       const attached: AttachedPeerSocketData = {
         ...profile,
-        connectionId: peerId,
+        connectionId: crypto.randomUUID(),
       };
       ws.serializeAttachment(attached);
       this.sockets.connections.set(peerId, ws as unknown as WebSocket);
@@ -1202,14 +1215,15 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         );
         const serialized = JSON.stringify(payload);
         for (const sock of this.ctx.getWebSockets()) {
+          if (sock === ws) continue;
           const targetAtt = sock.deserializeAttachment() as AttachedPeerSocketData | null;
           if (targetAtt?.peerId === toPeerId) {
             try {
               sock.send(serialized);
+              break;
             } catch {
-              // Ignore closed target socket
+              // Skip stale socket and keep checking if a newer socket exists
             }
-            break;
           }
         }
         break;
@@ -1220,8 +1234,15 @@ export class ArcaneTableRoomDO extends Actor<Env> {
   protected onWebSocketDisconnect(ws: WebSocket) {
     const att = ws.deserializeAttachment() as AttachedPeerSocketData | null;
     if (att?.peerId) {
-      this.sockets.connections.delete(att.peerId);
-      this.broadcast({ type: 'peer:left', peerId: att.peerId }, att.peerId);
+      const stillActive = this.ctx.getWebSockets().some((other) => {
+        if (other === ws) return false;
+        const otherAtt = other.deserializeAttachment() as AttachedPeerSocketData | null;
+        return otherAtt?.peerId === att.peerId;
+      });
+      if (!stillActive) {
+        this.sockets.connections.delete(att.peerId);
+        this.broadcast({ type: 'peer:left', peerId: att.peerId }, att.peerId);
+      }
     }
     if (this.ctx.getWebSockets().length === 0) {
       void this.scheduleIdleSweep();
