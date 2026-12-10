@@ -35,6 +35,15 @@
       }
     ]
   },
+  "ai": {
+    "binding": "AI"
+  },
+  "services": [
+    {
+      "binding": "IKOL_AI",
+      "service": "ikol"
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",

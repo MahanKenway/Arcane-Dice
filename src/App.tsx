@@ -20,6 +20,7 @@ import {
   ChevronDown,
   Network,
   LayoutGrid,
+  Sparkles,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils';
@@ -45,6 +46,8 @@ import {
   resolveDndSkill,
   type DndCampaignSharedState,
   type DndTableSnapshot,
+  type IkolCanvasContextSummary,
+  type IkolMapHookSuggestion,
   type InternalAgentAction,
   type PausedEquolTask,
   type UpdateScenePayload,
@@ -339,6 +342,14 @@ export default function App() {
     loadCampaignState()
   );
   const [pausedEquolTask, setPausedEquolTask] = useState<PausedEquolTask | null>(null);
+  const [canvasContext, setCanvasContext] = useState<IkolCanvasContextSummary | undefined>(
+    undefined
+  );
+  const [pendingIkolPin, setPendingIkolPin] = useState<IkolMapHookSuggestion | null>(null);
+
+  const handleConsumePendingIkolPin = useCallback(() => {
+    setPendingIkolPin(null);
+  }, []);
 
   useEffect(() => {
     saveCampaignState(campaignState);
@@ -958,6 +969,7 @@ export default function App() {
       diceMaterial: material,
     },
     campaignState,
+    canvasContext,
   };
 
   const tableSnapshotRef = useRef(tableSnapshot);
@@ -1044,6 +1056,10 @@ export default function App() {
     setCampaignState((prev) => mergeCampaignState(prev, patch));
   }, []);
 
+  const handleInternalSpawnPin = useCallback((hook: IkolMapHookSuggestion) => {
+    setPendingIkolPin(hook);
+  }, []);
+
   useEffect(() => {
     const agent = new ArcaneTableInternalAgent({
       getSnapshot: () => tableSnapshotRef.current,
@@ -1051,6 +1067,7 @@ export default function App() {
       onPrepareCheck: handleInternalPrepareCheck,
       onTriggerRoll: handleInternalTriggerRoll,
       onUpdateScene: handleInternalUpdateScene,
+      onSpawnPin: handleInternalSpawnPin,
     });
     internalAgentRef.current = agent;
     agent.mount();
@@ -1067,8 +1084,14 @@ export default function App() {
       onPrepareCheck: handleInternalPrepareCheck,
       onTriggerRoll: handleInternalTriggerRoll,
       onUpdateScene: handleInternalUpdateScene,
+      onSpawnPin: handleInternalSpawnPin,
     });
-  }, [handleInternalPrepareCheck, handleInternalTriggerRoll, handleInternalUpdateScene]);
+  }, [
+    handleInternalPrepareCheck,
+    handleInternalTriggerRoll,
+    handleInternalUpdateScene,
+    handleInternalSpawnPin,
+  ]);
 
   useEffect(() => {
     internalAgentRef.current?.pushSnapshot(tableSnapshot);
@@ -1088,6 +1111,7 @@ export default function App() {
     bgTint,
     material,
     campaignState,
+    canvasContext,
   ]);
 
   const activeTint = BACKGROUND_TINTS.find((t) => t.id === bgTint) || BACKGROUND_TINTS[0];
@@ -1195,6 +1219,19 @@ export default function App() {
           >
             <button
               type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsA2ABridgeOpen(true);
+              }}
+              className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-white/14 text-xs font-sans font-medium text-[#f5e3be] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Ask Ikol Co-DM"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#dfc088]" />
+              <span>Ask Ikol</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => switchWorkspaceMode('dice')}
               className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-[#dfc088]/45 text-xs font-sans font-medium text-[#faf0d7] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
@@ -1273,6 +1310,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsA2ABridgeOpen(true);
+              }}
+              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-[#f5e3be] hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Ask Ikol Co-DM"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#dfc088]" />
+              <span className="hidden sm:inline">Ikol</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => switchWorkspaceMode('table')}
               className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title="Open Tabletop Canvas & Voice Party"
@@ -1291,6 +1341,9 @@ export default function App() {
           soundEnabled={soundEnabled}
           latestDiceRoll={currentRoll}
           onOpenDiceMode={() => switchWorkspaceMode('dice')}
+          onCanvasContextChange={setCanvasContext}
+          pendingIkolPin={pendingIkolPin}
+          onConsumePendingIkolPin={handleConsumePendingIkolPin}
         />
       </div>
 
@@ -1320,8 +1373,8 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
               className="interactive-card relative z-30 mb-3 max-w-lg w-full liquid-glass-pill border border-[#dfc088]/45 rounded-full px-4 py-1.5 flex items-center justify-between gap-3 text-xs"
             >
-              <span className="truncate text-[#f5e3be] font-sans">
-                Equol awaits roll · {pausedEquolTask.promptText}
+              <span dir="auto" className="truncate text-[#f5e3be] font-sans">
+                Ikol awaits roll · {pausedEquolTask.promptText}
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
@@ -1329,8 +1382,8 @@ export default function App() {
                   className="px-2.5 py-1 rounded-full bg-[#c9a461]/25 hover:bg-[#c9a461]/40 text-[#f6e2b7] font-medium transition-colors cursor-pointer whitespace-nowrap"
                 >
                   {currentRoll && currentRoll.timestamp >= new Date(pausedEquolTask.createdAt).getTime()
-                    ? 'Resume Equol'
-                    : 'Open Bridge'}
+                    ? 'Resume Ikol'
+                    : 'Ask Ikol'}
                 </button>
                 <button
                   onClick={() => setPausedEquolTask(null)}

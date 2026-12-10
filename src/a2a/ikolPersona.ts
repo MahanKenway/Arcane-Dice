@@ -492,7 +492,7 @@ export function parseIkolModelOutput(rawText: string): IkolStructuredCoDmRespons
   const mapHooks: IkolMapHookSuggestion[] = Array.isArray(parsed.mapHooks)
     ? parsed.mapHooks
         .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
-        .map((h) => {
+        .map<IkolMapHookSuggestion | null>((h) => {
           const title = typeof h.title === 'string' ? h.title.trim().slice(0, 80) : '';
           const notes = typeof h.notes === 'string' ? h.notes.trim().slice(0, 280) : '';
           if (!title || !notes) return null;
@@ -501,7 +501,7 @@ export function parseIkolModelOutput(rawText: string): IkolStructuredCoDmRespons
             category: sanitizePinCategory(h.category),
             notes,
             gmOnly: typeof h.gmOnly === 'boolean' ? h.gmOnly : false,
-          } satisfies IkolMapHookSuggestion;
+          };
         })
         .filter((h): h is IkolMapHookSuggestion => Boolean(h))
         .slice(0, 2)

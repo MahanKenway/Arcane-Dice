@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import {
   X,
   Compass,
@@ -10,6 +10,7 @@ import {
   BookOpen,
   AlertCircle,
   RotateCcw,
+  RefreshCw,
   ShieldCheck,
   Dices,
   MapPin,
@@ -63,6 +64,7 @@ interface ThreadEntry {
   id: string;
   sender: 'player' | 'ikol';
   text: string;
+  promptQuery?: string;
   mode?: IkolCoDmMode;
   taskState?: A2ATaskState;
   directives?: EquolTaskDirectives;
@@ -150,6 +152,12 @@ export default function A2ABridgeModal({
   const [srdQuery, setSrdQuery] = useState('persuasion');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const [lastAttempt, setLastAttempt] = useState<{
+    query: string;
+    mode: IkolCoDmMode;
+  } | null>(null);
+
+  const shouldReduceMotion = useReducedMotion();
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -185,9 +193,12 @@ export default function A2ABridgeModal({
 
   useEffect(() => {
     if (isOpen && threadEndRef.current) {
-      threadEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      threadEndRef.current.scrollIntoView({
+        behavior: shouldReduceMotion ? 'auto' : 'smooth',
+        block: 'end',
+      });
     }
-  }, [isOpen, thread.length, streamingPreview]);
+  }, [isOpen, thread.length, streamingPreview, shouldReduceMotion]);
 
   const mapModeToDomain = (mode: IkolCoDmMode): DndQuestionDomain => {
     switch (mode) {
@@ -254,6 +265,7 @@ export default function A2ABridgeModal({
     if (overrideMode) setCoDmMode(overrideMode);
     if (!customQuery) setQueryText('');
 
+    setLastAttempt({ query: cleanQuery, mode: activeMode });
     setIsSending(true);
     setSendError(null);
     setStreamingPreview('');
@@ -297,6 +309,7 @@ export default function A2ABridgeModal({
           id: `i_${Date.now()}`,
           sender: 'ikol',
           text: res.extractedText || 'پاسخ دریافت شد.',
+          promptQuery: cleanQuery,
           mode: res.directives.mode || activeMode,
           taskState: res.task?.status?.state,
           directives: res.directives,
@@ -498,15 +511,20 @@ export default function A2ABridgeModal({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={shouldReduceMotion ? { duration: 0 } : undefined}
             className="absolute inset-0 cursor-pointer"
             onClick={onClose}
           />
 
           <motion.div
-            initial={{ scale: 0.97, y: 14, opacity: 0 }}
-            animate={{ scale: 1, y: 0, opacity: 1 }}
-            exit={{ scale: 0.97, y: 14, opacity: 0 }}
-            transition={{ type: 'spring', damping: 30, stiffness: 340 }}
+            initial={shouldReduceMotion ? { opacity: 0 } : { scale: 0.97, y: 14, opacity: 0 }}
+            animate={shouldReduceMotion ? { opacity: 1 } : { scale: 1, y: 0, opacity: 1 }}
+            exit={shouldReduceMotion ? { opacity: 0 } : { scale: 0.97, y: 14, opacity: 0 }}
+            transition={
+              shouldReduceMotion
+                ? { duration: 0 }
+                : { type: 'spring', damping: 30, stiffness: 340 }
+            }
             className="relative w-full max-w-5xl h-[min(860px,92vh)] flex flex-col bg-[linear-gradient(155deg,rgba(24,20,33,.94),rgba(10,11,18,.96))] border border-white/14 rounded-[26px] overflow-hidden shadow-[0_32px_110px_rgba(0,0,0,.78)] z-10"
           >
             {/* Clean Anti-Slop Header */}
@@ -697,7 +715,7 @@ export default function A2ABridgeModal({
                         return (
                           <article
                             key={entry.id}
-                            className="space-y-3 border-s-2 border-[#dfc088]/45 ps-4 py-0.5"
+                            className="space-y-3 pt-4 border-t border-white/8 first:border-t-0 first:pt-0"
                           >
                             <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                               <span className="font-medium text-[#dfc088]">
@@ -838,12 +856,54 @@ export default function A2ABridgeModal({
                                 })}
                               </div>
                             )}
+                            {/* Turn Utility Actions: Copy, Retry, Continue Story */}
+                            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-400">
+                              <button
+                                type="button"
+                                onClick={() => copyText(entry.id, entry.text)}
+                                className="px-2.5 py-1.5 rounded-lg border border-white/10 hover:border-white/25 hover:text-slate-100 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                {copiedKey === entry.id ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                <span>{copiedKey === entry.id ? 'کپی شد' : 'کپی پاسخ'}</span>
+                              </button>
+
+                              {entry.promptQuery && (
+                                <button
+                                  type="button"
+                                  disabled={isSending}
+                                  onClick={() => void sendPrompt(entry.promptQuery, entry.mode)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-white/10 hover:border-white/25 hover:text-slate-100 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                  <span>تلاش دوباره</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isSending}
+                                onClick={() =>
+                                  void sendPrompt(
+                                    'با توجه به همین صحنه، قدم بعدی داستان چطور می‌تونه به‌شکل طبیعی ادامه پیدا کنه؟',
+                                    'story_continue'
+                                  )
+                                }
+                                className="px-2.5 py-1.5 rounded-lg border border-[#dfc088]/25 hover:border-[#dfc088]/55 text-[#f5e3be] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                              >
+                                <Sparkles className="w-3 h-3 text-[#dfc088]" />
+                                <span>ادامه داستان</span>
+                              </button>
+                            </div>
                           </article>
                         );
                       })}
 
                       {streamingPreview && (
-                        <article className="space-y-2 border-s-2 border-[#dfc088]/60 ps-4 py-0.5">
+                        <article className="space-y-2 pt-4 border-t border-white/10">
                           <span className="text-[11px] font-medium text-[#dfc088]">
                             Ikol · در حال پاسخ...
                           </span>
@@ -907,9 +967,22 @@ export default function A2ABridgeModal({
                   )}
 
                   {sendError && (
-                    <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200">
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                      <span dir="auto" className="flex-1">{sendError}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200 max-w-3xl mx-auto">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span dir="auto" className="break-words">{sendError}</span>
+                      </div>
+                      {lastAttempt && (
+                        <button
+                          type="button"
+                          disabled={isSending}
+                          onClick={() => void sendPrompt(lastAttempt.query, lastAttempt.mode)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>تلاش دوباره</span>
+                        </button>
+                      )}
                     </div>
                   )}
 
