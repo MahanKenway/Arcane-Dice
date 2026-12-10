@@ -36,6 +36,8 @@ export interface EdgeAiBinding {
 export interface EdgeA2AEnv {
   GEMINI_API_KEY?: string;
   AI?: EdgeAiBinding;
+  IKOL_AI?: Fetcher;
+  IKOL_AI_SHARED_SECRET?: string;
 }
 
 const edgeTaskMemory = new Map<string, A2ATask>();
@@ -476,6 +478,20 @@ async function runEdgeIkolCoDmTurn(
       systemInstruction,
       userPrompt,
     });
+  } else if (env.IKOL_AI && env.IKOL_AI_SHARED_SECRET?.trim()) {
+    const bridgeResponse = await env.IKOL_AI.fetch(new Request('https://ikol.internal/internal/arcane/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.IKOL_AI_SHARED_SECRET.trim()}`,
+      },
+      body: JSON.stringify({ systemInstruction, userPrompt }),
+    }));
+    const bridgeBody = (await bridgeResponse.json().catch(() => ({}))) as { text?: string; provider?: string; error?: string };
+    if (!bridgeResponse.ok || !bridgeBody.text) {
+      throw new Error(bridgeBody.error || `Ikol provider bridge returned HTTP ${bridgeResponse.status}`);
+    }
+    modelResult = { rawText: bridgeBody.text, providerUsed: `ikol:${bridgeBody.provider || 'fallback'}` };
   } else {
     throw new Error(
       'No AI provider is configured on Cloudflare Worker (bind Workers AI "[ai]" or set GEMINI_API_KEY secret).'

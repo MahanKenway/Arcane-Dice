@@ -58,6 +58,8 @@ export interface Env {
   LIVEKIT_API_SECRET?: string;
   GEMINI_API_KEY?: string;
   AI?: EdgeAiBinding;
+  IKOL_AI?: Fetcher;
+  IKOL_AI_SHARED_SECRET?: string;
 }
 
 const MAX_TOKENS_PER_ROOM = 250;
