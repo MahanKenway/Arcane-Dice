@@ -9,12 +9,20 @@ import { setEdgeCachedSnapshot } from './ikolEdge';
 
 interface McpEnv {
   MCP_SHARED_SECRET?: string;
+  MCP_ENVIRONMENT?: string;
 }
 
 interface McpSession {
   id: string;
   createdAt: string;
   lastSeenAt: string;
+  nextEventId: number;
+  events: McpEvent[];
+}
+
+interface McpEvent {
+  id: string;
+  payload: Record<string, unknown>;
 }
 
 interface JsonRpcRequest {
@@ -99,7 +107,7 @@ function headers(extra: Record<string, string> = {}): Headers {
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Accept, Authorization, Mcp-Session-Id',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, Authorization, Mcp-Session-Id, Last-Event-ID',
     ...extra,
   });
 }
@@ -116,9 +124,17 @@ function rpcError(id: JsonRpcRequest['id'], code: number, message: string, data?
   return { jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data === undefined ? {} : { data }) } };
 }
 
+function isProduction(env: McpEnv): boolean {
+  return env.MCP_ENVIRONMENT?.trim().toLowerCase() === 'production';
+}
+
+function authConfigured(env: McpEnv): boolean {
+  return Boolean(env.MCP_SHARED_SECRET?.trim());
+}
+
 function authOk(request: Request, env: McpEnv): boolean {
   const expected = env.MCP_SHARED_SECRET?.trim();
-  if (!expected) return true;
+  if (!expected) return !isProduction(env);
   const supplied = request.headers.get('Authorization') || '';
   return supplied === `Bearer ${expected}`;
 }
@@ -129,9 +145,40 @@ function createSession(): McpSession {
     if (oldest) sessions.delete(oldest);
   }
   const now = new Date().toISOString();
-  const session = { id: crypto.randomUUID(), createdAt: now, lastSeenAt: now };
+  const session = { id: crypto.randomUUID(), createdAt: now, lastSeenAt: now, nextEventId: 1, events: [] };
   sessions.set(session.id, session);
   return session;
+}
+
+function recordEvent(session: McpSession, payload: Record<string, unknown>): McpEvent {
+  const event: McpEvent = { id: `${session.id}:${session.nextEventId++}`, payload };
+  session.events.push(event);
+  if (session.events.length > 100) session.events.shift();
+  return event;
+}
+
+function eventsAfter(session: McpSession, lastEventId: string | null): McpEvent[] {
+  if (!lastEventId) return session.events;
+  const cursor = lastEventId.startsWith(`${session.id}:`)
+    ? Number(lastEventId.slice(session.id.length + 1))
+    : Number(lastEventId);
+  if (!Number.isFinite(cursor)) return session.events;
+  return session.events.filter((event) => Number(event.id.split(':').pop()) > cursor);
+}
+
+function sseResponse(events: McpEvent[], sessionId: string): Response {
+  const body = events.length > 0
+    ? events.map((event) => `id: ${event.id}\nevent: message\ndata: ${JSON.stringify(event.payload)}\n\n`).join('')
+    : ': keep-alive\n\n';
+  return new Response(body, {
+    status: 200,
+    headers: headers({
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'Mcp-Session-Id': sessionId,
+    }),
+  });
 }
 
 function requireSession(request: Request): McpSession | null {
@@ -239,11 +286,16 @@ export async function handleMcpRequest(
   env: McpEnv,
   snapshot: DndTableSnapshot | null
 ): Promise<Response> {
+  if (isProduction(env) && !authConfigured(env)) {
+    return json({ error: 'MCP_SHARED_SECRET is required when MCP_ENVIRONMENT=production' }, 503);
+  }
   if (!authOk(request, env)) return json({ error: 'Unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: headers() });
 
   if (request.method === 'GET') {
-    return new Response(null, { status: 405, headers: headers({ Allow: 'POST, DELETE, OPTIONS' }) });
+    const session = requireSession(request);
+    if (!session) return json({ error: 'Unknown or missing Mcp-Session-Id' }, 404);
+    return sseResponse(eventsAfter(session, request.headers.get('Last-Event-ID')), session.id);
   }
 
   if (request.method === 'DELETE') {
@@ -262,30 +314,38 @@ export async function handleMcpRequest(
     return json(rpcError(null, -32700, 'Parse error'), 400);
   }
 
-  if (Array.isArray(body)) {
-    return json({ error: 'Batch JSON-RPC requests are not supported yet' }, 400);
-  }
-  if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
-    return json(rpcError(null, -32600, 'Invalid JSON-RPC request'), 400);
-  }
+  const requests = Array.isArray(body) ? body : [body];
+  if (requests.length === 0) return json(rpcError(null, -32600, 'Empty JSON-RPC batch'), 400);
+  const invalid = requests.find((item) => !item || item.jsonrpc !== '2.0' || typeof item.method !== 'string');
+  if (invalid) return json(rpcError(null, -32600, 'Invalid JSON-RPC request'), 400);
 
-  if (body.method === 'initialize') {
+  if (requests.some((item) => item.method === 'initialize')) {
+    if (requests.length !== 1) return json(rpcError(null, -32600, 'initialize cannot be mixed with a batch'), 400);
     const session = createSession();
-    return json(
-      rpcResult(body.id, {
+    const response = rpcResult(requests[0].id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false }, resources: { subscribe: false }, prompts: { listChanged: false } },
         serverInfo: { name: 'arcane-dice', version: '1.0.0' },
         instructions: 'Use request_roll only to request a real player roll. Never infer or fabricate dice results.',
-      }),
-      200,
-      { 'Mcp-Session-Id': session.id },
-    );
+      });
+    recordEvent(session, response);
+    return json(response, 200, { 'Mcp-Session-Id': session.id });
   }
 
   const session = requireSession(request);
-  if (!session) return json(rpcError(body.id, -32000, 'Missing or invalid Mcp-Session-Id'), 400);
-  const response = await handleRpc(body, snapshot, session);
-  if (!response) return new Response(null, { status: 202, headers: headers({ 'Mcp-Session-Id': session.id }) });
-  return json(response, 200, { 'Mcp-Session-Id': session.id });
+  if (!session) return json(rpcError(null, -32000, 'Missing or invalid Mcp-Session-Id'), 400);
+
+  const responses: Record<string, unknown>[] = [];
+  for (const item of requests) {
+    const response = await handleRpc(item, snapshot, session);
+    if (response) {
+      recordEvent(session, response);
+      responses.push(response);
+    }
+  }
+  if (responses.length === 0) return new Response(null, { status: 202, headers: headers({ 'Mcp-Session-Id': session.id }) });
+
+  const acceptsSse = (request.headers.get('Accept') || '').includes('text/event-stream');
+  if (acceptsSse) return sseResponse(responses.map((payload) => ({ id: `${session.id}:${session.events.find((event) => event.payload === payload)?.id.split(':').pop() || session.nextEventId}`, payload })), session.id);
+  return json(Array.isArray(body) ? responses : responses[0], 200, { 'Mcp-Session-Id': session.id });
 }

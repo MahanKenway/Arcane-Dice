@@ -67,6 +67,7 @@ export interface Env {
   IKOL_AI_SHARED_SECRET?: string;
   ARCANE_AI_SHARED_SECRET?: string;
   MCP_SHARED_SECRET?: string;
+  MCP_ENVIRONMENT?: string;
 }
 
 const MAX_TOKENS_PER_ROOM = 250;
