@@ -17,6 +17,7 @@ interface PhysicsDiceProps {
   onReady?: () => void;
   initialTheme?: string;
   initialThemeColor?: string;
+  isVisible?: boolean;
 }
 
 function resolveAssetConfig() {
@@ -141,10 +142,14 @@ const THEME_MATERIAL_ENHANCEMENTS: Record<string, Record<string, any>> = {
   wooden: { bumpLevel: 0.8 },
 };
 
-function enhanceCanvasWebGLQuality(container: HTMLElement) {
+function configureCanvasWebGLContext(
+  container: HTMLElement,
+  onContextLost: () => void,
+  onContextRestored: () => void
+) {
   const canvas = container.querySelector('canvas');
-  if (!canvas || (canvas as any).__arcaneWebglEnhanced) return;
-  (canvas as any).__arcaneWebglEnhanced = true;
+  if (!canvas || (canvas as any).__arcaneWebglConfigured) return;
+  (canvas as any).__arcaneWebglConfigured = true;
 
   const originalGetContext = canvas.getContext.bind(canvas);
   (canvas as any).getContext = function (contextId: string, options?: any) {
@@ -158,51 +163,17 @@ function enhanceCanvasWebGLQuality(container: HTMLElement) {
           }
         : options;
 
-    const gl = originalGetContext(contextId, mergedOptions);
-    if (
-      gl &&
-      (contextId === 'webgl' || contextId === 'webgl2' || contextId === 'experimental-webgl') &&
-      !(gl as any).__arcaneAnisoHooked
-    ) {
-      (gl as any).__arcaneAnisoHooked = true;
-      const webgl = gl as WebGLRenderingContext;
-      const anisoExt =
-        webgl.getExtension('EXT_texture_filter_anisotropic') ||
-        webgl.getExtension('WEBKIT_EXT_texture_filter_anisotropic') ||
-        webgl.getExtension('MOZ_EXT_texture_filter_anisotropic');
-
-      if (anisoExt) {
-        // 8x anisotropy provides sharp oblique dice faces while keeping fillrate overhead low
-        const maxAniso = Math.min(
-          8,
-          Number(webgl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) || 4
-        );
-        const origTexParameteri = webgl.texParameteri.bind(webgl);
-        webgl.texParameteri = function (target: number, pname: number, param: number) {
-          let nextParam = param;
-          if (
-            target === webgl.TEXTURE_2D &&
-            pname === webgl.TEXTURE_MIN_FILTER &&
-            param === webgl.LINEAR_MIPMAP_NEAREST
-          ) {
-            nextParam = webgl.LINEAR_MIPMAP_LINEAR;
-          }
-          origTexParameteri(target, pname, nextParam);
-          if (
-            target === webgl.TEXTURE_2D &&
-            (pname === webgl.TEXTURE_MIN_FILTER || pname === webgl.TEXTURE_MAG_FILTER)
-          ) {
-            try {
-              webgl.texParameterf(target, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
-            } catch {
-              // Ignore driver-specific anisotropy clamp failures
-            }
-          }
-        };
-      }
-    }
-    return gl;
+    return originalGetContext(contextId, mergedOptions);
   };
+
+  canvas.addEventListener('webglcontextlost', (event) => {
+    event.preventDefault();
+    onContextLost();
+  });
+
+  canvas.addEventListener('webglcontextrestored', () => {
+    onContextRestored();
+  });
 }
 
 export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, ref) => {
@@ -215,11 +186,14 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
   const [isReady, setIsReady] = useState(false);
 
   // Track themes whose meshes + textures have actually settled in world.onscreen.js
+  // and the last applied theme + themeColor pair so color switches always re-apply cleanly.
   const settledThemesRef = useRef<Set<string>>(new Set());
+  const appliedConfigRef = useRef<{ theme: string; themeColor?: string } | null>(null);
   const prefetchedThemesRef = useRef<Set<string>>(new Set());
   const themeResolversRef = useRef<Map<string, Array<() => void>>>(new Map());
   const opQueueRef = useRef<Promise<any>>(Promise.resolve());
   const lastSyncedSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const contextLostRef = useRef(false);
 
   const enqueueOp = <T,>(fn: () => Promise<T>): Promise<T> => {
     const next = opQueueRef.current.then(fn, fn);
@@ -228,21 +202,36 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
   };
 
   const waitForThemeSettle = async (box: any, targetTheme: string, themeColor?: string) => {
-    if (settledThemesRef.current.has(targetTheme)) {
+    const opts = resolveDiceBoxOptions(targetTheme, themeColor);
+    const normalizedTheme = opts.theme as string;
+    const normalizedColor = opts.themeColor as string | undefined;
+
+    const alreadySettled = settledThemesRef.current.has(normalizedTheme);
+    const sameConfig =
+      appliedConfigRef.current?.theme === normalizedTheme &&
+      appliedConfigRef.current?.themeColor === normalizedColor;
+
+    if (alreadySettled && sameConfig) {
+      return;
+    }
+
+    if (alreadySettled) {
+      await box.updateConfig(opts);
+      await waitAnimationFrames(1);
+      appliedConfigRef.current = { theme: normalizedTheme, themeColor: normalizedColor };
       return;
     }
 
     let resolveThemeWaiter: (() => void) | undefined;
     const themePromise = new Promise<void>((resolve) => {
       resolveThemeWaiter = resolve;
-      const list = themeResolversRef.current.get(targetTheme) || [];
+      const list = themeResolversRef.current.get(normalizedTheme) || [];
       list.push(resolve);
-      themeResolversRef.current.set(targetTheme, list);
+      themeResolversRef.current.set(normalizedTheme, list);
     });
 
     let settleTimeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      const opts = resolveDiceBoxOptions(targetTheme, themeColor);
       await box.updateConfig(opts);
 
       // In @3d-dice/dice-box@1.1.4, loadTheme awaits Dice.loadModels before firing onThemeLoaded
@@ -254,26 +243,27 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
       ]);
 
       await waitAnimationFrames(1);
-      settledThemesRef.current.add(targetTheme);
+      settledThemesRef.current.add(normalizedTheme);
+      appliedConfigRef.current = { theme: normalizedTheme, themeColor: normalizedColor };
     } finally {
       if (settleTimeoutId !== undefined) {
         clearTimeout(settleTimeoutId);
       }
       if (resolveThemeWaiter) {
-        const list = themeResolversRef.current.get(targetTheme);
+        const list = themeResolversRef.current.get(normalizedTheme);
         if (list) {
           const remaining = list.filter((fn) => fn !== resolveThemeWaiter);
           if (remaining.length > 0) {
-            themeResolversRef.current.set(targetTheme, remaining);
+            themeResolversRef.current.set(normalizedTheme, remaining);
           } else {
-            themeResolversRef.current.delete(targetTheme);
+            themeResolversRef.current.delete(normalizedTheme);
           }
         }
       }
     }
   };
 
-  const syncCanvasSize = (forceDispatch = false) => {
+  const syncCanvasSize = (dispatchResizeIfChanged = false) => {
     const container = containerRef.current;
     if (!container) return;
     const width = container.clientWidth || window.innerWidth;
@@ -293,9 +283,9 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
       canvas.height = height;
     }
 
-    if (forceDispatch || needsInitialSize || sizeChanged) {
+    if (needsInitialSize || sizeChanged) {
       lastSyncedSizeRef.current = { width, height };
-      if (forceDispatch || needsInitialSize) {
+      if (dispatchResizeIfChanged || needsInitialSize) {
         window.dispatchEvent(new Event('resize'));
       }
     }
@@ -317,7 +307,7 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
       initPromiseRef.current.then((box) => {
         if (!active || !box) return;
         diceBoxRef.current = box;
-        syncCanvasSize(false);
+        syncCanvasSize(true);
         setIsReady(true);
         onReadyRef.current?.();
       });
@@ -329,9 +319,11 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
 
     initializedContainerRef.current = container;
     settledThemesRef.current.clear();
+    appliedConfigRef.current = null;
     prefetchedThemesRef.current.clear();
     themeResolversRef.current.clear();
     lastSyncedSizeRef.current = { width: 0, height: 0 };
+    contextLostRef.current = false;
     container.innerHTML = '';
 
     const { assetPath, resolvedOrigin } = resolveAssetConfig();
@@ -383,15 +375,29 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
       },
     });
 
-    // Upgrade WebGL texture sampling (8x anisotropic + trilinear) before initScene creates the Engine
-    enhanceCanvasWebGLQuality(container);
+    configureCanvasWebGLContext(
+      container,
+      () => {
+        contextLostRef.current = true;
+        settledThemesRef.current.clear();
+        appliedConfigRef.current = null;
+      },
+      () => {
+        contextLostRef.current = false;
+        settledThemesRef.current.clear();
+        appliedConfigRef.current = null;
+        lastSyncedSizeRef.current = { width: 0, height: 0 };
+        syncCanvasSize(true);
+      }
+    );
     // Ensure the created canvas has valid non-zero dimensions before/after init
     syncCanvasSize(false);
 
     const initPromise = box.init()
       .then(async () => {
         // world.onscreen.js initializes canvas.width/height to undefined (0) and aspect to NaN.
-        // Dispatch resize and wait 2 animation frames so DiceBox's rAF-debounced resizeWorld executes.
+        // Force a clean resizeWorld + 2 frames so Babylon engine matches the viewport.
+        lastSyncedSizeRef.current = { width: 0, height: 0 };
         syncCanvasSize(true);
         await waitAnimationFrames(2);
         syncCanvasSize(false);
@@ -400,6 +406,10 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
         // Allow ImportMeshAsync for the initial theme to finish registering cloned meshes & themeData
         await new Promise<void>((resolve) => setTimeout(resolve, 150));
         settledThemesRef.current.add(initialOptions.theme);
+        appliedConfigRef.current = {
+          theme: initialOptions.theme,
+          themeColor: initialOptions.themeColor,
+        };
         prefetchedThemesRef.current.add(initialOptions.theme);
 
         if (!active) {
@@ -419,20 +429,28 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
 
     initPromiseRef.current = initPromise;
 
-    const handleResize = () => {
+    const handleWindowResize = () => {
       syncCanvasSize(false);
     };
-    window.addEventListener('resize', handleResize);
+    const handleObserverResize = () => {
+      syncCanvasSize(true);
+    };
+    window.addEventListener('resize', handleWindowResize);
     const resizeObserver =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleObserverResize) : null;
     resizeObserver?.observe(container);
 
     return () => {
       active = false;
-      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('resize', handleWindowResize);
       resizeObserver?.disconnect();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isReady || props.isVisible === false) return;
+    syncCanvasSize(true);
+  }, [isReady, props.isVisible]);
 
   useEffect(() => {
     if (!isReady) return;
@@ -508,6 +526,8 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
   useImperativeHandle(ref, () => ({
     roll: (notation: DiceNotationInput, themeColor?: string, theme?: string) =>
       enqueueOp(async () => {
+        if (contextLostRef.current) return null;
+
         let box = diceBoxRef.current;
         if (!box && initPromiseRef.current) {
           box = await Promise.race([
@@ -517,7 +537,7 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
         }
         if (!box) return null;
 
-        syncCanvasSize(false);
+        syncCanvasSize(true);
 
         const options = resolveDiceBoxOptions(theme || props.initialTheme || 'diceOfRolling', themeColor);
         await waitForThemeSettle(box, options.theme, options.themeColor);
@@ -559,13 +579,10 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
     },
     updateConfig: (themeColor?: string, theme?: string) =>
       enqueueOp(async () => {
+        if (contextLostRef.current) return;
         const box = diceBoxRef.current;
         if (!box) return;
         const options = resolveDiceBoxOptions(theme || props.initialTheme || 'diceOfRolling', themeColor);
-        if (settledThemesRef.current.has(options.theme)) {
-          await box.updateConfig(options);
-          return;
-        }
         await waitForThemeSettle(box, options.theme, options.themeColor);
       }),
     isReady,

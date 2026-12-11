@@ -1,56 +1,123 @@
 import React, { useId, useState } from 'react';
 import {
+  ArrowsClockwise,
+  CaretDown,
+  CaretUp,
   Check,
   Copy,
-  Crown,
-  KeyRound,
-  Link2,
+  CrownSimple,
+  Key,
+  LinkSimple,
   Lock,
-  LogIn,
+  LockOpen,
   Plus,
-  RefreshCw,
-  ShieldAlert,
-  Unlock,
-  UserX,
-  Users,
+  ShieldCheck,
+  ShieldWarning,
+  SignIn,
+  UsersThree,
+  UserMinus,
   X,
-} from 'lucide-react';
+} from '@phosphor-icons/react';
 import { cn } from '../utils';
-import type { PartySummary, TableParticipant } from '../table/types';
-import { normalizePartyCode } from '../table/validation';
+import type {
+  PartySummary,
+  PlayerTablePermissions,
+  TableParticipant,
+} from '../table/types';
+import {
+  DEFAULT_PLAYER_PERMISSIONS,
+  normalizePartyCode,
+  sanitizePlayerPermissions,
+} from '../table/validation';
 
 interface PartyInvitePanelProps {
   party: PartySummary | null;
   isHostDm: boolean;
+  isGm: boolean;
   partyBusy: boolean;
   partyError: string | null;
   localPeerId: string;
   localName: string;
   participants: TableParticipant[];
+  playerPermissionsMap: Record<string, PlayerTablePermissions>;
   initialJoinCode?: string;
   onCreateParty: (title: string) => Promise<PartySummary | null>;
   onJoinPartyByCode: (code: string, playerName: string) => Promise<PartySummary | null>;
   onToggleLock: (locked: boolean) => Promise<void>;
   onRotateCode: () => Promise<void>;
   onKickMember: (targetPeerId: string) => Promise<void>;
+  onSetPlayerPermissions: (targetPeerId: string, permissions: Partial<PlayerTablePermissions>) => void;
   onCopyInviteLink: (overrideCode?: string) => Promise<void>;
   onDismissError: () => void;
 }
 
+const PERMISSION_ITEMS: { key: keyof PlayerTablePermissions; label: string }[] = [
+  { key: 'measure', label: 'Ruler / Measure' },
+  { key: 'ping', label: 'Map Ping' },
+  { key: 'moveOwnTokens', label: 'Own Token' },
+  { key: 'manageTokens', label: 'All Tokens' },
+  { key: 'draw', label: 'Draw & Eraser' },
+  { key: 'eraseAny', label: 'Erase Any' },
+  { key: 'pins', label: 'Map Pins' },
+  { key: 'fog', label: 'Fog of War' },
+  { key: 'map', label: 'Map & Grid' },
+];
+
+const PERMISSION_PRESETS: { id: string; label: string; perms: PlayerTablePermissions }[] = [
+  {
+    id: 'spectator',
+    label: 'View Only',
+    perms: {
+      measure: false,
+      ping: false,
+      moveOwnTokens: false,
+      manageTokens: false,
+      draw: false,
+      eraseAny: false,
+      pins: false,
+      fog: false,
+      map: false,
+    },
+  },
+  {
+    id: 'standard',
+    label: 'Standard',
+    perms: { ...DEFAULT_PLAYER_PERMISSIONS },
+  },
+  {
+    id: 'builder',
+    label: 'Co-Builder',
+    perms: {
+      measure: true,
+      ping: true,
+      moveOwnTokens: true,
+      manageTokens: true,
+      draw: true,
+      eraseAny: true,
+      pins: true,
+      fog: false,
+      map: false,
+    },
+  },
+];
+
 export default function PartyInvitePanel({
   party,
   isHostDm,
+  isGm,
   partyBusy,
   partyError,
   localPeerId,
   localName,
   participants,
+  playerPermissionsMap,
   initialJoinCode = '',
   onCreateParty,
   onJoinPartyByCode,
   onToggleLock,
   onRotateCode,
   onKickMember,
+  onSetPlayerPermissions,
   onCopyInviteLink,
   onDismissError,
 }: PartyInvitePanelProps) {
@@ -63,6 +130,69 @@ export default function PartyInvitePanel({
   const [showAltJoin, setShowAltJoin] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [expandedPermPeerId, setExpandedPermPeerId] = useState<string | null>(null);
+
+  const canManagePerms = isGm && (!party || isHostDm);
+
+  const resolvePeerPerms = (peerId: string): PlayerTablePermissions => {
+    const fallback = playerPermissionsMap?.['__default__']
+      ? sanitizePlayerPermissions(playerPermissionsMap['__default__'], DEFAULT_PLAYER_PERMISSIONS)
+      : DEFAULT_PLAYER_PERMISSIONS;
+    const specific = playerPermissionsMap?.[peerId];
+    return specific ? sanitizePlayerPermissions(specific, fallback) : { ...fallback };
+  };
+
+  const renderPermissionEditor = (targetPeerId: string, targetLabel: string) => {
+    const cur = resolvePeerPerms(targetPeerId);
+    return (
+      <div className="px-2.5 pb-2.5 pt-2 bg-[#08070e] border-t border-white/[0.06] space-y-2">
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+            Tools for {targetLabel}
+          </span>
+          <div className="flex items-center gap-1">
+            {PERMISSION_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onSetPlayerPermissions(targetPeerId, preset.perms)}
+                className="px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-[#dfc088]/22 border border-white/10 hover:border-[#dfc088]/45 text-[10px] text-slate-200 hover:text-[#f5e3be] cursor-pointer transition-colors"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {PERMISSION_ITEMS.map((item) => {
+            const enabled = cur[item.key];
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-pressed={enabled}
+                onClick={() =>
+                  onSetPlayerPermissions(targetPeerId, {
+                    ...cur,
+                    [item.key]: !enabled,
+                  })
+                }
+                className={cn(
+                  'px-1.5 py-1 rounded text-[10px] font-medium border text-left truncate cursor-pointer transition-colors',
+                  enabled
+                    ? 'bg-[#dfc088]/18 border-[#dfc088]/55 text-[#f5e3be]'
+                    : 'bg-white/[0.02] border-white/10 text-slate-400 hover:text-slate-200'
+                )}
+              >
+                {enabled ? '✓ ' : ''}
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
 
   const handleCopyCode = async () => {
     if (!party) return;
@@ -105,7 +235,7 @@ export default function PartyInvitePanel({
     >
       <div className="flex items-baseline justify-between gap-2">
         <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6] flex items-center gap-1.5">
-          <KeyRound className="w-4 h-4 text-[#dfc088]" />
+          <Key weight="duotone" className="w-4 h-4 text-[#dfc088]" />
           <span>Party &amp; DM Code</span>
         </h3>
         {party ? (
@@ -123,7 +253,7 @@ export default function PartyInvitePanel({
           className="border-s-2 border-rose-400 bg-rose-950/40 px-2.5 py-2 text-xs text-rose-200 flex items-start justify-between gap-2"
         >
           <div className="flex items-start gap-1.5 min-w-0">
-            <ShieldAlert className="w-3.5 h-3.5 text-rose-300 shrink-0 mt-0.5" />
+            <ShieldWarning weight="duotone" className="w-3.5 h-3.5 text-rose-300 shrink-0 mt-0.5" />
             <span className="break-words">{partyError}</span>
           </div>
           <button
@@ -192,7 +322,7 @@ export default function PartyInvitePanel({
                   title="Copy Direct Join URL"
                   className="px-2.5 py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/12 text-[11px] font-medium text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                 >
-                  {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                  {copiedLink ? <Check className="w-3.5 h-3.5" /> : <LinkSimple className="w-3.5 h-3.5" />}
                   <span>{copiedLink ? 'Copied' : 'Link'}</span>
                 </button>
               </div>
@@ -213,7 +343,7 @@ export default function PartyInvitePanel({
                   )}
                 >
                   {party.locked ? (
-                    <Unlock className="w-3.5 h-3.5" />
+                    <LockOpen className="w-3.5 h-3.5" />
                   ) : (
                     <Lock className="w-3.5 h-3.5" />
                   )}
@@ -225,7 +355,7 @@ export default function PartyInvitePanel({
                   onClick={onRotateCode}
                   className="py-1.5 px-2 rounded border border-white/12 bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <ArrowsClockwise className="w-3.5 h-3.5" />
                   <span>New Code</span>
                 </button>
               </div>
@@ -236,7 +366,7 @@ export default function PartyInvitePanel({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px] text-slate-400">
               <span className="flex items-center gap-1">
-                <Users className="w-3.5 h-3.5 text-[#dfc088]" />
+                <UsersThree weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
                 <span>Party Roster ({party.members.length})</span>
               </span>
               <button
@@ -253,48 +383,98 @@ export default function PartyInvitePanel({
                 const isHost = member.peerId === party.hostPeerId || member.role === 'gm';
                 const isSelf = member.peerId === localPeerId;
                 const livePeer = participants.find((p) => p.peerId === member.peerId);
+                const permOpen = expandedPermPeerId === member.peerId;
+                const peerPerms = resolvePeerPerms(member.peerId);
+                const activeCount = PERMISSION_ITEMS.filter((it) => peerPerms[it.key]).length;
                 return (
-                  <div
-                    key={member.peerId}
-                    className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0 flex items-center gap-2">
-                      {isHost ? (
-                        <Crown className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
-                      ) : (
-                        <span
-                          className="w-2.5 h-2.5 rounded-sm shrink-0 border border-white/25"
-                          style={{ backgroundColor: livePeer?.color || '#38bdf8' }}
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <div className="text-slate-100 font-medium truncate">
-                          {member.name}
-                          {isSelf ? ' (You)' : ''}
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-400">
-                          {isHost ? 'Dungeon Master' : 'Player'}
-                          {livePeer?.voiceJoined ? ' · In Voice' : livePeer ? ' · At Table' : ''}
+                  <div key={member.peerId}>
+                    <div className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0 flex items-center gap-2">
+                        {isHost ? (
+                          <CrownSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
+                        ) : (
+                          <span
+                            className="w-2.5 h-2.5 rounded-sm shrink-0 border border-white/25"
+                            style={{ backgroundColor: livePeer?.color || '#38bdf8' }}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-slate-100 font-medium truncate">
+                            {member.name}
+                            {isSelf ? ' (You)' : ''}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-400">
+                            {isHost ? 'Dungeon Master' : `Player · ${activeCount}/9 tools`}
+                            {livePeer?.voiceJoined ? ' · In Voice' : livePeer ? ' · At Table' : ''}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    {isHostDm && !isHost && (
-                      <button
-                        type="button"
-                        disabled={partyBusy}
-                        onClick={() => onKickMember(member.peerId)}
-                        title={`Kick ${member.name}`}
-                        aria-label={`Kick ${member.name}`}
-                        className="px-2 py-1 rounded bg-rose-950/40 hover:bg-rose-900/60 border border-rose-400/35 text-[11px] text-rose-200 flex items-center gap-1 cursor-pointer shrink-0 transition-colors disabled:opacity-50"
-                      >
-                        <UserX className="w-3 h-3" />
-                        <span>Kick</span>
-                      </button>
-                    )}
+                      {canManagePerms && !isHost && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedPermPeerId((prev) =>
+                                prev === member.peerId ? null : member.peerId
+                              )
+                            }
+                            aria-expanded={permOpen}
+                            aria-label={`Permissions for ${member.name}`}
+                            className={cn(
+                              'px-2 py-1 rounded border text-[11px] flex items-center gap-1 cursor-pointer transition-colors',
+                              permOpen
+                                ? 'bg-[#dfc088]/20 border-[#dfc088]/55 text-[#f5e3be]'
+                                : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/12 text-slate-200'
+                            )}
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>Access</span>
+                            {permOpen ? (
+                              <CaretUp className="w-3 h-3" />
+                            ) : (
+                              <CaretDown className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={partyBusy}
+                            onClick={() => onKickMember(member.peerId)}
+                            title={`Kick ${member.name}`}
+                            aria-label={`Kick ${member.name}`}
+                            className="p-1.5 rounded bg-rose-950/40 hover:bg-rose-900/60 border border-rose-400/35 text-rose-200 cursor-pointer transition-colors disabled:opacity-50"
+                          >
+                            <UserMinus className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {canManagePerms && !isHost && permOpen && renderPermissionEditor(member.peerId, member.name)}
                   </div>
                 );
               })}
+
+              {canManagePerms && (
+                <div>
+                  <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] bg-white/[0.02]">
+                    <span className="text-slate-400">Default for New Joiners</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedPermPeerId((prev) =>
+                          prev === '__default__' ? null : '__default__'
+                        )
+                      }
+                      className="text-[#dfc088] hover:text-[#f5e3be] flex items-center gap-1 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>{expandedPermPeerId === '__default__' ? 'Done' : 'Edit Defaults'}</span>
+                    </button>
+                  </div>
+                  {expandedPermPeerId === '__default__' &&
+                    renderPermissionEditor('__default__', 'New Players')}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -306,7 +486,7 @@ export default function PartyInvitePanel({
             className="rounded-md bg-[#12101c] border border-white/12 p-3 space-y-2"
           >
             <div className="text-xs font-medium text-[#f4efe6] flex items-center gap-1.5">
-              <LogIn className="w-3.5 h-3.5 text-[#dfc088]" />
+              <SignIn weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
               <span>Join a DM&apos;s Party</span>
             </div>
             <div className="grid grid-cols-2 gap-1.5">
@@ -352,7 +532,7 @@ export default function PartyInvitePanel({
               disabled={partyBusy || normalizePartyCode(joinCodeInput).length < 4}
               className="w-full py-1.5 rounded bg-[#dfc088] hover:bg-[#ebd19f] text-[#090810] font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
             >
-              <LogIn className="w-3.5 h-3.5" />
+              <SignIn className="w-3.5 h-3.5" />
               <span>{partyBusy ? 'Joining...' : 'Join with DM Code'}</span>
             </button>
           </form>
@@ -363,7 +543,7 @@ export default function PartyInvitePanel({
             className="rounded-md bg-[#100e18] border border-white/10 p-3 space-y-2"
           >
             <div className="text-xs font-medium text-[#f4efe6] flex items-center gap-1.5">
-              <Crown className="w-3.5 h-3.5 text-[#dfc088]" />
+              <CrownSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
               <span>Host as Dungeon Master</span>
             </div>
             <div>
@@ -395,6 +575,75 @@ export default function PartyInvitePanel({
               </div>
             </div>
           </form>
+
+          {/* Live Room Player Permissions (even before generating a DM Party Code) */}
+          {canManagePerms && (
+            <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded bg-[#0c0a14]">
+              <div className="px-2.5 py-1.5 flex items-center justify-between text-[11px] text-slate-400">
+                <span className="flex items-center gap-1">
+                  <ShieldCheck weight="duotone" className="w-3 h-3 text-[#dfc088]" />
+                  <span>Room Player Permissions</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedPermPeerId((prev) =>
+                      prev === '__default__' ? null : '__default__'
+                    )
+                  }
+                  className="text-[#dfc088] hover:text-[#f5e3be] cursor-pointer"
+                >
+                  {expandedPermPeerId === '__default__' ? 'Done' : 'New Player Defaults'}
+                </button>
+              </div>
+              {expandedPermPeerId === '__default__' &&
+                renderPermissionEditor('__default__', 'New Players')}
+
+              {participants
+                .filter((p) => p.role !== 'gm' && p.peerId !== localPeerId)
+                .map((peer) => {
+                  const permOpen = expandedPermPeerId === peer.peerId;
+                  const peerPerms = resolvePeerPerms(peer.peerId);
+                  const activeCount = PERMISSION_ITEMS.filter((it) => peerPerms[it.key]).length;
+                  return (
+                    <div key={peer.peerId}>
+                      <div className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span
+                            className="w-2.5 h-2.5 rounded-sm shrink-0 border border-white/25"
+                            style={{ backgroundColor: peer.color || '#38bdf8' }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-slate-100 font-medium truncate">{peer.name}</div>
+                            <div className="text-[10px] font-mono text-slate-400">
+                              Player · {activeCount}/9 tools
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedPermPeerId((prev) =>
+                              prev === peer.peerId ? null : peer.peerId
+                            )
+                          }
+                          className={cn(
+                            'px-2 py-1 rounded border text-[11px] flex items-center gap-1 cursor-pointer transition-colors',
+                            permOpen
+                              ? 'bg-[#dfc088]/20 border-[#dfc088]/55 text-[#f5e3be]'
+                              : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/12 text-slate-200'
+                          )}
+                        >
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>Access</span>
+                        </button>
+                      </div>
+                      {permOpen && renderPermissionEditor(peer.peerId, peer.name)}
+                    </div>
+                  );
+                })}
+            </div>
+          )}
         </div>
       )}
 

@@ -1428,10 +1428,15 @@ export function useWebRTCVoice(params: {
           await entry.pc.setRemoteDescription(desc);
           entry.isSettingRemoteAnswerPending = false;
 
-          for (const cand of entry.pendingCandidates) {
-            await entry.pc.addIceCandidate(new RTCIceCandidate(cand));
-          }
+          const buffered = entry.pendingCandidates;
           entry.pendingCandidates = [];
+          for (const cand of buffered) {
+            try {
+              await entry.pc.addIceCandidate(new RTCIceCandidate(cand));
+            } catch {
+              // Ignore stale queued ICE candidate so SDP answer creation proceeds
+            }
+          }
 
           if (desc.type === 'offer') {
             const answer = await entry.pc.createAnswer();

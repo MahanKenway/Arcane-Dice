@@ -145,12 +145,32 @@ export default function LiquidGlassSurface({
     });
     if (hostRef.current) ro.observe(hostRef.current);
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglActive(false);
+    };
+    const onContextRestored = () => {
+      const ok = engine.reinitialize();
+      setWebglActive(ok);
+      if (ok) {
+        if (backdropRef.current.canvas) {
+          engine.uploadBackdrop(backdropRef.current.canvas);
+        }
+        requestAnimationFrame(drawCurrentFrame);
+      }
+    };
+
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+
     const onWindowResize = () => requestAnimationFrame(drawCurrentFrame);
     window.addEventListener('resize', onWindowResize, { passive: true });
     requestAnimationFrame(drawCurrentFrame);
 
     return () => {
       ro.disconnect();
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       window.removeEventListener('resize', onWindowResize);
       engine.dispose();
       engineRef.current = null;

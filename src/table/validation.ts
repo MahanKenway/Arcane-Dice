@@ -1,4 +1,5 @@
 import type {
+  PlayerTablePermissions,
   TableDrawing,
   TableFogShape,
   TableMapConfig,
@@ -7,6 +8,76 @@ import type {
   TableSharedRoll,
   TableToken,
 } from './types';
+
+export const DEFAULT_PLAYER_PERMISSIONS: PlayerTablePermissions = {
+  measure: true,
+  ping: true,
+  moveOwnTokens: true,
+  manageTokens: false,
+  draw: false,
+  eraseAny: false,
+  pins: false,
+  fog: false,
+  map: false,
+};
+
+export const GM_FULL_PERMISSIONS: PlayerTablePermissions = {
+  measure: true,
+  ping: true,
+  moveOwnTokens: true,
+  manageTokens: true,
+  draw: true,
+  eraseAny: true,
+  pins: true,
+  fog: true,
+  map: true,
+};
+
+export function sanitizePlayerPermissions(
+  raw: unknown,
+  base: PlayerTablePermissions = DEFAULT_PLAYER_PERMISSIONS
+): PlayerTablePermissions {
+  if (!raw || typeof raw !== 'object') return { ...base };
+  const p = raw as Record<string, unknown>;
+  return {
+    measure: typeof p.measure === 'boolean' ? p.measure : base.measure,
+    ping: typeof p.ping === 'boolean' ? p.ping : base.ping,
+    moveOwnTokens: typeof p.moveOwnTokens === 'boolean' ? p.moveOwnTokens : base.moveOwnTokens,
+    manageTokens: typeof p.manageTokens === 'boolean' ? p.manageTokens : base.manageTokens,
+    draw: typeof p.draw === 'boolean' ? p.draw : base.draw,
+    eraseAny: typeof p.eraseAny === 'boolean' ? p.eraseAny : base.eraseAny,
+    pins: typeof p.pins === 'boolean' ? p.pins : base.pins,
+    fog: typeof p.fog === 'boolean' ? p.fog : base.fog,
+    map: typeof p.map === 'boolean' ? p.map : base.map,
+  };
+}
+
+export function sanitizePlayerPermissionsMap(
+  raw: unknown
+): Record<string, PlayerTablePermissions> {
+  if (!raw || typeof raw !== 'object') return {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, 64);
+  const out: Record<string, PlayerTablePermissions> = {};
+  for (const [k, v] of entries) {
+    const cleanKey = k === '__default__' ? '__default__' : sanitizePeerId(k);
+    if (!cleanKey) continue;
+    out[cleanKey] = sanitizePlayerPermissions(v, DEFAULT_PLAYER_PERMISSIONS);
+  }
+  return out;
+}
+
+export function resolveEffectivePermissions(
+  state: Pick<TableRoomState, 'playerPermissions'> | null | undefined,
+  peerId: string,
+  role: 'gm' | 'player'
+): PlayerTablePermissions {
+  if (role === 'gm') return { ...GM_FULL_PERMISSIONS };
+  const tableDefault = state?.playerPermissions?.['__default__']
+    ? sanitizePlayerPermissions(state.playerPermissions['__default__'], DEFAULT_PLAYER_PERMISSIONS)
+    : DEFAULT_PLAYER_PERMISSIONS;
+  const specific = peerId ? state?.playerPermissions?.[peerId] : undefined;
+  return specific ? sanitizePlayerPermissions(specific, tableDefault) : { ...tableDefault };
+}
 
 export const MAX_IMAGE_ASSET_BYTES = 6 * 1024 * 1024; // 6 MB
 export const ALLOWED_IMAGE_MIMES = new Set([
@@ -256,6 +327,7 @@ export function createDefaultRoomState(roomId: string): TableRoomState {
     fogEnabled: false,
     fogShapes: [],
     recentRolls: [],
+    playerPermissions: {},
   };
 }
 

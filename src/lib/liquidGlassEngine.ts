@@ -332,11 +332,23 @@ export class LiquidGlassSurfaceEngine {
   }
 
   public get isReady(): boolean {
-    return Boolean(this.gl && this.program && !this.disposed);
+    return Boolean(this.gl && !this.gl.isContextLost() && this.program && !this.disposed);
+  }
+
+  public reinitialize(): boolean {
+    if (this.disposed) return false;
+    this.gl = null;
+    this.program = null;
+    this.texture = null;
+    this.positionBuffer = null;
+    this.texcoordBuffer = null;
+    this.uniforms = {};
+    this.init();
+    return this.isReady;
   }
 
   public uploadBackdrop(source: HTMLCanvasElement) {
-    if (!this.gl || !this.texture || this.disposed) return;
+    if (!this.gl || this.gl.isContextLost() || !this.texture || this.disposed) return;
     if (source.width < 2 || source.height < 2) return;
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0);
@@ -359,7 +371,7 @@ export class LiquidGlassSurfaceEngine {
     textureHeight: number;
     options: LiquidGlassOptions;
   }) {
-    if (!this.gl || !this.program || this.disposed) return;
+    if (!this.gl || this.gl.isContextLost() || !this.program || this.disposed) return;
     const gl = this.gl;
     const {
       width,

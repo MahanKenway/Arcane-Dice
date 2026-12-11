@@ -18,8 +18,9 @@ import {
   ShieldCheck,
   ShieldAlert,
   ChevronDown,
-  Network,
   LayoutGrid,
+  Feather,
+  ChevronRight,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils';
@@ -45,6 +46,8 @@ import {
   resolveDndSkill,
   type DndCampaignSharedState,
   type DndTableSnapshot,
+  type IkolCanvasContextSummary,
+  type IkolMapHookSuggestion,
   type InternalAgentAction,
   type PausedEquolTask,
   type UpdateScenePayload,
@@ -319,7 +322,17 @@ export default function App() {
     }
   };
 
-  const [material, setMaterial] = useState<DiceMaterial>('rolling');
+  const [material, setMaterial] = useState<DiceMaterial>(() => {
+    try {
+      const saved = localStorage.getItem('arcane_dice_material') as DiceMaterial | null;
+      if (saved && MATERIALS.some((m) => m.id === saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return 'rolling';
+  });
   const [bgOpacity, setBgOpacity] = useState<number>(() => {
     const saved = localStorage.getItem('arcane_dice_bg_opacity');
     const parsed = saved ? parseFloat(saved) : NaN;
@@ -339,6 +352,14 @@ export default function App() {
     loadCampaignState()
   );
   const [pausedEquolTask, setPausedEquolTask] = useState<PausedEquolTask | null>(null);
+  const [canvasContext, setCanvasContext] = useState<IkolCanvasContextSummary | undefined>(
+    undefined
+  );
+  const [pendingIkolPin, setPendingIkolPin] = useState<IkolMapHookSuggestion | null>(null);
+
+  const handleConsumePendingIkolPin = useCallback(() => {
+    setPendingIkolPin(null);
+  }, []);
 
   useEffect(() => {
     saveCampaignState(campaignState);
@@ -422,7 +443,25 @@ export default function App() {
   const [rainbowColor, setRainbowColor] = useState('#ff3366');
 
   useEffect(() => {
-    if (material !== 'prismatic') return;
+    try {
+      localStorage.setItem('arcane_dice_material', material);
+    } catch {
+      // Ignore storage error
+    }
+  }, [material]);
+
+  useEffect(() => {
+    if (
+      material !== 'prismatic' ||
+      workspaceMode !== 'dice' ||
+      isRolling ||
+      isSettingsOpen ||
+      isVaultOpen ||
+      isA2ABridgeOpen ||
+      isHistoryOpen
+    ) {
+      return;
+    }
     const colors = MATERIALS.filter((m) => m.id !== 'prismatic').map((m) => m.hex);
     let idx = 0;
     const interval = setInterval(() => {
@@ -430,9 +469,25 @@ export default function App() {
       setRainbowColor(colors[idx]);
     }, 1500);
     return () => clearInterval(interval);
-  }, [material]);
+  }, [
+    material,
+    workspaceMode,
+    isRolling,
+    isSettingsOpen,
+    isVaultOpen,
+    isA2ABridgeOpen,
+    isHistoryOpen,
+  ]);
 
-  const lastAppliedConfigRef = useRef<{ theme: string; hex: string } | null>(null);
+  const initialMaterialConfig = MATERIALS.find((m) => m.id === material) || MATERIALS[0];
+  const initialDiceConfigRef = useRef<{ theme: string; hex: string }>({
+    theme: initialMaterialConfig.theme,
+    hex: initialMaterialConfig.hex,
+  });
+  const lastAppliedConfigRef = useRef<{ theme: string; hex: string } | null>({
+    theme: initialMaterialConfig.theme,
+    hex: initialMaterialConfig.hex,
+  });
 
   useEffect(() => {
     if (!isPhysicsReady || !physicsDiceRef.current || isRolling) return;
@@ -806,7 +861,12 @@ export default function App() {
   };
 
   const handleClear = () => {
-    if (isRolling) return;
+    rollAttemptIdRef.current += 1;
+    if (resultTimerRef.current !== null) {
+      clearTimeout(resultTimerRef.current);
+      resultTimerRef.current = null;
+    }
+    setIsRolling(false);
     clearEffectTimers();
     setShouldShake(false);
     setParticles([]);
@@ -958,6 +1018,7 @@ export default function App() {
       diceMaterial: material,
     },
     campaignState,
+    canvasContext,
   };
 
   const tableSnapshotRef = useRef(tableSnapshot);
@@ -1010,38 +1071,61 @@ export default function App() {
 
   const handleInternalTriggerRoll = useCallback(
     (payload?: Extract<InternalAgentAction, { type: 'trigger_roll' }>['payload']) => {
-      if (payload?.pool && typeof payload.pool === 'object') {
-        const sanitizedPool: Record<string, number> = {};
-        for (const [die, qty] of Object.entries(payload.pool)) {
-          if (DICE_TYPES.includes(die as DiceType) && typeof qty === 'number' && qty > 0) {
-            sanitizedPool[die] = Math.min(20, Math.round(qty));
+      const runRoll = () => {
+        if (payload?.pool && typeof payload.pool === 'object') {
+          const sanitizedPool: Record<string, number> = {};
+          for (const [die, qty] of Object.entries(payload.pool)) {
+            if (DICE_TYPES.includes(die as DiceType) && typeof qty === 'number' && qty > 0) {
+              sanitizedPool[die] = Math.min(20, Math.round(qty));
+            }
+          }
+          if (Object.keys(sanitizedPool).length > 0) {
+            setIsMultiMode(true);
+            setSelectedPool(sanitizedPool as Record<DiceType, number>);
+            setTimeout(() => {
+              handleRollRef.current();
+            }, 0);
+            return;
           }
         }
-        if (Object.keys(sanitizedPool).length > 0) {
-          setIsMultiMode(true);
-          setSelectedPool(sanitizedPool as Record<DiceType, number>);
-          setTimeout(() => {
-            handleRollRef.current();
-          }, 0);
+        if (payload?.diceType && DICE_TYPES.includes(payload.diceType)) {
+          setIsMultiMode(false);
+          const safeCount =
+            typeof payload.count === 'number' && Number.isFinite(payload.count)
+              ? Math.min(20, Math.max(1, Math.round(payload.count)))
+              : 1;
+          handleRollRef.current(payload.diceType, safeCount);
           return;
         }
-      }
-      if (payload?.diceType && DICE_TYPES.includes(payload.diceType)) {
-        setIsMultiMode(false);
-        const safeCount =
-          typeof payload.count === 'number' && Number.isFinite(payload.count)
-            ? Math.min(20, Math.max(1, Math.round(payload.count)))
-            : 1;
-        handleRollRef.current(payload.diceType, safeCount);
+        handleRollRef.current(isMultiMode ? undefined : activeDice);
+      };
+
+      if (workspaceMode !== 'dice') {
+        setWorkspaceMode('dice');
+        if (typeof window !== 'undefined') {
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('mode', 'dice');
+            window.history.replaceState(null, '', url.toString());
+          } catch {
+            // Ignore history error
+          }
+        }
+        setTimeout(runRoll, 80);
         return;
       }
-      handleRollRef.current(isMultiMode ? undefined : activeDice);
+
+      runRoll();
     },
-    [isMultiMode, activeDice]
+    [isMultiMode, activeDice, workspaceMode]
   );
 
   const handleInternalUpdateScene = useCallback((patch: UpdateScenePayload) => {
     setCampaignState((prev) => mergeCampaignState(prev, patch));
+  }, []);
+
+  const handleInternalSpawnPin = useCallback((hook: IkolMapHookSuggestion) => {
+    setPendingIkolPin(hook);
   }, []);
 
   useEffect(() => {
@@ -1051,6 +1135,7 @@ export default function App() {
       onPrepareCheck: handleInternalPrepareCheck,
       onTriggerRoll: handleInternalTriggerRoll,
       onUpdateScene: handleInternalUpdateScene,
+      onSpawnPin: handleInternalSpawnPin,
     });
     internalAgentRef.current = agent;
     agent.mount();
@@ -1067,8 +1152,14 @@ export default function App() {
       onPrepareCheck: handleInternalPrepareCheck,
       onTriggerRoll: handleInternalTriggerRoll,
       onUpdateScene: handleInternalUpdateScene,
+      onSpawnPin: handleInternalSpawnPin,
     });
-  }, [handleInternalPrepareCheck, handleInternalTriggerRoll, handleInternalUpdateScene]);
+  }, [
+    handleInternalPrepareCheck,
+    handleInternalTriggerRoll,
+    handleInternalUpdateScene,
+    handleInternalSpawnPin,
+  ]);
 
   useEffect(() => {
     internalAgentRef.current?.pushSnapshot(tableSnapshot);
@@ -1088,6 +1179,7 @@ export default function App() {
     bgTint,
     material,
     campaignState,
+    canvasContext,
   ]);
 
   const activeTint = BACKGROUND_TINTS.find((t) => t.id === bgTint) || BACKGROUND_TINTS[0];
@@ -1134,6 +1226,15 @@ export default function App() {
   const switchWorkspaceMode = useCallback(
     (mode: 'dice' | 'table') => {
       soundFx.click(soundEnabled);
+      if (mode !== 'dice') {
+        rollAttemptIdRef.current += 1;
+        if (resultTimerRef.current !== null) {
+          clearTimeout(resultTimerRef.current);
+          resultTimerRef.current = null;
+        }
+        setIsRolling(false);
+        physicsDiceRef.current?.clear();
+      }
       setWorkspaceMode(mode);
       if (typeof window !== 'undefined') {
         try {
@@ -1193,6 +1294,19 @@ export default function App() {
             aria-label="Canvas studio controls"
             className="flex items-center gap-1.5 shrink-0"
           >
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsA2ABridgeOpen(true);
+              }}
+              className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-white/14 text-xs font-sans font-medium text-[#f5e3be] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Ask Ikol Co-DM"
+            >
+              <Feather className="w-3.5 h-3.5 text-[#dfc088]" />
+              <span>Ask Ikol</span>
+            </button>
+
             <button
               type="button"
               onClick={() => switchWorkspaceMode('dice')}
@@ -1273,6 +1387,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setIsA2ABridgeOpen(true);
+              }}
+              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-[#f5e3be] hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Ask Ikol Co-DM"
+            >
+              <Feather className="w-3.5 h-3.5 text-[#dfc088]" />
+              <span className="hidden sm:inline">Ikol</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => switchWorkspaceMode('table')}
               className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title="Open Tabletop Canvas & Voice Party"
@@ -1291,6 +1418,9 @@ export default function App() {
           soundEnabled={soundEnabled}
           latestDiceRoll={currentRoll}
           onOpenDiceMode={() => switchWorkspaceMode('dice')}
+          onCanvasContextChange={setCanvasContext}
+          pendingIkolPin={pendingIkolPin}
+          onConsumePendingIkolPin={handleConsumePendingIkolPin}
         />
       </div>
 
@@ -1298,8 +1428,9 @@ export default function App() {
       <div className={workspaceMode === 'dice' ? 'contents' : 'pointer-events-none opacity-0 invisible'}>
         <PhysicsDice
           ref={physicsDiceRef}
-          initialTheme="diceOfRolling"
-          initialThemeColor="#eab308"
+          isVisible={workspaceMode === 'dice'}
+          initialTheme={initialDiceConfigRef.current.theme}
+          initialThemeColor={initialDiceConfigRef.current.hex}
           onReady={() => setIsPhysicsReady(true)}
         />
       </div>
@@ -1310,7 +1441,7 @@ export default function App() {
         onClick={handleMainStageClick}
         className="relative flex-1 flex flex-col items-center justify-center px-4 py-2 sm:py-3 max-w-5xl mx-auto w-full cursor-pointer"
       >
-        {/* Equol HITL Roll Request Strip (Only visible when Equol pauses in input-required) */}
+        {/* Ikol Roll Request Strip (Only visible when Ikol pauses awaiting a tabletop roll) */}
         <AnimatePresence>
           {pausedEquolTask && (
             <motion.div
@@ -1320,8 +1451,8 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
               className="interactive-card relative z-30 mb-3 max-w-lg w-full liquid-glass-pill border border-[#dfc088]/45 rounded-full px-4 py-1.5 flex items-center justify-between gap-3 text-xs"
             >
-              <span className="truncate text-[#f5e3be] font-sans">
-                Equol awaits roll · {pausedEquolTask.promptText}
+              <span dir="auto" className="truncate text-[#f5e3be] font-sans">
+                Ikol awaits roll · {pausedEquolTask.promptText}
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
@@ -1329,13 +1460,13 @@ export default function App() {
                   className="px-2.5 py-1 rounded-full bg-[#c9a461]/25 hover:bg-[#c9a461]/40 text-[#f6e2b7] font-medium transition-colors cursor-pointer whitespace-nowrap"
                 >
                   {currentRoll && currentRoll.timestamp >= new Date(pausedEquolTask.createdAt).getTime()
-                    ? 'Resume Equol'
-                    : 'Open Bridge'}
+                    ? 'Resume Ikol'
+                    : 'Ask Ikol'}
                 </button>
                 <button
                   onClick={() => setPausedEquolTask(null)}
                   className="p-1 rounded-full text-slate-400 hover:text-white cursor-pointer"
-                  aria-label="Dismiss Equol prompt"
+                  aria-label="Dismiss Ikol prompt"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -2474,16 +2605,16 @@ export default function App() {
                   </div>
                 </section>
 
-                {/* A2A Protocol & Equol Bridge */}
+                {/* Ikol Co-DM Companion */}
                 <section className="pt-4 border-t border-white/10 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
-                    <Network className="w-4 h-4 text-[#dfc088] shrink-0" />
+                    <Feather className="w-4 h-4 text-[#dfc088] shrink-0" />
                     <div>
                       <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
-                        A2A &amp; Equol (ایکول) Bridge
+                        Ikol (ایکول)
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Internal Table Agent &amp; D&amp;D Storytelling A2A Handoff
+                        D&amp;D Co-DM &amp; Storytelling Companion
                       </p>
                     </div>
                   </div>
@@ -2494,10 +2625,10 @@ export default function App() {
                       setIsA2ABridgeOpen(true);
                       setIsSettingsOpen(false);
                     }}
-                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    <Network className="w-3.5 h-3.5 text-[#dfc088]" />
-                    Configure
+                    <span>Open</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-[#dfc088]" />
                   </button>
                 </section>
 
@@ -2545,6 +2676,7 @@ export default function App() {
       <A2ABridgeModal
         isOpen={isA2ABridgeOpen}
         onClose={() => setIsA2ABridgeOpen(false)}
+        onSwitchToDiceMode={() => switchWorkspaceMode('dice')}
         tableSnapshot={tableSnapshot}
         campaignState={campaignState}
         onUpdateCampaignState={handleInternalUpdateScene}

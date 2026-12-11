@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Play, Copy, Check, Terminal, Code, Cpu, Sparkles, Binary, CheckCircle2, Monitor } from 'lucide-react';
+import { X, Play, Copy, Check, Terminal, Code, Cpu, Gem, Binary, CheckCircle2, Monitor } from 'lucide-react';
 import { EASTER_EGG_LANGUAGES, EasterEggLanguage } from '../data/easterEggs';
 import { DiceMaterial } from './DiceIcons';
 
@@ -185,9 +185,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 bg-black/40 border-b border-[#c9a461]/20 backdrop-blur-md">
               <div className="flex items-center gap-3">
-                <div className="p-2 bg-[#c9a461]/12 border border-[#c9a461]/30 rounded-xl text-[#dfc088]">
-                  <Binary className="w-5 h-5" />
-                </div>
+                <Binary className="w-5 h-5 text-[#dfc088] shrink-0" aria-hidden="true" />
                 <div>
                   <h2 id="arcane-sanctum-title" className="text-lg sm:text-xl font-semibold font-serif text-[#f4efe6] tracking-wide">
                     Arcane Code Sanctum
@@ -243,7 +241,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                       </div>
 
                       {hasSkin && (
-                        <Sparkles
+                        <Gem
                           className={`w-3.5 h-3.5 shrink-0 hidden md:inline-block ${
                             isActive ? 'text-[#dfc088]' : 'text-slate-500'
                           }`}
@@ -345,7 +343,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                         <button
                           onClick={runSimulatedCompilation}
                           disabled={isCompiling}
-                          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-serif uppercase tracking-[0.14em] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-sans font-semibold transition-all cursor-pointer whitespace-nowrap ${
                             isCompiling
                               ? 'bg-black/50 border border-white/10 text-slate-500 cursor-not-allowed'
                               : 'bg-gradient-to-b from-[#dfc088]/30 to-[#9c7a3c]/25 border border-[#dfc088]/60 hover:border-[#f5e2ba] text-[#f6e2b7] active:scale-95'
@@ -431,9 +429,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                 {associatedSkin && (
                   <div className="px-6 py-4 bg-black/45 border-t border-[#c9a461]/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="flex items-center gap-2.5">
-                      <div className="p-1.5 rounded-lg bg-[#c9a461]/12 text-[#dfc088] border border-[#c9a461]/30">
-                        <Sparkles className="w-4 h-4" />
-                      </div>
+                      <Gem className="w-4 h-4 text-[#dfc088] shrink-0" aria-hidden="true" />
                       <div>
                         <span className="text-sm font-medium text-slate-300">
                           Dice Skin Unlockable:
@@ -448,7 +444,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                       onClick={() => {
                         onApplySkin(associatedSkin);
                       }}
-                      className={`px-4 py-2 rounded-xl text-xs font-serif font-bold uppercase tracking-[0.14em] flex items-center gap-2 transition-all border cursor-pointer whitespace-nowrap ${
+                      className={`px-4 py-2 rounded-xl text-xs font-sans font-semibold flex items-center gap-2 transition-all border cursor-pointer whitespace-nowrap ${
                         currentMaterial === associatedSkin
                           ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
                           : 'bg-gradient-to-b from-[#dfc088]/25 to-[#9c7a3c]/20 border-[#dfc088]/60 hover:border-[#f5e2ba] text-[#f6e2b7] active:scale-95'

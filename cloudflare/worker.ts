@@ -24,10 +24,12 @@ import {
   ALLOWED_IMAGE_MIMES,
   clampNum,
   createDefaultRoomState,
+  DEFAULT_PLAYER_PERMISSIONS,
   formatPartyCode,
   generateUnambiguousPartyCode,
   MAX_IMAGE_ASSET_BYTES,
   normalizePartyCode,
+  resolveEffectivePermissions,
   sanitizeDmToken,
   sanitizeDrawing,
   sanitizeFogShape,
@@ -35,6 +37,8 @@ import {
   sanitizePartyTitle,
   sanitizePeerId,
   sanitizePin,
+  sanitizePlayerPermissions,
+  sanitizePlayerPermissionsMap,
   sanitizeRoomId,
   sanitizeSharedRoll,
   sanitizeToken,
@@ -60,6 +64,7 @@ export interface Env {
   AI?: EdgeAiBinding;
   IKOL_AI?: Fetcher;
   IKOL_AI_SHARED_SECRET?: string;
+  ARCANE_AI_SHARED_SECRET?: string;
 }
 
 const MAX_TOKENS_PER_ROOM = 250;
@@ -632,6 +637,7 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         const parsed = JSON.parse(rows[0].value) as TableRoomState;
         if (parsed && typeof parsed === 'object') {
           this.roomId = sanitizeRoomId(parsed.roomId || fallbackRoomId);
+          parsed.playerPermissions = sanitizePlayerPermissionsMap(parsed.playerPermissions);
           this.cachedState = parsed;
           return parsed;
         }
@@ -927,6 +933,7 @@ export class ArcaneTableRoomDO extends Actor<Env> {
           tokens: sanitizedTokens,
           pins: sanitizedPins,
           fogEnabled: Boolean(msg.initialState.fogEnabled),
+          playerPermissions: sanitizePlayerPermissionsMap(msg.initialState.playerPermissions),
           updatedAt: Date.now(),
         };
         this.saveState(hydrated);
@@ -1010,9 +1017,46 @@ export class ArcaneTableRoomDO extends Actor<Env> {
     const { connectionId: _cid, ...sender } = rawAtt;
 
     const state = this.loadState(this.roomId);
+    const senderRole: 'gm' | 'player' = sender.role === 'gm' ? 'gm' : 'player';
+    const perms = resolveEffectivePermissions(state, sender.peerId, senderRole);
+    const denyPermission = (reason: string) => {
+      ws.send(JSON.stringify({ type: 'error', message: reason } satisfies TableWsServerMessage));
+    };
 
     switch (msg.type) {
+      case 'permissions:set': {
+        if (senderRole !== 'gm') {
+          denyPermission('Only the Dungeon Master can change player permissions.');
+          return;
+        }
+        const targetPeerId =
+          msg.targetPeerId === '__default__' ? '__default__' : sanitizePeerId(msg.targetPeerId);
+        if (!targetPeerId) return;
+        const prevTarget = state.playerPermissions?.[targetPeerId] || DEFAULT_PLAYER_PERMISSIONS;
+        const cleanPerms = sanitizePlayerPermissions(msg.permissions, prevTarget);
+        state.playerPermissions = {
+          ...(state.playerPermissions || {}),
+          [targetPeerId]: cleanPerms,
+        };
+        state.version += 1;
+        state.updatedAt = Date.now();
+        this.saveState(state);
+        this.broadcast(
+          {
+            type: 'permissions:updated',
+            playerPermissions: state.playerPermissions,
+            fromPeerId: sender.peerId,
+          },
+          sender.peerId
+        );
+        break;
+      }
+
       case 'map:update': {
+        if (!perms.map) {
+          denyPermission('You do not have permission to edit the battlemap or grid.');
+          return;
+        }
         const cleanPatch = sanitizeMapPatch(msg.patch);
         state.map = { ...state.map, ...cleanPatch };
         state.version += 1;
@@ -1027,16 +1071,59 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         if (!cleanTok) return;
         const idx = state.tokens.findIndex((t) => t.id === cleanTok.id);
         if (idx >= 0) {
-          state.tokens[idx] = cleanTok;
-        } else if (state.tokens.length < MAX_TOKENS_PER_ROOM) {
-          state.tokens.push(cleanTok);
+          const existing = state.tokens[idx];
+          if (senderRole !== 'gm') {
+            if (existing.hiddenFromPlayers || existing.locked) {
+              denyPermission('This token is locked or hidden by the DM.');
+              return;
+            }
+            const isOwn = Boolean(existing.ownerPeerId && existing.ownerPeerId === sender.peerId);
+            if (!perms.manageTokens && !(perms.moveOwnTokens && isOwn)) {
+              denyPermission('You do not have permission to edit this token.');
+              return;
+            }
+            if (!perms.manageTokens) {
+              state.tokens[idx] = {
+                ...existing,
+                name: cleanTok.name,
+                x: cleanTok.x,
+                y: cleanTok.y,
+                shape: cleanTok.shape,
+                borderColor: cleanTok.borderColor,
+                imageUrl: cleanTok.imageUrl || existing.imageUrl,
+                crop: cleanTok.imageUrl ? cleanTok.crop : existing.crop,
+                hpCurrent: cleanTok.hpCurrent,
+                hpMax: cleanTok.hpMax,
+                elevationFt: cleanTok.elevationFt,
+                rotation: cleanTok.rotation,
+                conditions: cleanTok.conditions,
+              };
+            } else {
+              state.tokens[idx] = {
+                ...cleanTok,
+                hiddenFromPlayers: existing.hiddenFromPlayers,
+              };
+            }
+          } else {
+            state.tokens[idx] = cleanTok;
+          }
         } else {
-          return;
+          if (!perms.manageTokens) {
+            denyPermission('You do not have permission to place new tokens.');
+            return;
+          }
+          if (state.tokens.length >= MAX_TOKENS_PER_ROOM) return;
+          state.tokens.push(
+            senderRole === 'gm'
+              ? cleanTok
+              : { ...cleanTok, hiddenFromPlayers: false, ownerPeerId: cleanTok.ownerPeerId || sender.peerId }
+          );
         }
+        const savedTok = state.tokens.find((t) => t.id === cleanTok.id) || cleanTok;
         state.version += 1;
         state.updatedAt = Date.now();
         this.saveState(state);
-        this.broadcast({ type: 'token:upserted', token: cleanTok, fromPeerId: sender.peerId }, sender.peerId);
+        this.broadcast({ type: 'token:upserted', token: savedTok, fromPeerId: sender.peerId }, sender.peerId);
         break;
       }
 
@@ -1044,6 +1131,17 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return;
         const tok = state.tokens.find((t) => t.id === msg.tokenId);
         if (!tok) return;
+        if (senderRole !== 'gm') {
+          if (tok.locked || tok.hiddenFromPlayers) {
+            denyPermission('This token cannot be moved right now.');
+            return;
+          }
+          const isOwn = Boolean(tok.ownerPeerId && tok.ownerPeerId === sender.peerId);
+          if (!perms.manageTokens && !(perms.moveOwnTokens && isOwn)) {
+            denyPermission('You can only move tokens assigned to you.');
+            return;
+          }
+        }
         tok.x = Math.min(50000, Math.max(-50000, msg.x));
         tok.y = Math.min(50000, Math.max(-50000, msg.y));
         state.version += 1;
@@ -1057,6 +1155,15 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'token:delete': {
+        if (!perms.manageTokens) {
+          denyPermission('You do not have permission to remove tokens.');
+          return;
+        }
+        const target = state.tokens.find((t) => t.id === msg.tokenId);
+        if (target && senderRole !== 'gm' && (target.locked || target.hiddenFromPlayers)) {
+          denyPermission('Locked or DM-hidden tokens can only be removed by the DM.');
+          return;
+        }
         const prev = state.tokens.length;
         state.tokens = state.tokens.filter((t) => t.id !== msg.tokenId);
         if (state.tokens.length !== prev) {
@@ -1069,9 +1176,20 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'pin:upsert': {
+        if (!perms.pins) {
+          denyPermission('You do not have permission to place or edit map pins.');
+          return;
+        }
         const cleanPin = sanitizePin(msg.pin);
         if (!cleanPin) return;
         const idx = state.pins.findIndex((p) => p.id === cleanPin.id);
+        if (senderRole !== 'gm') {
+          if (idx >= 0 && state.pins[idx].gmOnly) {
+            denyPermission('GM-only pins cannot be modified by players.');
+            return;
+          }
+          cleanPin.gmOnly = false;
+        }
         if (idx >= 0) {
           state.pins[idx] = cleanPin;
         } else if (state.pins.length < MAX_PINS_PER_ROOM) {
@@ -1087,6 +1205,15 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'pin:delete': {
+        if (!perms.pins) {
+          denyPermission('You do not have permission to delete map pins.');
+          return;
+        }
+        const targetPin = state.pins.find((p) => p.id === msg.pinId);
+        if (targetPin && senderRole !== 'gm' && targetPin.gmOnly) {
+          denyPermission('GM-only pins can only be deleted by the DM.');
+          return;
+        }
         const prev = state.pins.length;
         state.pins = state.pins.filter((p) => p.id !== msg.pinId);
         if (state.pins.length !== prev) {
@@ -1099,8 +1226,13 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'drawing:add': {
+        if (!perms.draw) {
+          denyPermission('You do not have permission to draw on the battlemap.');
+          return;
+        }
         const cleanDrw = sanitizeDrawing(msg.drawing);
         if (!cleanDrw) return;
+        cleanDrw.authorId = sender.peerId;
         if (!state.drawings.some((d) => d.id === cleanDrw.id)) {
           if (state.drawings.length >= MAX_DRAWINGS_PER_ROOM) {
             state.drawings.shift();
@@ -1115,10 +1247,16 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'drawing:undo': {
+        if (!perms.draw) {
+          denyPermission('You do not have permission to undo drawings.');
+          return;
+        }
         if (state.drawings.length === 0) return;
-        if (msg.authorId) {
-          const revIdx = [...state.drawings].reverse().findIndex((d) => d.authorId === msg.authorId);
+        const targetAuthor = senderRole === 'gm' ? msg.authorId : sender.peerId;
+        if (targetAuthor) {
+          const revIdx = [...state.drawings].reverse().findIndex((d) => d.authorId === targetAuthor);
           if (revIdx !== -1) state.drawings.splice(state.drawings.length - 1 - revIdx, 1);
+          else return;
         } else {
           state.drawings.pop();
         }
@@ -1129,7 +1267,40 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         break;
       }
 
+      case 'drawing:erase': {
+        if (!perms.draw && !perms.eraseAny) {
+          denyPermission('You do not have permission to erase drawings.');
+          return;
+        }
+        const ids = Array.isArray(msg.drawingIds)
+          ? msg.drawingIds.filter((id): id is string => typeof id === 'string').slice(0, 120)
+          : [];
+        if (ids.length === 0) return;
+        const idSet = new Set(ids);
+        const canEraseAny = senderRole === 'gm' || perms.eraseAny;
+        const prevLen = state.drawings.length;
+        state.drawings = state.drawings.filter((d) => {
+          if (!idSet.has(d.id)) return true;
+          if (canEraseAny || d.authorId === sender.peerId) return false;
+          return true;
+        });
+        if (state.drawings.length !== prevLen) {
+          state.version += 1;
+          state.updatedAt = Date.now();
+          this.saveState(state);
+          this.broadcast(
+            { type: 'drawing:replaced', drawings: state.drawings, fromPeerId: sender.peerId },
+            sender.peerId
+          );
+        }
+        break;
+      }
+
       case 'drawing:clear': {
+        if (senderRole !== 'gm' && !perms.eraseAny) {
+          denyPermission('Only the DM (or players granted full erase) can clear all drawings.');
+          return;
+        }
         state.drawings = [];
         state.version += 1;
         state.updatedAt = Date.now();
@@ -1139,6 +1310,10 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'fog:toggle': {
+        if (!perms.fog) {
+          denyPermission('You do not have permission to control Fog of War.');
+          return;
+        }
         state.fogEnabled = Boolean(msg.enabled);
         state.version += 1;
         state.updatedAt = Date.now();
@@ -1151,6 +1326,10 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'fog:add': {
+        if (!perms.fog) {
+          denyPermission('You do not have permission to paint Fog of War.');
+          return;
+        }
         const cleanShape = sanitizeFogShape(msg.shape);
         if (!cleanShape) return;
         if (!state.fogShapes.some((s) => s.id === cleanShape.id)) {
@@ -1170,6 +1349,10 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'fog:clear': {
+        if (!perms.fog) {
+          denyPermission('You do not have permission to reset Fog of War.');
+          return;
+        }
         state.fogShapes = [];
         state.version += 1;
         state.updatedAt = Date.now();
@@ -1182,6 +1365,10 @@ export class ArcaneTableRoomDO extends Actor<Env> {
       }
 
       case 'ping:emit': {
+        if (!perms.ping) {
+          denyPermission('You do not have permission to ping the map.');
+          return;
+        }
         if (!msg.ping) return;
         this.broadcast({ type: 'ping:emitted', ping: msg.ping, fromPeerId: sender.peerId }, sender.peerId, false);
         break;
@@ -1364,9 +1551,16 @@ export default {
           coturnConfigured,
           livekitConfigured,
           assetStore: env.ARCANE_ASSETS ? 'r2' : 'actors-sqlite',
-          geminiConfigured: Boolean(env.GEMINI_API_KEY),
+          geminiConfigured: Boolean(env.GEMINI_API_KEY?.trim()),
           workersAiConfigured: Boolean(env.AI),
-          ikolCoDmReady: Boolean(env.GEMINI_API_KEY || env.AI),
+          ikolBridgeConfigured: Boolean(
+            env.IKOL_AI &&
+              (env.IKOL_AI_SHARED_SECRET?.trim() || env.ARCANE_AI_SHARED_SECRET?.trim())
+          ),
+          ikolServiceBound: Boolean(env.IKOL_AI),
+          ikolCoDmReady: Boolean(
+            env.GEMINI_API_KEY?.trim() || env.AI || env.IKOL_AI
+          ),
         },
       });
     }
@@ -1382,19 +1576,25 @@ export default {
     }
 
     if (url.pathname === '/a2a' && request.method === 'POST') {
-      let currentSnapshot = getEdgeCachedSnapshot();
-      if (!currentSnapshot) {
+      const requestedRoom = url.searchParams.get('room');
+      const roomId = sanitizeRoomId(requestedRoom || 'arcane-hall');
+      let currentSnapshot = roomId === 'arcane-hall' ? getEdgeCachedSnapshot() : null;
+      if (!currentSnapshot || requestedRoom) {
         try {
-          const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName('arcane-hall'));
-          await roomStub.setName('arcane-hall');
+          const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName(roomId));
+          await roomStub.setName(roomId);
           const snapRes = await roomStub.fetch(
-            new Request('https://table-room.internal/a2a-snapshot?room=arcane-hall', { method: 'GET' })
+            new Request(`https://table-room.internal/a2a-snapshot?room=${encodeURIComponent(roomId)}`, {
+              method: 'GET',
+            })
           );
           if (snapRes.ok) {
             const snapJson = (await snapRes.json()) as { snapshot?: DndTableSnapshot | null };
             if (snapJson.snapshot) {
               currentSnapshot = snapJson.snapshot;
-              setEdgeCachedSnapshot(snapJson.snapshot);
+              if (roomId === 'arcane-hall') {
+                setEdgeCachedSnapshot(snapJson.snapshot);
+              }
             }
           }
         } catch {
@@ -1649,20 +1849,21 @@ export default {
     }
 
     if (url.pathname === '/api/a2a/table-state') {
-      const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName('arcane-hall'));
-      await roomStub.setName('arcane-hall');
+      const roomId = sanitizeRoomId(url.searchParams.get('room') || 'arcane-hall');
+      const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName(roomId));
+      await roomStub.setName(roomId);
       if (request.method === 'POST') {
         const clonedBody = await request.text();
         try {
           const parsed = JSON.parse(clonedBody) as { snapshot?: DndTableSnapshot };
-          if (parsed?.snapshot) {
+          if (parsed?.snapshot && roomId === 'arcane-hall') {
             setEdgeCachedSnapshot(parsed.snapshot);
           }
         } catch {
           // Let DO validate malformed JSON
         }
         const res = await roomStub.fetch(
-          new Request('https://table-room.internal/a2a-snapshot?room=arcane-hall', {
+          new Request(`https://table-room.internal/a2a-snapshot?room=${encodeURIComponent(roomId)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: clonedBody,
@@ -1672,7 +1873,7 @@ export default {
       }
       if (request.method === 'GET') {
         return roomStub.fetch(
-          new Request('https://table-room.internal/a2a-snapshot?room=arcane-hall', {
+          new Request(`https://table-room.internal/a2a-snapshot?room=${encodeURIComponent(roomId)}`, {
             method: 'GET',
           })
         );

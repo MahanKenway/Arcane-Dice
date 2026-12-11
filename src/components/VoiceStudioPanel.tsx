@@ -1,23 +1,22 @@
 import React, { useId, useState } from 'react';
 import {
-  AudioLines,
-  ChevronDown,
-  ChevronUp,
-  Cloud,
+  Broadcast,
+  CaretDown,
+  CaretUp,
+  CloudCheck,
   Headphones,
-  HeadphoneOff,
-  LogIn,
-  LogOut,
-  Mic,
-  MicOff,
-  Music2,
+  Microphone,
+  MicrophoneSlash,
+  MusicNotes,
   PhoneCall,
-  PhoneOff,
-  Radio,
-  Sliders,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
+  PhoneDisconnect,
+  SignIn,
+  SignOut,
+  SlidersHorizontal,
+  SpeakerHigh,
+  SpeakerSlash,
+  Waveform,
+} from '@phosphor-icons/react';
 import { cn } from '../utils';
 import type { TableParticipant, VoiceChannelId, VoiceCodecPreset } from '../table/types';
 import type { PeerVoiceTelemetry, VoiceEngineMode } from '../table/useWebRTCVoice';
@@ -119,7 +118,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
       {/* Studio Header */}
       <div className="flex items-baseline justify-between gap-2">
         <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6] flex items-center gap-2">
-          <Mic className="w-4 h-4 text-[#dfc088] shrink-0" />
+          <Microphone weight="duotone" className="w-4 h-4 text-[#dfc088] shrink-0" />
           <span>Voice Console</span>
         </h3>
         <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
@@ -174,7 +173,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
 
       {props.lastSoundboardBanner && (
         <div className="border-s-2 border-[#dfc088] bg-white/[0.04] px-3 py-1.5 text-[11px] text-[#f5e3be] flex items-center gap-2">
-          <Music2 className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
+          <MusicNotes weight="duotone" className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
           <span className="truncate">{props.lastSoundboardBanner}</span>
         </div>
       )}
@@ -241,7 +240,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
                   : 'bg-white/[0.06] hover:bg-white/[0.1] border-white/15 text-slate-100'
               )}
             >
-              {props.rawMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              {props.rawMuted ? <MicrophoneSlash className="w-3.5 h-3.5" /> : <Microphone className="w-3.5 h-3.5" />}
               <span>{props.rawMuted ? 'Muted' : 'Mic'}</span>
             </button>
 
@@ -257,7 +256,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
               title="Mute all incoming party audio"
             >
               {props.deafened ? (
-                <HeadphoneOff className="w-3.5 h-3.5" />
+                <SpeakerSlash className="w-3.5 h-3.5" />
               ) : (
                 <Headphones className="w-3.5 h-3.5" />
               )}
@@ -283,7 +282,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
               onClick={props.onLeaveVoice}
               className="py-1.5 px-1.5 rounded-md bg-rose-950/50 hover:bg-rose-900/65 border border-rose-400/40 text-rose-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
             >
-              <PhoneOff className="w-3.5 h-3.5" />
+              <PhoneDisconnect className="w-3.5 h-3.5" />
               <span>Leave</span>
             </button>
           </div>
@@ -354,7 +353,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
           <div className="space-y-1.5 pt-2.5 border-t border-white/[0.08]">
             <div className="flex items-center justify-between text-[11px] text-slate-400">
               <span className="flex items-center gap-1.5">
-                <Radio className="w-3 h-3 text-[#dfc088]" />
+                <Broadcast weight="duotone" className="w-3 h-3 text-[#dfc088]" />
                 <span>Table Soundboard</span>
               </span>
               <span className="font-mono">Mixed Live</span>
@@ -383,12 +382,12 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
           className="w-full flex items-center justify-between py-1 text-xs text-slate-200 hover:text-white cursor-pointer"
         >
           <span className="flex items-center gap-1.5 font-medium">
-            <Sliders className="w-3.5 h-3.5 text-[#dfc088]" />
+            <SlidersHorizontal weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
             <span>Audio Engine &amp; Devices</span>
           </span>
           <span className="text-[11px] text-slate-400 flex items-center gap-1">
             <span>{studioOpen ? 'Hide' : 'Configure'}</span>
-            {studioOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            {studioOpen ? <CaretUp className="w-3.5 h-3.5" /> : <CaretDown className="w-3.5 h-3.5" />}
           </span>
         </button>
 
@@ -418,7 +417,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
                   onClick={props.onToggleNoiseGate}
                   className="flex items-center gap-1.5 cursor-pointer hover:text-white"
                 >
-                  <AudioLines className="w-3.5 h-3.5 text-[#dfc088]" />
+                  <Waveform weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
                   <span>Noise Gate: {props.noiseGateEnabled ? 'Active' : 'Bypassed'}</span>
                 </button>
                 <span className="font-mono text-slate-400 tabular-nums">
@@ -582,9 +581,9 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
                       aria-label={isPeerMuted ? `Unmute ${peer.name}` : `Mute ${peer.name}`}
                     >
                       {isPeerMuted ? (
-                        <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                        <SpeakerSlash className="w-3.5 h-3.5 text-rose-400" />
                       ) : (
-                        <Volume2 className="w-3.5 h-3.5" />
+                        <SpeakerHigh className="w-3.5 h-3.5" />
                       )}
                     </button>
                     <input
@@ -611,7 +610,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
       {/* Cloud Sync & Static Relay Strip */}
       <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-1.5 min-w-0 text-slate-400">
-          <Cloud className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
+          <CloudCheck weight="duotone" className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
           <span className="truncate">
             {props.firebaseUser
               ? `${props.firebaseUser.displayName || props.firebaseUser.email || 'Synced'}${
@@ -627,7 +626,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
             onClick={props.onSignOutGoogle}
             className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition-colors"
           >
-            <LogOut className="w-3 h-3" />
+            <SignOut className="w-3 h-3" />
             <span>Sign Out</span>
           </button>
         ) : (
@@ -637,7 +636,7 @@ export default function VoiceStudioPanel(props: VoiceStudioPanelProps) {
             onClick={props.onSignInGoogle}
             className="px-2.5 py-1 rounded-md bg-[#dfc088]/20 hover:bg-[#dfc088]/30 text-[#f5e3be] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition-colors"
           >
-            <LogIn className="w-3 h-3" />
+            <SignIn className="w-3 h-3" />
             <span>Google Sync</span>
           </button>
         )}

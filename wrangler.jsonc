@@ -13,12 +13,6 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/ws/*", "/api/*", "/.well-known/*", "/a2a"]
   },
-  "services": [
-    {
-      "binding": "IKOL_AI",
-      "service": "ikol"
-    }
-  ],
   "durable_objects": {
     "bindings": [
       {
@@ -35,6 +29,15 @@
       }
     ]
   },
+  "ai": {
+    "binding": "AI"
+  },
+  "services": [
+    {
+      "binding": "IKOL_AI",
+      "service": "ikol"
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",

@@ -10,6 +10,7 @@ import {
 import { createDefaultTableRoomState } from './presets';
 import type {
   PartySummary,
+  PlayerTablePermissions,
   TableDrawing,
   TableFogShape,
   TableMapConfig,
@@ -24,7 +25,13 @@ import type {
   VoiceChannelId,
   WebRtcSignal,
 } from './types';
-import { normalizePartyCode } from './validation';
+import {
+  DEFAULT_PLAYER_PERMISSIONS,
+  normalizePartyCode,
+  resolveEffectivePermissions,
+  sanitizePlayerPermissions,
+  sanitizePlayerPermissionsMap,
+} from './validation';
 
 const DB_NAME = 'arcane_table_vtt_db';
 const STORE_NAME = 'rooms';
@@ -227,8 +234,18 @@ export function useTableSync(params: {
   onWebRtcSignal?: (fromPeerId: string, signal: WebRtcSignal) => void;
   onSoundboardCue?: (evt: { channel: VoiceChannelId; cueId: string; senderName: string; fromPeerId: string }) => void;
   onServerEnforcedRole?: (role: 'gm' | 'player') => void;
+  onTableError?: (message: string) => void;
 }) {
-  const { roomId, profile, voiceState, onRemotePing, onWebRtcSignal, onSoundboardCue, onServerEnforcedRole } = params;
+  const {
+    roomId,
+    profile,
+    voiceState,
+    onRemotePing,
+    onWebRtcSignal,
+    onSoundboardCue,
+    onServerEnforcedRole,
+    onTableError,
+  } = params;
   const [roomState, setRoomState] = useState<TableRoomState>(() =>
     createDefaultTableRoomState(roomId)
   );
@@ -251,6 +268,8 @@ export function useTableSync(params: {
   const [remoteCursors, setRemoteCursors] = useState<Record<string, { x: number; y: number }>>({});
   const onServerEnforcedRoleRef = useRef(onServerEnforcedRole);
   onServerEnforcedRoleRef.current = onServerEnforcedRole;
+  const onTableErrorRef = useRef(onTableError);
+  onTableErrorRef.current = onTableError;
   const partyBlockedRef = useRef<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -377,7 +396,10 @@ export function useTableSync(params: {
         if (typeof msg.latestSeq === 'number' && msg.latestSeq > lastSeqRef.current) {
           lastSeqRef.current = msg.latestSeq;
         }
-        setRoomState(msg.state);
+        setRoomState({
+          ...msg.state,
+          playerPermissions: sanitizePlayerPermissionsMap(msg.state?.playerPermissions),
+        });
         setParticipants(msg.participants);
         if (msg.party !== undefined) {
           setParty(msg.party);
@@ -497,6 +519,14 @@ export function useTableSync(params: {
           updatedAt: Date.now(),
         }));
         break;
+      case 'permissions:updated':
+        setRoomState((prev) => ({
+          ...prev,
+          playerPermissions: sanitizePlayerPermissionsMap(msg.playerPermissions),
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
       case 'fog:updated':
         setRoomState((prev) => ({
           ...prev,
@@ -544,6 +574,11 @@ export function useTableSync(params: {
       case 'webrtc:signal':
         onWebRtcSignalRef.current?.(msg.fromPeerId, msg.signal);
         break;
+      case 'error':
+        if (msg.message) {
+          onTableErrorRef.current?.(msg.message);
+        }
+        break;
     }
   }, []);
 
@@ -553,6 +588,7 @@ export function useTableSync(params: {
     let attempt = 0;
     lastSeqRef.current = 0;
     hasJoinedRoomRef.current = false;
+    partyBlockedRef.current = false;
 
     if (typeof window !== 'undefined') {
       try {
@@ -880,17 +916,21 @@ export function useTableSync(params: {
   const lastMoveEmitRef = useRef<number>(0);
   const moveToken = useCallback(
     (tokenId: string, x: number, y: number, commit: boolean) => {
-      setRoomState((prev) => ({
-        ...prev,
-        tokens: prev.tokens.map((t) => (t.id === tokenId ? { ...t, x, y } : t)),
-        updatedAt: Date.now(),
-      }));
+      if (commit) {
+        setRoomState((prev) => ({
+          ...prev,
+          tokens: prev.tokens.map((t) => (t.id === tokenId ? { ...t, x, y } : t)),
+          updatedAt: Date.now(),
+        }));
+      }
       const now = Date.now();
       if (commit || now - lastMoveEmitRef.current > 45) {
         lastMoveEmitRef.current = now;
         emitWs(
           { type: 'token:move', roomId, tokenId, x, y },
-          { type: 'token:moved', tokenId, x, y, fromPeerId: profileRef.current.peerId }
+          commit
+            ? { type: 'token:moved', tokenId, x, y, fromPeerId: profileRef.current.peerId }
+            : undefined
         );
       }
     },
@@ -963,17 +1003,58 @@ export function useTableSync(params: {
   );
 
   const undoDrawing = useCallback(() => {
-    const nextDrawings = roomStateRef.current.drawings.slice(0, -1);
+    const cur = roomStateRef.current.drawings;
+    if (cur.length === 0) return;
+    const isGm = profileRef.current.role === 'gm';
+    const peerId = profileRef.current.peerId;
+    let nextDrawings: TableDrawing[];
+    if (isGm) {
+      nextDrawings = cur.slice(0, -1);
+    } else {
+      const revIdx = [...cur].reverse().findIndex((d) => d.authorId === peerId);
+      if (revIdx === -1) return;
+      const targetIdx = cur.length - 1 - revIdx;
+      nextDrawings = [...cur.slice(0, targetIdx), ...cur.slice(targetIdx + 1)];
+    }
     setRoomState((prev) => ({
       ...prev,
-      drawings: prev.drawings.slice(0, -1),
+      drawings: nextDrawings,
       updatedAt: Date.now(),
     }));
     emitWs(
-      { type: 'drawing:undo', roomId },
-      { type: 'drawing:replaced', drawings: nextDrawings, fromPeerId: profileRef.current.peerId }
+      isGm ? { type: 'drawing:undo', roomId } : { type: 'drawing:undo', roomId, authorId: peerId },
+      { type: 'drawing:replaced', drawings: nextDrawings, fromPeerId: peerId }
     );
   }, [roomId, emitWs]);
+
+  const eraseDrawings = useCallback(
+    (drawingIds: string[]) => {
+      if (!Array.isArray(drawingIds) || drawingIds.length === 0) return;
+      const idSet = new Set(drawingIds);
+      const peerId = profileRef.current.peerId;
+      const role = profileRef.current.role;
+      const perms = resolveEffectivePermissions(roomStateRef.current, peerId, role);
+      const canEraseAny = role === 'gm' || perms.eraseAny;
+      if (role !== 'gm' && !perms.draw && !perms.eraseAny) return;
+      const cur = roomStateRef.current.drawings;
+      const nextDrawings = cur.filter((d) => {
+        if (!idSet.has(d.id)) return true;
+        if (canEraseAny || d.authorId === peerId) return false;
+        return true;
+      });
+      if (nextDrawings.length === cur.length) return;
+      setRoomState((prev) => ({
+        ...prev,
+        drawings: nextDrawings,
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'drawing:erase', roomId, drawingIds },
+        { type: 'drawing:replaced', drawings: nextDrawings, fromPeerId: peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
 
   const clearDrawings = useCallback(() => {
     setRoomState((prev) => ({ ...prev, drawings: [], updatedAt: Date.now() }));
@@ -982,6 +1063,35 @@ export function useTableSync(params: {
       { type: 'drawing:replaced', drawings: [], fromPeerId: profileRef.current.peerId }
     );
   }, [roomId, emitWs]);
+
+  const setPlayerPermissions = useCallback(
+    (targetPeerId: string, permissions: Partial<PlayerTablePermissions>) => {
+      if (profileRef.current.role !== 'gm') return;
+      const cleanTarget = targetPeerId === '__default__' ? '__default__' : targetPeerId.trim();
+      if (!cleanTarget) return;
+      const prevTarget =
+        roomStateRef.current.playerPermissions?.[cleanTarget] || DEFAULT_PLAYER_PERMISSIONS;
+      const cleanPerms = sanitizePlayerPermissions(permissions, prevTarget);
+      const nextMap = {
+        ...(roomStateRef.current.playerPermissions || {}),
+        [cleanTarget]: cleanPerms,
+      };
+      setRoomState((prev) => ({
+        ...prev,
+        playerPermissions: nextMap,
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'permissions:set', roomId, targetPeerId: cleanTarget, permissions: cleanPerms },
+        {
+          type: 'permissions:updated',
+          playerPermissions: nextMap,
+          fromPeerId: profileRef.current.peerId,
+        }
+      );
+    },
+    [roomId, emitWs]
+  );
 
   const toggleFog = useCallback(
     (enabled: boolean) => {
@@ -1369,7 +1479,9 @@ export function useTableSync(params: {
     deletePin,
     addDrawing,
     undoDrawing,
+    eraseDrawings,
     clearDrawings,
+    setPlayerPermissions,
     toggleFog,
     addFogShape,
     clearFog,

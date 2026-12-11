@@ -39,17 +39,32 @@ export interface EdgeA2AEnv {
   AI?: EdgeAiBinding;
   IKOL_AI?: Fetcher;
   IKOL_AI_SHARED_SECRET?: string;
+  ARCANE_AI_SHARED_SECRET?: string;
 }
 
 const edgeTaskMemory = new Map<string, A2ATask>();
+const edgeContextHistory = new Map<string, A2AMessage[]>();
 let edgeCachedSnapshot: DndTableSnapshot | null = null;
 
 function rememberEdgeTask(task: A2ATask) {
-  if (edgeTaskMemory.size >= 80) {
+  if (edgeTaskMemory.has(task.id)) {
+    edgeTaskMemory.delete(task.id);
+  } else if (edgeTaskMemory.size >= 80) {
     const oldest = edgeTaskMemory.keys().next().value;
     if (oldest) edgeTaskMemory.delete(oldest);
   }
   edgeTaskMemory.set(task.id, task);
+}
+
+function rememberEdgeContextTurn(contextId: string, userMsg: A2AMessage, agentMsg: A2AMessage) {
+  const prev = edgeContextHistory.get(contextId) || [];
+  if (edgeContextHistory.has(contextId)) {
+    edgeContextHistory.delete(contextId);
+  } else if (edgeContextHistory.size >= 60) {
+    const oldest = edgeContextHistory.keys().next().value;
+    if (oldest) edgeContextHistory.delete(oldest);
+  }
+  edgeContextHistory.set(contextId, [...prev, userMsg, agentMsg].slice(-12));
 }
 
 export function setEdgeCachedSnapshot(snapshot: DndTableSnapshot) {
@@ -102,7 +117,8 @@ function isExplicitMachineCommand(message: A2AMessage): boolean {
         kindName === 'prepare_check' ||
         kindName === 'trigger_roll' ||
         kindName === 'update_scene' ||
-        kindName === 'lookup_srd_rule'
+        kindName === 'lookup_srd_rule' ||
+        kindName === 'spawn_pin'
       ) {
         return true;
       }
@@ -201,6 +217,27 @@ function extractActionFromMessage(message: A2AMessage): InternalAgentAction {
       if (kindName === 'lookup_srd_rule') {
         return { type: 'lookup_srd_rule', payload: { query: String(rawPayload.query || '') } };
       }
+      if (kindName === 'spawn_pin') {
+        const rawCat = String(rawPayload.category || 'lore');
+        const category =
+          rawCat === 'lore' ||
+          rawCat === 'quest' ||
+          rawCat === 'danger' ||
+          rawCat === 'loot' ||
+          rawCat === 'npc' ||
+          rawCat === 'secret'
+            ? rawCat
+            : 'lore';
+        return {
+          type: 'spawn_pin',
+          payload: {
+            title: String(rawPayload.title || 'Story Hook').slice(0, 80),
+            category,
+            notes: String(rawPayload.notes || '').slice(0, 280),
+            gmOnly: Boolean(rawPayload.gmOnly),
+          },
+        };
+      }
     }
   }
 
@@ -231,57 +268,130 @@ function extractActionFromMessage(message: A2AMessage): InternalAgentAction {
   return { type: 'get_context' };
 }
 
+function executeDeterministicAction(
+  action: InternalAgentAction,
+  currentSnapshot: DndTableSnapshot | null,
+  requestId?: string
+) {
+  const execution = arcaneCommandKernel.execute(action, currentSnapshot, {
+    source: 'a2a',
+    scope: 'agent',
+    requestId,
+  });
+  if (!execution.ok) throw new Error(`${execution.code}: ${execution.message}`);
+  if (action.type === 'update_scene' && execution.stateChanged && currentSnapshot) {
+    const campaignState = execution.structuredData.campaignState;
+    if (campaignState && typeof campaignState === 'object') {
+      edgeCachedSnapshot = {
+        ...currentSnapshot,
+        campaignState: campaignState as DndTableSnapshot['campaignState'],
+        updatedAt: String((campaignState as { updatedAt?: string }).updatedAt || currentSnapshot.updatedAt),
+      };
+    }
+  }
+  return execution;
+}
+
 async function generateWithGeminiRest(params: {
   apiKey: string;
   systemInstruction: string;
   userPrompt: string;
 }): Promise<{ rawText: string; providerUsed: string }> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent`;
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': params.apiKey,
-      'User-Agent': 'aistudio-build',
-    },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: params.systemInstruction }],
-      },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: params.userPrompt }],
-        },
-      ],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseJsonSchema: IKOL_CO_DM_RESPONSE_JSON_SCHEMA,
-        thinkingConfig: {
-          thinkingLevel: 'LOW',
-        },
-      },
-    }),
-  });
+  const attempts: Array<{
+    id: string;
+    includeThinking: boolean;
+    jsonMime: boolean;
+    timeoutMs: number;
+    delayMs: number;
+  }> = [
+    { id: 'gemini-4-hydrogen', includeThinking: true, jsonMime: true, timeoutMs: 12000, delayMs: 0 },
+    { id: 'gemini-3.5-flash-lite', includeThinking: false, jsonMime: true, timeoutMs: 15000, delayMs: 120 },
+    { id: 'gemini-3.5-flash-lite', includeThinking: false, jsonMime: false, timeoutMs: 16000, delayMs: 450 },
+  ];
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Gemini upstream error (${res.status}): ${errText.slice(0, 220)}`);
+  let lastError = 'Gemini upstream error';
+
+  const jsonContract = `\n\nRespond ONLY with valid JSON containing: replyText (string), requiresPlayerRoll (boolean), checkConfig (object with checkLabel, dcValue, advantageMode or omit), sceneUpdate (object or omit), choices (array of up to 3 objects with id, label, hint, skill, dc, tone, sceneBeat), mapHooks (array of up to 2 objects with title, category, notes, gmOnly).`;
+
+  for (let i = 0; i < attempts.length; i++) {
+    const model = attempts[i];
+    if (i > 0 && model.delayMs > 0) {
+      await new Promise((r) => setTimeout(r, model.delayMs));
+    }
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`;
+    try {
+      const generationConfig: Record<string, unknown> = {};
+      if (model.jsonMime) {
+        generationConfig.responseMimeType = 'application/json';
+      }
+      if (model.includeThinking) {
+        generationConfig.responseJsonSchema = IKOL_CO_DM_RESPONSE_JSON_SCHEMA;
+        generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+      }
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': params.apiKey,
+          'User-Agent': 'aistudio-build',
+        },
+        signal: AbortSignal.timeout(model.timeoutMs),
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [
+              {
+                text: model.includeThinking
+                  ? params.systemInstruction
+                  : params.systemInstruction + jsonContract,
+              },
+            ],
+          },
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: params.userPrompt }],
+            },
+          ],
+          generationConfig,
+        }),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        lastError = `Gemini upstream error (${res.status}): ${errText.slice(0, 220)}`;
+        if (
+          res.status === 400 ||
+          res.status === 404 ||
+          res.status === 408 ||
+          res.status === 429 ||
+          res.status >= 500
+        ) {
+          continue;
+        }
+        throw new Error(lastError);
+      }
+
+      const payload = (await res.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+      const rawText = (payload.candidates?.[0]?.content?.parts || [])
+        .map((p) => p.text || '')
+        .join('')
+        .trim();
+      if (rawText) {
+        return { rawText, providerUsed: model.id };
+      }
+      lastError = 'Gemini returned an empty Co-DM response.';
+    } catch (err: any) {
+      lastError = err?.message || `Gemini request failed for ${model.id}`;
+      // Fail over to the next Gemini attempt on transient network/timeout errors
+    }
   }
 
-  const payload = (await res.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
-    }>;
-  };
-  const rawText = (payload.candidates?.[0]?.content?.parts || [])
-    .map((p) => p.text || '')
-    .join('')
-    .trim();
-  if (!rawText) {
-    throw new Error('Gemini returned an empty Co-DM response.');
-  }
-  return { rawText, providerUsed: 'gemini-4-hydrogen' };
+  throw new Error(lastError);
 }
 
 async function generateWithCloudflareWorkersAi(params: {
@@ -296,26 +406,48 @@ async function generateWithCloudflareWorkersAi(params: {
     { role: 'user', content: params.userPrompt },
   ];
 
-  const models = ['@cf/google/gemma-3-12b-it', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'];
+  const models = [
+    '@cf/google/gemma-3-12b-it',
+    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    '@cf/qwen/qwen2.5-72b-instruct',
+    '@cf/meta/llama-3.1-8b-instruct-fast',
+  ];
   let lastError = 'Workers AI unavailable';
 
   for (const model of models) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const output = (await params.ai.run(model, {
-        messages,
-        max_tokens: 900,
-      })) as Record<string, unknown> | null;
-      const text =
-        typeof output?.response === 'string'
-          ? output.response
-          : typeof (output as any)?.choices?.[0]?.message?.content === 'string'
-          ? (output as any).choices[0].message.content
-          : '';
+      const output = (await Promise.race([
+        params.ai.run(model, {
+          messages,
+          max_tokens: 900,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Workers AI ${model} timed out`)), 15000);
+        }),
+      ])) as Record<string, unknown> | string | null;
+
+      let text = '';
+      if (typeof output === 'string') {
+        text = output;
+      } else if (output && typeof output === 'object') {
+        const resp = (output as any).response;
+        if (typeof resp === 'string') {
+          text = resp;
+        } else if (resp && typeof resp === 'object') {
+          text = JSON.stringify(resp);
+        } else if (typeof (output as any)?.choices?.[0]?.message?.content === 'string') {
+          text = (output as any).choices[0].message.content;
+        }
+      }
+
       if (text && text.trim()) {
         return { rawText: text.trim(), providerUsed: model };
       }
     } catch (err: any) {
       lastError = err?.message || `Workers AI failed for ${model}`;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   }
 
@@ -366,10 +498,26 @@ async function runEdgeIkolCoDmTurn(
       ? 'rules'
       : 'storytelling';
 
-  const historyLines = (existing?.history || [])
+  const storedHistory = existing?.history?.length
+    ? existing.history
+    : edgeContextHistory.get(contextId) || [];
+
+  let historyLines = storedHistory
     .slice(-6)
-    .map((m) => `${m.role === 'user' ? 'Table' : 'Ikol'}: ${extractTextFromParts(m.parts).slice(0, 240)}`)
+    .map((m) => `${m.role === 'user' ? 'Table' : 'Ikol'}: ${extractTextFromParts(m.parts).slice(0, 260)}`)
     .filter(Boolean);
+
+  if (historyLines.length === 0 && Array.isArray(meta.recentTurns)) {
+    historyLines = meta.recentTurns
+      .filter((t): t is { sender?: string; text?: string } => Boolean(t && typeof t === 'object'))
+      .slice(-6)
+      .map((t) => {
+        const text = typeof t.text === 'string' ? t.text.trim().slice(0, 260) : '';
+        if (!text) return '';
+        return `${t.sender === 'ikol' ? 'Ikol' : 'Table'}: ${text}`;
+      })
+      .filter(Boolean);
+  }
 
   const systemInstruction = buildIkolSystemInstruction({
     preferredLanguage,
@@ -388,7 +536,9 @@ async function runEdgeIkolCoDmTurn(
     resumedRollSummary,
   });
 
-  let modelResult: { rawText: string; providerUsed: string };
+  let modelResult: { rawText: string; providerUsed: string } | null = null;
+  const providerErrors: string[] = [];
+
   if (env.GEMINI_API_KEY?.trim()) {
     try {
       modelResult = await generateWithGeminiRest({
@@ -396,40 +546,165 @@ async function runEdgeIkolCoDmTurn(
         systemInstruction,
         userPrompt,
       });
-    } catch (geminiErr) {
-      if (env.AI) {
-        modelResult = await generateWithCloudflareWorkersAi({
-          ai: env.AI,
-          systemInstruction,
-          userPrompt,
-        });
-      } else {
-        throw geminiErr;
+    } catch (geminiErr: any) {
+      providerErrors.push(geminiErr?.message || 'Gemini upstream error');
+    }
+  }
+
+  if (!modelResult && env.AI) {
+    try {
+      modelResult = await generateWithCloudflareWorkersAi({
+        ai: env.AI,
+        systemInstruction,
+        userPrompt,
+      });
+    } catch (aiErr: any) {
+      providerErrors.push(aiErr?.message || 'Workers AI error');
+    }
+  }
+
+  if (!modelResult && env.IKOL_AI) {
+    const sharedSecret =
+      env.IKOL_AI_SHARED_SECRET?.trim() || env.ARCANE_AI_SHARED_SECRET?.trim();
+    if (sharedSecret) {
+      try {
+        const bridgeResponse = await env.IKOL_AI.fetch(
+          new Request('https://ikol.internal/internal/arcane/generate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${sharedSecret}`,
+              'X-Arcane-Secret': sharedSecret,
+            },
+            signal: AbortSignal.timeout(20000),
+            body: JSON.stringify({
+              systemInstruction,
+              userPrompt,
+              prompt: userPrompt,
+              userQuery: queryText,
+              mode,
+              domain,
+              preferredLanguage,
+              responseJsonSchema: IKOL_CO_DM_RESPONSE_JSON_SCHEMA,
+            }),
+          })
+        );
+        const bridgeBody = (await bridgeResponse.json().catch(() => ({}))) as {
+          text?: string;
+          rawText?: string;
+          replyText?: string;
+          provider?: string;
+          providerUsed?: string;
+          error?: string;
+          data?: { text?: string; rawText?: string; replyText?: string; providerUsed?: string };
+          result?: { text?: string; rawText?: string; replyText?: string; providerUsed?: string };
+        };
+        const candidateObj =
+          typeof bridgeBody.replyText === 'string' && bridgeBody.replyText.trim()
+            ? bridgeBody
+            : bridgeBody.data && typeof bridgeBody.data.replyText === 'string' && bridgeBody.data.replyText.trim()
+            ? bridgeBody.data
+            : bridgeBody.result && typeof bridgeBody.result.replyText === 'string' && bridgeBody.result.replyText.trim()
+            ? bridgeBody.result
+            : null;
+        const extractedText = candidateObj
+          ? JSON.stringify(candidateObj)
+          : bridgeBody.rawText ||
+            bridgeBody.text ||
+            bridgeBody.data?.rawText ||
+            bridgeBody.data?.text ||
+            bridgeBody.result?.rawText ||
+            bridgeBody.result?.text ||
+            '';
+        if (!bridgeResponse.ok || !extractedText.trim()) {
+          providerErrors.push(
+            bridgeBody.error || `Ikol provider bridge returned HTTP ${bridgeResponse.status}`
+          );
+        } else {
+          modelResult = {
+            rawText: extractedText.trim(),
+            providerUsed: `ikol:${
+              bridgeBody.providerUsed ||
+              bridgeBody.provider ||
+              bridgeBody.data?.providerUsed ||
+              bridgeBody.result?.providerUsed ||
+              'fallback'
+            }`,
+          };
+        }
+      } catch (bridgeErr: any) {
+        providerErrors.push(bridgeErr?.message || 'IKOL_AI service binding request failed');
       }
     }
-  } else if (env.AI) {
-    modelResult = await generateWithCloudflareWorkersAi({
-      ai: env.AI,
-      systemInstruction,
-      userPrompt,
-    });
-  } else if (env.IKOL_AI && env.IKOL_AI_SHARED_SECRET?.trim()) {
-    const bridgeResponse = await env.IKOL_AI.fetch(new Request('https://ikol.internal/internal/arcane/generate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${env.IKOL_AI_SHARED_SECRET.trim()}`,
-      },
-      body: JSON.stringify({ systemInstruction, userPrompt }),
-    }));
-    const bridgeBody = (await bridgeResponse.json().catch(() => ({}))) as { text?: string; provider?: string; error?: string };
-    if (!bridgeResponse.ok || !bridgeBody.text) {
-      throw new Error(bridgeBody.error || `Ikol provider bridge returned HTTP ${bridgeResponse.status}`);
+
+    // Secondary IKOL_AI A2A RPC failover (works even if shared secret is unset or /internal/arcane/generate failed)
+    if (!modelResult) {
+      try {
+        const a2aBridgeRes = await env.IKOL_AI.fetch(
+          new Request('https://ikol.internal/a2a', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              'A2A-Version': '1.0',
+            },
+            signal: AbortSignal.timeout(20000),
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: taskId,
+              method: 'message/send',
+              params: {
+                message: {
+                  ...message,
+                  taskId,
+                  contextId,
+                  metadata: {
+                    ...(message.metadata || {}),
+                    targetAgent: 'ikol',
+                    coDmMode: mode,
+                    preferredLanguage,
+                    domain,
+                    bypassArcaneForward: true,
+                  },
+                },
+                configuration: {
+                  acceptedOutputModes: ['text/plain', 'application/json'],
+                  blocking: true,
+                },
+              },
+            }),
+          })
+        );
+        const a2aBody = (await a2aBridgeRes.json().catch(() => ({}))) as {
+          error?: { message?: string };
+          result?: A2ATask;
+        };
+        const resultParts: A2APart[] = [
+          ...(a2aBody.result?.status?.message?.parts || []),
+          ...(a2aBody.result?.artifacts?.flatMap((a) => a.parts || []) || []),
+        ];
+        const a2aText = extractTextFromParts(resultParts);
+        if (a2aBridgeRes.ok && !a2aBody.error && a2aText.trim()) {
+          modelResult = {
+            rawText: a2aText.trim(),
+            providerUsed: 'ikol:a2a-service-binding',
+          };
+        } else {
+          providerErrors.push(
+            a2aBody.error?.message || `IKOL_AI /a2a returned HTTP ${a2aBridgeRes.status}`
+          );
+        }
+      } catch (a2aErr: any) {
+        providerErrors.push(a2aErr?.message || 'IKOL_AI /a2a binding failed');
+      }
     }
-    modelResult = { rawText: bridgeBody.text, providerUsed: `ikol:${bridgeBody.provider || 'fallback'}` };
-  } else {
+  }
+
+  if (!modelResult) {
     throw new Error(
-      'No AI provider is configured on Cloudflare Worker (bind Workers AI "[ai]" or set GEMINI_API_KEY secret).'
+      providerErrors.length > 0
+        ? providerErrors.join(' | ')
+        : 'No AI provider is configured on Cloudflare Worker (bind Workers AI "[ai]", set GEMINI_API_KEY, or bind IKOL_AI with shared secret).'
     );
   }
 
@@ -476,6 +751,7 @@ async function runEdgeIkolCoDmTurn(
     lastChunk: true,
   };
 
+  const combinedHistory = [...storedHistory, message, responseMessage].slice(-16);
   const task: A2ATask = {
     id: taskId,
     contextId,
@@ -485,7 +761,7 @@ async function runEdgeIkolCoDmTurn(
       timestamp: new Date().toISOString(),
     },
     artifacts: [artifact],
-    history: [...(existing?.history || []), message, responseMessage].slice(-16),
+    history: combinedHistory,
     metadata: {
       handledBy: 'ikol-codm-edge',
       mode,
@@ -494,6 +770,7 @@ async function runEdgeIkolCoDmTurn(
   };
 
   rememberEdgeTask(task);
+  rememberEdgeContextTurn(contextId, message, responseMessage);
   return task;
 }
 
@@ -554,27 +831,8 @@ export async function handleEdgeA2ARequest(
         const taskId = message.taskId || crypto.randomUUID();
         const contextId = message.contextId || crypto.randomUUID();
         const action = extractActionFromMessage(message);
-        const execution = arcaneCommandKernel.execute(action, latestSnapshot, {
-          source: 'a2a',
-          actorId: typeof message.metadata?.actorId === 'string' ? message.metadata.actorId : undefined,
-          scope: 'agent',
-          requestId: taskId,
-        });
-        if (!execution.ok) {
-          throw new Error(`${execution.code}: ${execution.message}`);
-        }
+        const execution = executeDeterministicAction(action, latestSnapshot, taskId);
         const { summaryText, structuredData } = execution;
-        if (action.type === 'update_scene' && execution.stateChanged && latestSnapshot) {
-          const campaignState = structuredData.campaignState;
-          if (campaignState && typeof campaignState === 'object') {
-            latestSnapshot = {
-              ...latestSnapshot,
-              campaignState: campaignState as DndTableSnapshot['campaignState'],
-              updatedAt: String((campaignState as { updatedAt?: string }).updatedAt || latestSnapshot.updatedAt),
-            };
-            edgeCachedSnapshot = latestSnapshot;
-          }
-        }
         const responseMessage: A2AMessage = {
           messageId: crypto.randomUUID(),
           contextId,
@@ -588,11 +846,7 @@ export async function handleEdgeA2ARequest(
         task = {
           id: taskId,
           contextId,
-          status: {
-            state: execution.requiresInput ? 'input-required' : 'completed',
-            message: responseMessage,
-            timestamp: new Date().toISOString(),
-          },
+          status: { state: execution.requiresInput ? 'input-required' : 'completed', message: responseMessage, timestamp: new Date().toISOString() },
           artifacts: [
             {
               artifactId: `artifact_${taskId}`,
@@ -633,8 +887,14 @@ export async function handleEdgeA2ARequest(
 
     const stream = new ReadableStream({
       async start(controller) {
+        let closed = false;
         const sendEvt = (payload: unknown) => {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          } catch {
+            closed = true;
+          }
         };
 
         const workingEvent: A2ATaskStatusUpdateEvent = {
@@ -656,27 +916,8 @@ export async function handleEdgeA2ARequest(
             );
           } else {
             const action = extractActionFromMessage(message);
-            const execution = arcaneCommandKernel.execute(action, latestSnapshot, {
-              source: 'a2a',
-              actorId: typeof message.metadata?.actorId === 'string' ? message.metadata.actorId : undefined,
-              scope: 'agent',
-              requestId: prelimTaskId,
-            });
-            if (!execution.ok) {
-              throw new Error(`${execution.code}: ${execution.message}`);
-            }
+            const execution = executeDeterministicAction(action, latestSnapshot, prelimTaskId);
             const { summaryText, structuredData } = execution;
-            if (action.type === 'update_scene' && execution.stateChanged && latestSnapshot) {
-              const campaignState = structuredData.campaignState;
-              if (campaignState && typeof campaignState === 'object') {
-                latestSnapshot = {
-                  ...latestSnapshot,
-                  campaignState: campaignState as DndTableSnapshot['campaignState'],
-                  updatedAt: String((campaignState as { updatedAt?: string }).updatedAt || latestSnapshot.updatedAt),
-                };
-                edgeCachedSnapshot = latestSnapshot;
-              }
-            }
             const responseMessage: A2AMessage = {
               messageId: crypto.randomUUID(),
               contextId: prelimContextId,
@@ -690,11 +931,7 @@ export async function handleEdgeA2ARequest(
             completedTask = {
               id: prelimTaskId,
               contextId: prelimContextId,
-              status: {
-                state: execution.requiresInput ? 'input-required' : 'completed',
-                message: responseMessage,
-                timestamp: new Date().toISOString(),
-              },
+              status: { state: execution.requiresInput ? 'input-required' : 'completed', message: responseMessage, timestamp: new Date().toISOString() },
               artifacts: [
                 {
                   artifactId: `artifact_${prelimTaskId}`,
@@ -735,8 +972,18 @@ export async function handleEdgeA2ARequest(
             error: { code: -32000, message: err?.message || 'Ikol Edge stream failed' },
           });
         } finally {
-          controller.close();
+          if (!closed) {
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+              // Stream already closed by peer
+            }
+          }
         }
+      },
+      cancel() {
+        // Peer disconnected cleanly
       },
     });
 
@@ -829,7 +1076,11 @@ export async function handleEdgeEquolProxy(
     let lastError = 'No reachable A2A Agent Card endpoint found.';
     for (const target of candidates) {
       try {
-        const upstream = await fetch(target, { method: 'GET', headers });
+        const upstream = await fetch(target, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(10000),
+        });
         if (!upstream.ok) {
           lastError = `${target} responded with HTTP ${upstream.status}`;
           continue;
@@ -863,6 +1114,7 @@ export async function handleEdgeEquolProxy(
           'A2A-Version': '1.0',
           ...buildAuthHeaders(body.authToken),
         },
+        signal: AbortSignal.timeout(25000),
         body: JSON.stringify(body.payload),
       });
       const text = await upstream.text();
@@ -896,6 +1148,7 @@ export async function handleEdgeEquolProxy(
           'A2A-Version': '1.0',
           ...buildAuthHeaders(body.authToken),
         },
+        signal: AbortSignal.timeout(60000),
         body: JSON.stringify(body.payload),
       });
 

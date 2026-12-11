@@ -332,9 +332,37 @@ function makeRpcId(): string {
     : `rpc_${Date.now()}`;
 }
 
+function createTimeoutSignal(
+  userSignal?: AbortSignal,
+  timeoutMs = 55000
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const onUserAbort = () => {
+    controller.abort((userSignal as any)?.reason);
+  };
+  if (userSignal) {
+    if (userSignal.aborted) {
+      controller.abort((userSignal as any).reason);
+    } else {
+      userSignal.addEventListener('abort', onUserAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (userSignal) userSignal.removeEventListener('abort', onUserAbort);
+    },
+  };
+}
+
 async function dispatchA2AMessageBlocking(params: {
   config: EquolConnectionConfig;
   message: A2AMessage;
+  signal?: AbortSignal;
 }): Promise<EquolDispatchResult> {
   const builtin = isBuiltinIkolMode(params.config);
   const endpointUrl = resolveEquolEndpointUrl(params.config);
@@ -355,46 +383,53 @@ async function dispatchA2AMessageBlocking(params: {
     },
   };
 
-  const res = builtin
-    ? await fetch('/a2a', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'A2A-Version': '1.0',
-        },
-        body: JSON.stringify(requestEnvelope),
-      })
-    : await fetch('/api/a2a/equol/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          endpointUrl,
-          authToken: params.config.authToken,
-          payload: requestEnvelope,
-        }),
-      });
+  const { signal, cleanup } = createTimeoutSignal(params.signal, 55000);
+  try {
+    const res = builtin
+      ? await fetch('/a2a', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'A2A-Version': '1.0',
+          },
+          body: JSON.stringify(requestEnvelope),
+          signal,
+        })
+      : await fetch('/api/a2a/equol/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpointUrl,
+            authToken: params.config.authToken,
+            payload: requestEnvelope,
+          }),
+          signal,
+        });
 
-  const response = await res.json();
-  if (!res.ok) {
-    throw new Error(response?.error?.message || response?.error || `Ikol A2A call failed (${res.status})`);
-  }
-  if (response?.error) {
-    throw new Error(response.error.message || 'Ikol returned a JSON-RPC error.');
-  }
+    const response = await res.json();
+    if (!res.ok) {
+      throw new Error(response?.error?.message || response?.error || `Ikol request failed (${res.status})`);
+    }
+    if (response?.error) {
+      throw new Error(response.error.message || 'Ikol returned a JSON-RPC error.');
+    }
 
-  const extracted = extractResponseFromA2ATask(response);
-  const directives = parseEquolTaskDirectives(
-    extracted.task,
-    extracted.extractedText,
-    extracted.extractedData
-  );
-  return {
-    requestEnvelope,
-    response,
-    ...extracted,
-    directives,
-  };
+    const extracted = extractResponseFromA2ATask(response);
+    const directives = parseEquolTaskDirectives(
+      extracted.task,
+      extracted.extractedText,
+      extracted.extractedData
+    );
+    return {
+      requestEnvelope,
+      response,
+      ...extracted,
+      directives,
+    };
+  } finally {
+    cleanup();
+  }
 }
 
 async function dispatchA2AMessageStream(params: {
@@ -422,193 +457,287 @@ async function dispatchA2AMessageStream(params: {
     },
   };
 
-  const res = builtin
-    ? await fetch('/a2a', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream, application/json',
-          'A2A-Version': '1.0',
-        },
-        body: JSON.stringify(requestEnvelope),
-        signal: params.signal,
-      })
-    : await fetch('/api/a2a/equol/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          endpointUrl,
-          authToken: params.config.authToken,
-          payload: requestEnvelope,
-        }),
-        signal: params.signal,
-      });
+  const { signal, cleanup } = createTimeoutSignal(params.signal, 65000);
+  try {
+    const res = builtin
+      ? await fetch('/a2a', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream, application/json',
+            'A2A-Version': '1.0',
+          },
+          body: JSON.stringify(requestEnvelope),
+          signal,
+        })
+      : await fetch('/api/a2a/equol/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpointUrl,
+            authToken: params.config.authToken,
+            payload: requestEnvelope,
+          }),
+          signal,
+        });
 
-  if (!res.ok) {
-    const errPayload = await res.json().catch(() => ({}));
-    throw new Error(
-      errPayload?.error?.message || errPayload?.error || `Ikol A2A stream failed (${res.status})`
-    );
-  }
-
-  if (!res.body) {
-    throw new Error('Streaming response body is empty.');
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  const textChunks: string[] = [];
-  const dataChunks: Array<Record<string, unknown>> = [];
-  const artifactsById = new Map<string, A2AArtifact>();
-  const rawEvents: unknown[] = [];
-
-  let latestTaskId = params.message.taskId || '';
-  let latestContextId = params.message.contextId || '';
-  let latestState: A2ATaskState = 'working';
-  let latestStatusMessage: A2AMessage | undefined;
-  let fullTaskSnapshot: A2ATask | undefined;
-
-  const processEventJson = (jsonPayload: any) => {
-    rawEvents.push(jsonPayload);
-    if (jsonPayload?.error) {
-      throw new Error(jsonPayload.error.message || 'Equol stream returned JSON-RPC error.');
+    if (!res.ok) {
+      const errPayload = await res.json().catch(() => ({}));
+      throw new Error(
+        errPayload?.error?.message || errPayload?.error || `Ikol stream failed (${res.status})`
+      );
     }
 
-    const result = jsonPayload?.result ?? jsonPayload;
-    if (!result || typeof result !== 'object') return;
-
-    // Case 1: Full Task object returned inside SSE or JSON fallback
-    if ('status' in result && 'id' in result && typeof (result as A2ATask).id === 'string') {
-      const taskObj = result as A2ATask;
-      fullTaskSnapshot = taskObj;
-      latestTaskId = taskObj.id;
-      latestContextId = taskObj.contextId || latestContextId;
-      latestState = taskObj.status?.state || latestState;
-      if (taskObj.status?.message) {
-        latestStatusMessage = taskObj.status.message;
-        const sum = extractPartsSummary(taskObj.status.message.parts);
-        if (sum.text) textChunks.push(sum.text);
-        if (sum.data.length) dataChunks.push(...sum.data);
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
+      const jsonBody = await res.json();
+      if (jsonBody?.error) {
+        throw new Error(jsonBody.error.message || 'Ikol returned a JSON-RPC error.');
       }
-      if (Array.isArray(taskObj.artifacts)) {
-        for (const art of taskObj.artifacts) {
-          artifactsById.set(art.artifactId, art);
+      const extracted = extractResponseFromA2ATask(jsonBody);
+      const directives = parseEquolTaskDirectives(
+        extracted.task,
+        extracted.extractedText,
+        extracted.extractedData
+      );
+      return {
+        requestEnvelope,
+        response: jsonBody,
+        ...extracted,
+        directives,
+      };
+    }
+
+    if (!res.body) {
+      throw new Error('Streaming response body is empty.');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    const textChunks: string[] = [];
+    const dataChunks: Array<Record<string, unknown>> = [];
+    const artifactsById = new Map<string, A2AArtifact>();
+    const rawEvents: unknown[] = [];
+
+    let latestTaskId = params.message.taskId || '';
+    let latestContextId = params.message.contextId || '';
+    let latestState: A2ATaskState = 'working';
+    let latestStatusMessage: A2AMessage | undefined;
+    let fullTaskSnapshot: A2ATask | undefined;
+
+    const processEventJson = (jsonPayload: any) => {
+      rawEvents.push(jsonPayload);
+      if (jsonPayload?.error) {
+        throw new Error(jsonPayload.error.message || 'Ikol stream returned JSON-RPC error.');
+      }
+
+      const result = jsonPayload?.result ?? jsonPayload;
+      if (!result || typeof result !== 'object') return;
+
+      // Case 1: Full Task object returned inside SSE or JSON fallback
+      if ('status' in result && 'id' in result && typeof (result as A2ATask).id === 'string') {
+        const taskObj = result as A2ATask;
+        fullTaskSnapshot = taskObj;
+        latestTaskId = taskObj.id;
+        latestContextId = taskObj.contextId || latestContextId;
+        latestState = taskObj.status?.state || latestState;
+        if (taskObj.status?.message) {
+          latestStatusMessage = taskObj.status.message;
+          const sum = extractPartsSummary(taskObj.status.message.parts);
+          if (sum.text) textChunks.push(sum.text);
+          if (sum.data.length) dataChunks.push(...sum.data);
+        }
+        if (Array.isArray(taskObj.artifacts)) {
+          for (const art of taskObj.artifacts) {
+            artifactsById.set(art.artifactId, art);
+            const sum = extractPartsSummary(art.parts);
+            if (sum.text) textChunks.push(sum.text);
+            if (sum.data.length) dataChunks.push(...sum.data);
+          }
+        }
+        return;
+      }
+
+      // Case 2: A2A TaskStatusUpdateEvent
+      if (
+        (result as A2ATaskStatusUpdateEvent).kind === 'status-update' ||
+        ('status' in result && 'taskId' in result)
+      ) {
+        const statusEvt = result as A2ATaskStatusUpdateEvent;
+        latestTaskId = statusEvt.taskId || latestTaskId;
+        latestContextId = statusEvt.contextId || latestContextId;
+        latestState = statusEvt.status?.state || latestState;
+        if (statusEvt.status?.message) {
+          latestStatusMessage = statusEvt.status.message;
+          const sum = extractPartsSummary(statusEvt.status.message.parts);
+          if (sum.text) textChunks.push(sum.text);
+          if (sum.data.length) dataChunks.push(...sum.data);
+        }
+        return;
+      }
+
+      // Case 3: A2A TaskArtifactUpdateEvent
+      if (
+        (result as A2ATaskArtifactUpdateEvent).kind === 'artifact-update' ||
+        ('artifact' in result && 'taskId' in result)
+      ) {
+        const artEvt = result as A2ATaskArtifactUpdateEvent;
+        latestTaskId = artEvt.taskId || latestTaskId;
+        latestContextId = artEvt.contextId || latestContextId;
+        const art = artEvt.artifact;
+        if (art) {
+          const existing = artifactsById.get(art.artifactId);
+          if (existing && artEvt.append) {
+            artifactsById.set(art.artifactId, {
+              ...existing,
+              parts: [...existing.parts, ...(art.parts || [])],
+              lastChunk: artEvt.lastChunk ?? art.lastChunk,
+            });
+          } else {
+            artifactsById.set(art.artifactId, art);
+          }
           const sum = extractPartsSummary(art.parts);
           if (sum.text) textChunks.push(sum.text);
           if (sum.data.length) dataChunks.push(...sum.data);
         }
       }
-      return;
-    }
+    };
 
-    // Case 2: A2A TaskStatusUpdateEvent
-    if (
-      (result as A2ATaskStatusUpdateEvent).kind === 'status-update' ||
-      ('status' in result && 'taskId' in result)
-    ) {
-      const statusEvt = result as A2ATaskStatusUpdateEvent;
-      latestTaskId = statusEvt.taskId || latestTaskId;
-      latestContextId = statusEvt.contextId || latestContextId;
-      latestState = statusEvt.status?.state || latestState;
-      if (statusEvt.status?.message) {
-        latestStatusMessage = statusEvt.status.message;
-        const sum = extractPartsSummary(statusEvt.status.message.parts);
-        if (sum.text) textChunks.push(sum.text);
-        if (sum.data.length) dataChunks.push(...sum.data);
-      }
-      return;
-    }
-
-    // Case 3: A2A TaskArtifactUpdateEvent
-    if (
-      (result as A2ATaskArtifactUpdateEvent).kind === 'artifact-update' ||
-      ('artifact' in result && 'taskId' in result)
-    ) {
-      const artEvt = result as A2ATaskArtifactUpdateEvent;
-      latestTaskId = artEvt.taskId || latestTaskId;
-      latestContextId = artEvt.contextId || latestContextId;
-      const art = artEvt.artifact;
-      if (art) {
-        const existing = artifactsById.get(art.artifactId);
-        if (existing && artEvt.append) {
-          artifactsById.set(art.artifactId, {
-            ...existing,
-            parts: [...existing.parts, ...(art.parts || [])],
-            lastChunk: artEvt.lastChunk ?? art.lastChunk,
-          });
-        } else {
-          artifactsById.set(art.artifactId, art);
-        }
-        const sum = extractPartsSummary(art.parts);
-        if (sum.text) textChunks.push(sum.text);
-        if (sum.data.length) dataChunks.push(...sum.data);
-      }
-    }
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const blocks = buffer.split(/\r?\n\r?\n/);
-    buffer = blocks.pop() || '';
-
-    for (const block of blocks) {
+    const flushSseBlock = (block: string) => {
       const lines = block.split(/\r?\n/);
       const dataLines = lines
         .filter((l) => l.startsWith('data:'))
         .map((l) => l.slice(5).trimStart());
-      if (dataLines.length === 0) continue;
+      if (dataLines.length === 0) return;
       const rawData = dataLines.join('\n').trim();
-      if (!rawData || rawData === '[DONE]') continue;
+      if (!rawData || rawData === '[DONE]') return;
 
       let parsed: unknown;
       try {
         parsed = JSON.parse(rawData);
       } catch {
-        continue;
+        return;
       }
       processEventJson(parsed);
 
+      const dedupedPartial = Array.from(new Set(textChunks)).join('\n\n').trim();
       params.onProgress?.({
         taskId: latestTaskId || undefined,
         contextId: latestContextId || undefined,
         state: latestState,
-        partialText: textChunks.join('\n').trim(),
+        partialText: dedupedPartial,
         extractedData: [...dataChunks],
       });
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
+
+      for (const block of blocks) {
+        flushSseBlock(block);
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      flushSseBlock(buffer.trim());
+    }
+
+    const finalTask: A2ATask | undefined =
+      fullTaskSnapshot ||
+      (latestTaskId
+        ? {
+            id: latestTaskId,
+            contextId: latestContextId || makeRpcId(),
+            status: {
+              state: latestState,
+              message: latestStatusMessage,
+              timestamp: new Date().toISOString(),
+            },
+            artifacts: Array.from(artifactsById.values()),
+          }
+        : undefined);
+
+    const extractedText = Array.from(new Set(textChunks)).join('\n\n').trim();
+    if (!extractedText && dataChunks.length === 0) {
+      throw new Error('Ikol streaming response returned no content.');
+    }
+    const directives = parseEquolTaskDirectives(finalTask, extractedText, dataChunks);
+
+    return {
+      requestEnvelope,
+      response: { streamEvents: rawEvents, assembledTask: finalTask },
+      extractedText,
+      extractedData: dataChunks,
+      task: finalTask,
+      directives,
+    };
+  } finally {
+    cleanup();
+  }
+}
+
+function isUserManualAbort(err: unknown, userSignal?: AbortSignal): boolean {
+  if (userSignal?.aborted) return true;
+  if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') {
+    return true;
+  }
+  return false;
+}
+
+async function dispatchWithResilientFailover(params: {
+  config: EquolConnectionConfig;
+  message: A2AMessage;
+  onProgress?: (progress: EquolStreamProgress) => void;
+  signal?: AbortSignal;
+}): Promise<EquolDispatchResult> {
+  let lastError: unknown;
+
+  if (params.config.useStreaming) {
+    try {
+      return await dispatchA2AMessageStream({
+        config: params.config,
+        message: params.message,
+        onProgress: params.onProgress,
+        signal: params.signal,
+      });
+    } catch (streamErr) {
+      if (isUserManualAbort(streamErr, params.signal)) {
+        throw streamErr;
+      }
+      lastError = streamErr;
     }
   }
 
-  const finalTask: A2ATask | undefined =
-    fullTaskSnapshot ||
-    (latestTaskId
-      ? {
-          id: latestTaskId,
-          contextId: latestContextId || makeRpcId(),
-          status: {
-            state: latestState,
-            message: latestStatusMessage,
-            timestamp: new Date().toISOString(),
-          },
-          artifacts: Array.from(artifactsById.values()),
-        }
-      : undefined);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (params.signal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 750));
+    }
+    try {
+      return await dispatchA2AMessageBlocking({
+        config: params.config,
+        message: params.message,
+        signal: params.signal,
+      });
+    } catch (blockErr) {
+      if (isUserManualAbort(blockErr, params.signal)) {
+        throw blockErr;
+      }
+      lastError = blockErr;
+    }
+  }
 
-  const extractedText = Array.from(new Set(textChunks)).join('\n\n').trim();
-  const directives = parseEquolTaskDirectives(finalTask, extractedText, dataChunks);
-
-  return {
-    requestEnvelope,
-    response: { streamEvents: rawEvents, assembledTask: finalTask },
-    extractedText,
-    extractedData: dataChunks,
-    task: finalTask,
-    directives,
-  };
+  throw lastError instanceof Error ? lastError : new Error('Ikol request failed');
 }
 
 export async function sendQueryToEquol(params: {
@@ -617,6 +746,7 @@ export async function sendQueryToEquol(params: {
   domain: DndQuestionDomain;
   mode?: IkolCoDmMode;
   snapshot: DndTableSnapshot | null;
+  recentTurns?: Array<{ sender: 'player' | 'ikol'; text: string }>;
   contextId?: string;
   taskId?: string;
   onProgress?: (progress: EquolStreamProgress) => void;
@@ -630,22 +760,16 @@ export async function sendQueryToEquol(params: {
     snapshot: params.snapshot,
     includeTableContext: params.config.includeTableContext,
     includeRecentHistory: params.config.includeRecentHistory,
+    recentTurns: params.recentTurns,
     contextId: params.contextId,
     taskId: params.taskId,
   });
 
-  if (params.config.useStreaming) {
-    return dispatchA2AMessageStream({
-      config: params.config,
-      message,
-      onProgress: params.onProgress,
-      signal: params.signal,
-    });
-  }
-
-  return dispatchA2AMessageBlocking({
+  return dispatchWithResilientFailover({
     config: params.config,
     message,
+    onProgress: params.onProgress,
+    signal: params.signal,
   });
 }
 
@@ -666,18 +790,11 @@ export async function resumeEquolTaskWithRoll(params: {
     preferredLanguage: params.config.preferredLanguage || 'fa',
   });
 
-  if (params.config.useStreaming) {
-    return dispatchA2AMessageStream({
-      config: params.config,
-      message,
-      onProgress: params.onProgress,
-      signal: params.signal,
-    });
-  }
-
-  return dispatchA2AMessageBlocking({
+  return dispatchWithResilientFailover({
     config: params.config,
     message,
+    onProgress: params.onProgress,
+    signal: params.signal,
   });
 }
 

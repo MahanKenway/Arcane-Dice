@@ -178,6 +178,7 @@ function enhanceThemes(targetThemesDir) {
 console.log('Syncing @3d-dice assets...');
 if (fs.existsSync(themesSrcDir)) {
   const publicThemesDir = path.join(publicAssetsDir, 'themes');
+  fs.rmSync(publicThemesDir, { recursive: true, force: true });
   copyFolderSync(themesSrcDir, publicThemesDir);
   if (fs.existsSync(boxAssetsSrcDir)) {
     copyBoxCoreAssets(publicAssetsDir);
@@ -189,6 +190,8 @@ if (fs.existsSync(themesSrcDir)) {
   console.log('Successfully synced & enhanced public themes:', publicThemesDir);
 
   if (fs.existsSync(distDir)) {
+    const distThemesDir = path.join(distAssetsDir, 'themes');
+    fs.rmSync(distThemesDir, { recursive: true, force: true });
     copyFolderSync(publicAssetsDir, distAssetsDir);
     console.log('Successfully synced enhanced assets to dist:', distAssetsDir);
   }
