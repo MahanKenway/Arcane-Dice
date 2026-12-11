@@ -5,8 +5,21 @@ export type TableToolMode =
   | 'pin'
   | 'measure'
   | 'draw'
+  | 'eraser'
   | 'fog'
   | 'ping';
+
+export interface PlayerTablePermissions {
+  measure: boolean;
+  ping: boolean;
+  moveOwnTokens: boolean;
+  manageTokens: boolean;
+  draw: boolean;
+  eraseAny: boolean;
+  pins: boolean;
+  fog: boolean;
+  map: boolean;
+}
 
 export type GridType = 'square' | 'hex' | 'none';
 
@@ -187,6 +200,7 @@ export interface TableRoomState {
   fogEnabled: boolean;
   fogShapes: TableFogShape[];
   recentRolls: TableSharedRoll[];
+  playerPermissions: Record<string, PlayerTablePermissions>;
 }
 
 export type TableWsClientMessage =
@@ -242,8 +256,19 @@ export type TableWsClientMessage =
       authorId?: string;
     }
   | {
+      type: 'drawing:erase';
+      roomId: string;
+      drawingIds: string[];
+    }
+  | {
       type: 'drawing:clear';
       roomId: string;
+    }
+  | {
+      type: 'permissions:set';
+      roomId: string;
+      targetPeerId: string;
+      permissions: Partial<PlayerTablePermissions>;
     }
   | {
       type: 'fog:toggle';
@@ -387,6 +412,12 @@ export type TableWsServerMessage =
   | {
       type: 'drawing:replaced';
       drawings: TableDrawing[];
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'permissions:updated';
+      playerPermissions: Record<string, PlayerTablePermissions>;
       fromPeerId: string;
       seq?: number;
     }

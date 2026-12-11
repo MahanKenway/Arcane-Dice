@@ -1,10 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 import Konva from 'konva';
-import { createUid } from '../table/presets';
+import { createUid, PIN_CATEGORY_META } from '../table/presets';
 import type {
   DrawingToolKind,
   FogBrushMode,
   GridType,
+  PlayerTablePermissions,
   TableDrawing,
   TableFogShape,
   TableParticipant,
@@ -28,17 +29,22 @@ export interface TableBackdropSnapshot {
   originTop: number;
 }
 
+export type CanvasSnapOverride = 'room' | 'free' | 'snap';
+
 interface ArcaneTableCanvasProps {
   canvasRef?: React.MutableRefObject<ArcaneTableCanvasHandle | null>;
   isActive?: boolean;
   roomState: TableRoomState;
   toolMode: TableToolMode;
+  snapOverride?: CanvasSnapOverride;
   drawingKind: DrawingToolKind;
   drawingColor: string;
   drawingStrokeWidth: number;
+  eraserSize?: number;
   fogBrushMode: FogBrushMode;
   fogBrushSize: number;
   isGmView: boolean;
+  permissions: PlayerTablePermissions;
   localPeerId: string;
   localPeerName: string;
   localPeerColor: string;
@@ -54,6 +60,7 @@ interface ArcaneTableCanvasProps {
   onMoveToken: (tokenId: string, x: number, y: number, commit: boolean) => void;
   onMovePin: (pin: TablePin) => void;
   onAddDrawing: (drawing: TableDrawing) => void;
+  onEraseDrawings: (drawingIds: string[]) => void;
   onAddFogShape: (shape: TableFogShape) => void;
   onEmitPing: (ping: TablePingEvent) => void;
   onEmitCursor: (x: number, y: number) => void;
@@ -79,10 +86,11 @@ function snapCoordToGrid(
     const hexH = Math.sqrt(3) * r;
     const horizStep = r * 1.5;
     const relX = x - offsetX - r;
-    const col = Math.max(0, Math.round(relX / horizStep));
-    const stagger = col % 2 === 1 ? hexH / 2 : 0;
+    const col = Math.round(relX / horizStep);
+    const parity = ((col % 2) + 2) % 2;
+    const stagger = parity === 1 ? hexH / 2 : 0;
     const relY = y - offsetY - stagger - hexH / 2;
-    const row = Math.max(0, Math.round(relY / hexH));
+    const row = Math.round(relY / hexH);
     return {
       x: offsetX + col * horizStep + r,
       y: offsetY + row * hexH + stagger + hexH / 2,
@@ -97,6 +105,30 @@ function snapCoordToGrid(
   };
 }
 
+function computeMoveDistance(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  gridPx: number,
+  feetPerSq: number,
+  gridType: GridType,
+  snapped: boolean
+): { squares: number; feet: number } {
+  const safeGridPx = Math.max(10, gridPx);
+  const dx = Math.abs(endX - startX);
+  const dy = Math.abs(endY - startY);
+  const euclidSq = Math.hypot(dx, dy) / safeGridPx;
+  const squares =
+    snapped && gridType === 'square' ? Math.max(dx, dy) / safeGridPx : euclidSq;
+  const rawFeet = squares * feetPerSq;
+  const feet =
+    snapped && gridType !== 'none'
+      ? Math.round(rawFeet / 5) * 5 || Math.round(rawFeet)
+      : Math.round(rawFeet);
+  return { squares, feet };
+}
+
 function drawPolygonClip(ctx: any, sides: number, radius: number) {
   ctx.beginPath();
   for (let i = 0; i < sides; i++) {
@@ -109,17 +141,97 @@ function drawPolygonClip(ctx: any, sides: number, radius: number) {
   ctx.closePath();
 }
 
+function distPointToSegment(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function doesEraserHitDrawing(
+  drw: TableDrawing,
+  px: number,
+  py: number,
+  eraserRadius: number
+): boolean {
+  const strokePad = Math.max(2, (drw.strokeWidth || 4) / 2);
+  const threshold = eraserRadius + strokePad;
+
+  if (drw.kind === 'brush' || drw.kind === 'line') {
+    const pts = drw.points || [];
+    if (pts.length < 2) return false;
+    if (pts.length === 2) {
+      return Math.hypot(px - pts[0], py - pts[1]) <= threshold;
+    }
+    for (let i = 0; i <= pts.length - 4; i += 2) {
+      if (distPointToSegment(px, py, pts[i], pts[i + 1], pts[i + 2], pts[i + 3]) <= threshold) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (drw.kind === 'rect') {
+    const rx = drw.x || 0;
+    const ry = drw.y || 0;
+    const rw = drw.width || 0;
+    const rh = drw.height || 0;
+    return (
+      px >= rx - threshold &&
+      px <= rx + rw + threshold &&
+      py >= ry - threshold &&
+      py <= ry + rh + threshold
+    );
+  }
+
+  if (drw.kind === 'circle') {
+    const cx = drw.x || 0;
+    const cy = drw.y || 0;
+    const cr = drw.radius || 0;
+    return Math.hypot(px - cx, py - cy) <= cr + threshold;
+  }
+
+  if (drw.kind === 'cone') {
+    const cx = drw.x || 0;
+    const cy = drw.y || 0;
+    const cr = drw.radius || 0;
+    const dist = Math.hypot(px - cx, py - cy);
+    if (dist > cr + threshold) return false;
+    if (dist <= threshold) return true;
+    const pointDeg = (Math.atan2(py - cy, px - cx) * 180) / Math.PI;
+    const centerDeg = (drw.angleDeg || 0) + 26.5;
+    let diff = ((pointDeg - centerDeg + 180) % 360 + 360) % 360 - 180;
+    if (diff < -180) diff += 360;
+    const angularTol = 26.5 + (Math.atan2(threshold, dist) * 180) / Math.PI;
+    return Math.abs(diff) <= angularTol;
+  }
+
+  return false;
+}
+
 export default function ArcaneTableCanvas({
   canvasRef,
   isActive = true,
   roomState,
   toolMode,
+  snapOverride = 'room',
   drawingKind,
   drawingColor,
   drawingStrokeWidth,
+  eraserSize = 26,
   fogBrushMode,
   fogBrushSize,
   isGmView,
+  permissions,
   localPeerId,
   localPeerName,
   localPeerColor,
@@ -135,6 +247,7 @@ export default function ArcaneTableCanvas({
   onMoveToken,
   onMovePin,
   onAddDrawing,
+  onEraseDrawings,
   onAddFogShape,
   onEmitPing,
   onEmitCursor,
@@ -158,6 +271,7 @@ export default function ArcaneTableCanvas({
   const failedImagesRef = useRef<Set<string>>(new Set());
   const spacePressedRef = useRef(false);
   const altPressedRef = useRef(false);
+  const shiftPressedRef = useRef(false);
   const pingAnimRef = useRef<Konva.Animation | null>(null);
   const hasFittedVisibleRef = useRef(false);
   const snapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -166,15 +280,42 @@ export default function ArcaneTableCanvas({
     lastCenter: { x: number; y: number };
   } | null>(null);
 
+  const eraserCursorRef = useRef<Konva.Circle | null>(null);
+  const erasedInStrokeRef = useRef<Set<string>>(new Set());
+  const activeDragStateRef = useRef<{
+    tokenId: string;
+    startX: number;
+    startY: number;
+    rulerGroup: Konva.Group | null;
+  } | null>(null);
+  const pendingRenderAfterDragRef = useRef(false);
+  const renderTokensFnRef = useRef<() => void>(() => {});
+  const rightPanRef = useRef<{
+    active: boolean;
+    startClientX: number;
+    startClientY: number;
+    startStageX: number;
+    startStageY: number;
+  } | null>(null);
+
+  const shouldSnapNow = (overrideProp = snapOverride, mapSnap = roomState.map.snapToGrid): boolean => {
+    const base = overrideProp === 'free' ? false : overrideProp === 'snap' ? true : mapSnap;
+    return shiftPressedRef.current ? !base : base;
+  };
+
   const propsRef = useRef({
+    isActive,
     roomState,
     toolMode,
+    snapOverride,
     drawingKind,
     drawingColor,
     drawingStrokeWidth,
+    eraserSize,
     fogBrushMode,
     fogBrushSize,
     isGmView,
+    permissions,
     localPeerId,
     localPeerName,
     localPeerColor,
@@ -187,6 +328,7 @@ export default function ArcaneTableCanvas({
     onMoveToken,
     onMovePin,
     onAddDrawing,
+    onEraseDrawings,
     onAddFogShape,
     onEmitPing,
     onEmitCursor,
@@ -195,14 +337,18 @@ export default function ArcaneTableCanvas({
     onBackdropSnapshot,
   });
   propsRef.current = {
+    isActive,
     roomState,
     toolMode,
+    snapOverride,
     drawingKind,
     drawingColor,
     drawingStrokeWidth,
+    eraserSize,
     fogBrushMode,
     fogBrushSize,
     isGmView,
+    permissions,
     localPeerId,
     localPeerName,
     localPeerColor,
@@ -215,6 +361,7 @@ export default function ArcaneTableCanvas({
     onMoveToken,
     onMovePin,
     onAddDrawing,
+    onEraseDrawings,
     onAddFogShape,
     onEmitPing,
     onEmitCursor,
@@ -225,7 +372,7 @@ export default function ArcaneTableCanvas({
 
   const gestureRef = useRef<{
     active: boolean;
-    kind: 'draw' | 'fog' | 'measure' | null;
+    kind: 'draw' | 'erase' | 'fog' | 'measure' | null;
     startX: number;
     startY: number;
     points: number[];
@@ -240,7 +387,7 @@ export default function ArcaneTableCanvas({
   });
 
   const scheduleBackdropCapture = () => {
-    if (!propsRef.current.onBackdropSnapshot) return;
+    if (!propsRef.current.isActive || !propsRef.current.onBackdropSnapshot) return;
     if (snapshotTimerRef.current !== null) clearTimeout(snapshotTimerRef.current);
     snapshotTimerRef.current = setTimeout(() => {
       snapshotTimerRef.current = null;
@@ -509,6 +656,19 @@ export default function ArcaneTableCanvas({
       const p = propsRef.current;
       const evt = e.evt as MouseEvent;
       const isMiddleMouse = evt && typeof evt.button === 'number' && evt.button === 1;
+      const isRightMouse = evt && typeof evt.button === 'number' && evt.button === 2;
+
+      if (isRightMouse) {
+        rightPanRef.current = {
+          active: true,
+          startClientX: evt.clientX,
+          startClientY: evt.clientY,
+          startStageX: stage.x(),
+          startStageY: stage.y(),
+        };
+        return;
+      }
+
       const shouldPan = p.toolMode === 'pan' || spacePressedRef.current || isMiddleMouse;
 
       if (shouldPan) {
@@ -520,15 +680,36 @@ export default function ArcaneTableCanvas({
       const scenePt = getScenePointer();
       if (!scenePt) return;
 
+      const sweepEraseAt = (pt: { x: number; y: number }) => {
+        if (!p.permissions.draw && !p.permissions.eraseAny && !p.isGmView) return;
+        const invScale = 1 / Math.max(0.2, stage.scaleX());
+        const eraserRadius = ((p.eraserSize || 26) / 2) * invScale;
+        const canEraseAny = p.isGmView || p.permissions.eraseAny;
+        const hits: string[] = [];
+        for (const drw of p.roomState.drawings) {
+          if (erasedInStrokeRef.current.has(drw.id)) continue;
+          if (!canEraseAny && drw.authorId !== p.localPeerId) continue;
+          if (doesEraserHitDrawing(drw, pt.x, pt.y, eraserRadius)) {
+            erasedInStrokeRef.current.add(drw.id);
+            hits.push(drw.id);
+          }
+        }
+        if (hits.length > 0) {
+          p.onEraseDrawings(hits);
+        }
+      };
+
       if (altPressedRef.current || p.toolMode === 'ping') {
-        p.onEmitPing({
-          id: createUid('ping'),
-          x: scenePt.x,
-          y: scenePt.y,
-          color: p.localPeerColor,
-          senderName: p.localPeerName,
-          timestamp: Date.now(),
-        });
+        if (p.permissions.ping) {
+          p.onEmitPing({
+            id: createUid('ping'),
+            x: scenePt.x,
+            y: scenePt.y,
+            color: p.localPeerColor,
+            senderName: p.localPeerName,
+            timestamp: Date.now(),
+          });
+        }
         return;
       }
 
@@ -542,12 +723,15 @@ export default function ArcaneTableCanvas({
         return;
       }
 
+      const snapActive = shouldSnapNow(p.snapOverride, p.roomState.map.snapToGrid);
+
       if (p.toolMode === 'token' && clickedStageBg) {
+        if (!p.permissions.manageTokens) return;
         const snapped = snapCoordToGrid(
           scenePt.x,
           scenePt.y,
           p.roomState.map.gridSizePx,
-          p.roomState.map.snapToGrid && !altPressedRef.current,
+          snapActive,
           1,
           p.roomState.map.gridType,
           p.roomState.map.offsetX,
@@ -558,16 +742,18 @@ export default function ArcaneTableCanvas({
       }
 
       if (p.toolMode === 'pin' && clickedStageBg) {
+        if (!p.permissions.pins) return;
         p.onPlacePinAt(scenePt.x, scenePt.y);
         return;
       }
 
       if (p.toolMode === 'measure') {
+        if (!p.permissions.measure) return;
         const startSnapped = snapCoordToGrid(
           scenePt.x,
           scenePt.y,
           p.roomState.map.gridSizePx,
-          p.roomState.map.snapToGrid && !altPressedRef.current,
+          snapActive,
           1,
           p.roomState.map.gridType,
           p.roomState.map.offsetX,
@@ -612,7 +798,20 @@ export default function ArcaneTableCanvas({
         return;
       }
 
+      if (p.toolMode === 'eraser') {
+        if (!p.permissions.draw && !p.permissions.eraseAny && !p.isGmView) return;
+        erasedInStrokeRef.current.clear();
+        const g = gestureRef.current;
+        g.active = true;
+        g.kind = 'erase';
+        g.startX = scenePt.x;
+        g.startY = scenePt.y;
+        sweepEraseAt(scenePt);
+        return;
+      }
+
       if (p.toolMode === 'draw') {
+        if (!p.permissions.draw) return;
         const g = gestureRef.current;
         g.active = true;
         g.kind = 'draw';
@@ -667,6 +866,7 @@ export default function ArcaneTableCanvas({
       }
 
       if (p.toolMode === 'fog') {
+        if (!p.permissions.fog) return;
         const g = gestureRef.current;
         g.active = true;
         g.kind = 'fog';
@@ -720,6 +920,17 @@ export default function ArcaneTableCanvas({
         return;
       }
 
+      const rp = rightPanRef.current;
+      if (rp?.active) {
+        const me = e.evt as MouseEvent;
+        stage.position({
+          x: rp.startStageX + (me.clientX - rp.startClientX),
+          y: rp.startStageY + (me.clientY - rp.startClientY),
+        });
+        stage.batchDraw();
+        return;
+      }
+
       const p = propsRef.current;
       const scenePt = getScenePointer();
       if (!scenePt) return;
@@ -727,15 +938,65 @@ export default function ArcaneTableCanvas({
       p.onCursorCoordsChange({ x: Math.round(scenePt.x), y: Math.round(scenePt.y) });
       p.onEmitCursor(scenePt.x, scenePt.y);
 
+      if (p.toolMode === 'eraser') {
+        const invScale = 1 / Math.max(0.2, stage.scaleX());
+        const eraserRadius = ((p.eraserSize || 26) / 2) * invScale;
+        if (!eraserCursorRef.current) {
+          eraserCursorRef.current = new Konva.Circle({
+            x: scenePt.x,
+            y: scenePt.y,
+            radius: eraserRadius,
+            fill: 'rgba(244, 63, 94, 0.14)',
+            stroke: '#fda4af',
+            strokeWidth: 1.5 * invScale,
+            dash: [4 * invScale, 3 * invScale],
+            listening: false,
+          });
+          overlayLayer.add(eraserCursorRef.current);
+        } else {
+          eraserCursorRef.current.position({ x: scenePt.x, y: scenePt.y });
+          eraserCursorRef.current.radius(eraserRadius);
+          eraserCursorRef.current.strokeWidth(1.5 * invScale);
+          eraserCursorRef.current.dash([4 * invScale, 3 * invScale]);
+          eraserCursorRef.current.visible(true);
+        }
+        overlayLayer.batchDraw();
+      } else if (eraserCursorRef.current && eraserCursorRef.current.visible()) {
+        eraserCursorRef.current.visible(false);
+        overlayLayer.batchDraw();
+      }
+
       const g = gestureRef.current;
-      if (!g.active || !g.previewNode) return;
+      if (!g.active) return;
+
+      if (g.kind === 'erase') {
+        const invScale = 1 / Math.max(0.2, stage.scaleX());
+        const eraserRadius = ((p.eraserSize || 26) / 2) * invScale;
+        const canEraseAny = p.isGmView || p.permissions.eraseAny;
+        const hits: string[] = [];
+        for (const drw of p.roomState.drawings) {
+          if (erasedInStrokeRef.current.has(drw.id)) continue;
+          if (!canEraseAny && drw.authorId !== p.localPeerId) continue;
+          if (doesEraserHitDrawing(drw, scenePt.x, scenePt.y, eraserRadius)) {
+            erasedInStrokeRef.current.add(drw.id);
+            hits.push(drw.id);
+          }
+        }
+        if (hits.length > 0) {
+          p.onEraseDrawings(hits);
+        }
+        return;
+      }
+
+      if (!g.previewNode) return;
 
       if (g.kind === 'measure') {
+        const snapActive = shouldSnapNow(p.snapOverride, p.roomState.map.snapToGrid);
         const endPt = snapCoordToGrid(
           scenePt.x,
           scenePt.y,
           p.roomState.map.gridSizePx,
-          p.roomState.map.snapToGrid && !altPressedRef.current,
+          snapActive,
           1,
           p.roomState.map.gridType,
           p.roomState.map.offsetX,
@@ -747,14 +1008,16 @@ export default function ArcaneTableCanvas({
         const textNode = label?.getText();
         if (line) line.points([g.startX, g.startY, endPt.x, endPt.y]);
 
-        const dx = Math.abs(endPt.x - g.startX);
-        const dy = Math.abs(endPt.y - g.startY);
-        const gridPx = Math.max(10, p.roomState.map.gridSizePx);
-        const feetPerSq = p.roomState.map.feetPerSquare || 5;
-        const squares = Math.max(dx, dy) / gridPx;
-        const feet =
-          Math.round((squares * feetPerSq) / 5) * 5 ||
-          Math.round((Math.hypot(dx, dy) / gridPx) * feetPerSq);
+        const { squares, feet } = computeMoveDistance(
+          g.startX,
+          g.startY,
+          endPt.x,
+          endPt.y,
+          p.roomState.map.gridSizePx,
+          p.roomState.map.feetPerSquare || 5,
+          p.roomState.map.gridType,
+          snapActive
+        );
         const invScale = 1 / Math.max(0.15, stage.scaleX());
         if (label && textNode) {
           label.position({ x: endPt.x + 12 * invScale, y: endPt.y - 24 * invScale });
@@ -794,6 +1057,10 @@ export default function ArcaneTableCanvas({
     });
 
     const finishGesture = () => {
+      if (rightPanRef.current?.active) {
+        rightPanRef.current = null;
+        scheduleBackdropCapture();
+      }
       if (pinchStateRef.current) {
         pinchStateRef.current = null;
         scheduleBackdropCapture();
@@ -896,6 +1163,8 @@ export default function ArcaneTableCanvas({
           points,
           strokeWidth: p.fogBrushSize,
         });
+      } else if (g.kind === 'erase') {
+        erasedInStrokeRef.current.clear();
       }
 
       g.active = false;
@@ -907,6 +1176,10 @@ export default function ArcaneTableCanvas({
     stage.on('mouseup touchend', finishGesture);
     stage.on('mouseleave', () => {
       propsRef.current.onCursorCoordsChange(null);
+      if (eraserCursorRef.current && eraserCursorRef.current.visible()) {
+        eraserCursorRef.current.visible(false);
+        overlayLayer.batchDraw();
+      }
       if (gestureRef.current.active && gestureRef.current.kind !== 'measure') {
         finishGesture();
       }
@@ -915,6 +1188,7 @@ export default function ArcaneTableCanvas({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space') spacePressedRef.current = true;
       if (e.key === 'Alt') altPressedRef.current = true;
+      if (e.key === 'Shift') shiftPressedRef.current = true;
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
@@ -922,6 +1196,7 @@ export default function ArcaneTableCanvas({
         if (stage.draggable()) stage.draggable(false);
       }
       if (e.key === 'Alt') altPressedRef.current = false;
+      if (e.key === 'Shift') shiftPressedRef.current = false;
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -964,7 +1239,7 @@ export default function ArcaneTableCanvas({
     };
   }, []);
 
-  // Dynamically toggle token/pin hit-testing so Draw, Measure, Fog & Ping never get blocked by tokens
+  // Dynamically toggle token/pin hit-testing and eraser reticle cleanup when tool changes
   useEffect(() => {
     const layers = layersRef.current;
     if (!layers) return;
@@ -972,6 +1247,10 @@ export default function ArcaneTableCanvas({
     const allowPinClick = toolMode === 'select' || toolMode === 'pin';
     layers.tokens.listening(allowTokenClick);
     layers.pins.listening(allowPinClick);
+    if (toolMode !== 'eraser' && eraserCursorRef.current?.visible()) {
+      eraserCursorRef.current.visible(false);
+      layers.overlay.batchDraw();
+    }
   }, [toolMode]);
 
   // Render Map + Tactical Grid Layers
@@ -1144,6 +1423,11 @@ export default function ArcaneTableCanvas({
     if (!layers) return;
 
     const renderTokens = () => {
+      if (activeDragStateRef.current) {
+        pendingRenderAfterDragRef.current = true;
+        return;
+      }
+      pendingRenderAfterDragRef.current = false;
       layers.tokens.destroyChildren();
       const gridPx = Math.max(24, roomState.map.gridSizePx);
       const feetPerSq = roomState.map.feetPerSquare || 5;
@@ -1155,10 +1439,14 @@ export default function ArcaneTableCanvas({
         const radius = diameter / 2;
         const isSelected = token.id === selectedTokenId;
 
+        const canMoveThisToken =
+          isGmView ||
+          permissions.manageTokens ||
+          (permissions.moveOwnTokens && token.ownerPeerId === localPeerId);
         const group = new Konva.Group({
           x: token.x,
           y: token.y,
-          draggable: toolMode === 'select' && !token.locked,
+          draggable: toolMode === 'select' && !token.locked && canMoveThisToken,
           opacity: token.hiddenFromPlayers ? 0.55 : 1,
         });
 
@@ -1177,7 +1465,7 @@ export default function ArcaneTableCanvas({
           );
         }
 
-        // Crisp double-ring etched brass target reticle (zero neon glow slop)
+        // Crisp double-ring etched brass target reticle
         if (isSelected) {
           group.add(
             new Konva.Circle({
@@ -1318,10 +1606,28 @@ export default function ArcaneTableCanvas({
           );
         }
 
+        // Tactile brass directional facing chevron when rotated or selected
+        if ((token.rotation && token.rotation % 360 !== 0) || isSelected) {
+          const facingGroup = new Konva.Group({
+            rotation: token.rotation || 0,
+            listening: false,
+          });
+          facingGroup.add(
+            new Konva.Line({
+              points: [-5, -(radius + 2), 0, -(radius + 9), 5, -(radius + 2)],
+              closed: true,
+              fill: token.borderColor || '#e5c17b',
+              stroke: '#090810',
+              strokeWidth: 1,
+            })
+          );
+          group.add(facingGroup);
+        }
+
         if (token.hpMax > 0) {
           const ratio = Math.max(0, Math.min(1, token.hpCurrent / token.hpMax));
-          const barW = Math.max(38, diameter * 0.9);
-          const barH = 5;
+          const barW = Math.max(40, diameter * 0.92);
+          const barH = isSelected ? 6 : 5;
           const barX = -barW / 2;
           const barY = radius + 6;
           group.add(
@@ -1333,7 +1639,7 @@ export default function ArcaneTableCanvas({
               fill: 'rgba(8, 7, 15, 0.92)',
               stroke: 'rgba(255,255,255,0.22)',
               strokeWidth: 0.75,
-              cornerRadius: 2,
+              cornerRadius: 2.5,
               listening: false,
             })
           );
@@ -1343,17 +1649,40 @@ export default function ArcaneTableCanvas({
               y: barY,
               width: barW * ratio,
               height: barH,
-              fill: ratio > 0.5 ? '#22c55e' : ratio > 0.25 ? '#eab308' : '#ef4444',
-              cornerRadius: 2,
+              fill:
+                token.hpCurrent > token.hpMax
+                  ? '#38bdf8'
+                  : ratio > 0.5
+                  ? '#22c55e'
+                  : ratio > 0.25
+                  ? '#eab308'
+                  : '#ef4444',
+              cornerRadius: 2.5,
               listening: false,
             })
           );
+          if (isSelected) {
+            group.add(
+              new Konva.Text({
+                x: -44,
+                y: barY + barH + 3,
+                width: 88,
+                text: `${token.hpCurrent}/${token.hpMax} HP`,
+                align: 'center',
+                fontFamily: 'JetBrains Mono, monospace',
+                fontSize: 9.5,
+                fontStyle: '600',
+                fill: '#f5e3be',
+                listening: false,
+              })
+            );
+          }
         }
 
         group.add(
           new Konva.Text({
             x: -72,
-            y: radius + (token.hpMax > 0 ? 14 : 6),
+            y: radius + (token.hpMax > 0 ? (isSelected ? 25 : 14) : 6),
             width: 144,
             text: token.name,
             align: 'center',
@@ -1435,23 +1764,111 @@ export default function ArcaneTableCanvas({
         }
 
         group.on('mousedown touchstart', (evt) => {
+          const me = evt.evt as MouseEvent;
+          if (me && typeof me.button === 'number' && me.button === 2) return;
           const p = propsRef.current;
           if (p.toolMode !== 'select' && p.toolMode !== 'token') return;
           evt.cancelBubble = true;
           p.onSelectToken(token.id);
         });
 
+        group.on('dragstart', () => {
+          const stage = stageRef.current;
+          const invScale = stage ? 1 / Math.max(0.15, stage.scaleX()) : 1;
+          const rulerGroup = new Konva.Group({ name: 'drag-ruler-node', listening: false });
+          rulerGroup.add(
+            new Konva.Circle({
+              x: token.x,
+              y: token.y,
+              radius: 4 * invScale,
+              fill: '#dfc088',
+              opacity: 0.9,
+            })
+          );
+          rulerGroup.add(
+            new Konva.Line({
+              points: [token.x, token.y, token.x, token.y],
+              stroke: '#f5d487',
+              strokeWidth: 2 * invScale,
+              dash: [8 * invScale, 5 * invScale],
+              lineCap: 'round',
+            })
+          );
+          const distLabel = new Konva.Label({ x: token.x, y: token.y - 22 * invScale });
+          distLabel.add(
+            new Konva.Tag({
+              fill: 'rgba(11, 10, 18, 0.94)',
+              stroke: '#dfc088',
+              strokeWidth: 1 * invScale,
+              cornerRadius: 4 * invScale,
+            })
+          );
+          distLabel.add(
+            new Konva.Text({
+              text: '0 ft',
+              fontFamily: 'JetBrains Mono, monospace',
+              fontSize: 11 * invScale,
+              padding: 4 * invScale,
+              fill: '#faf6ee',
+            })
+          );
+          rulerGroup.add(distLabel);
+          layers.overlay.add(rulerGroup);
+          layers.overlay.batchDraw();
+          activeDragStateRef.current = {
+            tokenId: token.id,
+            startX: token.x,
+            startY: token.y,
+            rulerGroup,
+          };
+        });
+
         group.on('dragmove', () => {
-          propsRef.current.onMoveToken(token.id, group.x(), group.y(), false);
+          const p = propsRef.current;
+          const curX = group.x();
+          const curY = group.y();
+          const dragState = activeDragStateRef.current;
+          if (dragState && dragState.tokenId === token.id && dragState.rulerGroup) {
+            const stage = stageRef.current;
+            const invScale = stage ? 1 / Math.max(0.15, stage.scaleX()) : 1;
+            const line = dragState.rulerGroup.findOne('Line') as Konva.Line | undefined;
+            const lbl = dragState.rulerGroup.findOne('Label') as Konva.Label | undefined;
+            const txt = lbl?.getText();
+            if (line) line.points([dragState.startX, dragState.startY, curX, curY]);
+            const snapActive = shouldSnapNow(p.snapOverride, p.roomState.map.snapToGrid);
+            const { squares, feet } = computeMoveDistance(
+              dragState.startX,
+              dragState.startY,
+              curX,
+              curY,
+              p.roomState.map.gridSizePx,
+              p.roomState.map.feetPerSquare || 5,
+              p.roomState.map.gridType,
+              snapActive
+            );
+            if (lbl && txt) {
+              lbl.position({ x: curX + 12 * invScale, y: curY - 22 * invScale });
+              txt.text(`${feet} ft (${squares.toFixed(1)} sq)`);
+            }
+            layers.overlay.batchDraw();
+          }
+          p.onMoveToken(token.id, curX, curY, false);
         });
 
         group.on('dragend', () => {
+          const dragState = activeDragStateRef.current;
+          if (dragState?.rulerGroup) {
+            dragState.rulerGroup.destroy();
+            layers.overlay.batchDraw();
+          }
+          activeDragStateRef.current = null;
           const p = propsRef.current;
+          const snapActive = shouldSnapNow(p.snapOverride, p.roomState.map.snapToGrid);
           const snapped = snapCoordToGrid(
             group.x(),
             group.y(),
             p.roomState.map.gridSizePx,
-            p.roomState.map.snapToGrid && !altPressedRef.current,
+            snapActive,
             token.sizeUnits,
             p.roomState.map.gridType,
             p.roomState.map.offsetX,
@@ -1460,6 +1877,9 @@ export default function ArcaneTableCanvas({
           group.position(snapped);
           p.onMoveToken(token.id, snapped.x, snapped.y, true);
           scheduleBackdropCapture();
+          if (pendingRenderAfterDragRef.current) {
+            requestAnimationFrame(() => renderTokensFnRef.current());
+          }
         });
 
         layers.tokens.add(group);
@@ -1469,37 +1889,45 @@ export default function ArcaneTableCanvas({
       scheduleBackdropCapture();
     };
 
+    renderTokensFnRef.current = renderTokens;
     renderTokens();
   }, [
     roomState.tokens,
     roomState.map.gridSizePx,
     roomState.map.feetPerSquare,
     isGmView,
+    permissions.manageTokens,
+    permissions.moveOwnTokens,
+    localPeerId,
     selectedTokenId,
     toolMode,
   ]);
 
-  // Render Map Pins Layer
+  // Render Map Pins Layer (Handcrafted Cartographer Teardrop Pin + Category Emblem)
   useEffect(() => {
     const layers = layersRef.current;
     if (!layers) return;
     layers.pins.destroyChildren();
 
+    const canEditPins = isGmView || permissions.pins;
+
     for (const pin of roomState.pins) {
       if (pin.gmOnly && !isGmView) continue;
       const isSelected = pin.id === selectedPinId;
+      const catMeta = PIN_CATEGORY_META[pin.category];
+      const pinColor = pin.color || catMeta?.color || '#dfc088';
       const pinGroup = new Konva.Group({
         x: pin.x,
         y: pin.y,
-        draggable: toolMode === 'select' || toolMode === 'pin',
+        draggable: (toolMode === 'select' || toolMode === 'pin') && canEditPins,
         opacity: pin.gmOnly ? 0.72 : 1,
       });
 
       if (isSelected) {
         pinGroup.add(
           new Konva.Circle({
-            y: -14,
-            radius: 20,
+            y: -21,
+            radius: 19,
             stroke: '#f7e5b7',
             strokeWidth: 1.75,
             dash: [5, 3],
@@ -1508,21 +1936,52 @@ export default function ArcaneTableCanvas({
         );
       }
 
+      // Ground anchor shadow dot
       pinGroup.add(
-        new Konva.Line({
-          points: [0, 0, -11, -18, 0, -30, 11, -18],
-          closed: true,
-          fill: pin.color || '#dfc088',
+        new Konva.Ellipse({
+          x: 0,
+          y: 0,
+          radiusX: 7,
+          radiusY: 3,
+          fill: 'rgba(0, 0, 0, 0.55)',
+          listening: false,
+        })
+      );
+
+      // Organic Teardrop Cartographer Pin Body
+      pinGroup.add(
+        new Konva.Path({
+          data: 'M 0 0 C -3 -8, -13 -14, -13 -23 A 13 13 0 1 1 13 -23 C 13 -14, 3 -8, 0 0 Z',
+          fill: pinColor,
           stroke: '#0d0b14',
           strokeWidth: 2,
+          lineJoin: 'round',
+        })
+      );
+
+      // Inner dark wax seal + category glyph
+      pinGroup.add(
+        new Konva.Circle({
+          y: -22,
+          radius: 7.5,
+          fill: '#0e0c18',
+          stroke: 'rgba(255,255,255,0.25)',
+          strokeWidth: 0.75,
+          listening: false,
         })
       );
 
       pinGroup.add(
-        new Konva.Circle({
-          y: -17,
-          radius: 4,
-          fill: '#0d0b14',
+        new Konva.Text({
+          x: -7.5,
+          y: -27.5,
+          width: 15,
+          text: catMeta?.shortCode || '•',
+          align: 'center',
+          fontFamily: 'Cormorant Garamond, Georgia, serif',
+          fontSize: 11,
+          fontStyle: '700',
+          fill: pinColor,
           listening: false,
         })
       );
@@ -1531,7 +1990,7 @@ export default function ArcaneTableCanvas({
       label.add(
         new Konva.Tag({
           fill: 'rgba(11, 10, 18, 0.9)',
-          stroke: pin.color || '#dfc088',
+          stroke: pinColor,
           strokeWidth: 0.9,
           cornerRadius: 4,
           pointerDirection: 'up',
@@ -1552,6 +2011,8 @@ export default function ArcaneTableCanvas({
       pinGroup.add(label);
 
       pinGroup.on('mousedown touchstart', (evt) => {
+        const me = evt.evt as MouseEvent;
+        if (me && typeof me.button === 'number' && me.button === 2) return;
         const p = propsRef.current;
         if (p.toolMode !== 'select' && p.toolMode !== 'pin') return;
         evt.cancelBubble = true;
@@ -1572,7 +2033,7 @@ export default function ArcaneTableCanvas({
     }
 
     layers.pins.batchDraw();
-  }, [roomState.pins, isGmView, selectedPinId, toolMode]);
+  }, [roomState.pins, isGmView, permissions.pins, selectedPinId, toolMode]);
 
   // Render Fog of War Layer cleanly inside isolated opacity Group (uniform matte fog without double-alpha seams)
   useEffect(() => {
@@ -1745,6 +2206,7 @@ export default function ArcaneTableCanvas({
   return (
     <div
       ref={containerRef}
+      onContextMenu={(e) => e.preventDefault()}
       className={`w-full h-full relative overflow-hidden select-none bg-[#07060d] ${cursorClass}`}
     />
   );

@@ -34,6 +34,7 @@ import {
 } from './ikolPersona';
 
 const MAX_TASKS = 200;
+const MAX_CONTEXTS = 80;
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -55,15 +56,30 @@ interface TableCommandEvent {
 }
 
 const taskStore = new Map<string, A2ATask>();
+const contextHistoryStore = new Map<string, A2AMessage[]>();
 const sseClients = new Set<Response>();
 let latestTableSnapshot: DndTableSnapshot | null = null;
+let primaryModelCooldownUntil = 0;
 
 function rememberTask(task: A2ATask) {
-  if (taskStore.size >= MAX_TASKS) {
+  if (taskStore.has(task.id)) {
+    taskStore.delete(task.id);
+  } else if (taskStore.size >= MAX_TASKS) {
     const oldestKey = taskStore.keys().next().value;
     if (oldestKey) taskStore.delete(oldestKey);
   }
   taskStore.set(task.id, task);
+}
+
+function rememberContextTurn(contextId: string, userMsg: A2AMessage, agentMsg: A2AMessage) {
+  const prev = contextHistoryStore.get(contextId) || [];
+  if (contextHistoryStore.has(contextId)) {
+    contextHistoryStore.delete(contextId);
+  } else if (contextHistoryStore.size >= MAX_CONTEXTS) {
+    const oldestKey = contextHistoryStore.keys().next().value;
+    if (oldestKey) contextHistoryStore.delete(oldestKey);
+  }
+  contextHistoryStore.set(contextId, [...prev, userMsg, agentMsg].slice(-12));
 }
 
 function getRequestOrigin(req: Request): string {
@@ -129,6 +145,27 @@ function extractActionFromMessage(message: A2AMessage): InternalAgentAction {
         return {
           type: 'lookup_srd_rule',
           payload: { query: String(rawPayload.query || '') },
+        };
+      }
+      if (kindName === 'spawn_pin') {
+        const rawCat = String(rawPayload.category || 'lore');
+        const category =
+          rawCat === 'lore' ||
+          rawCat === 'quest' ||
+          rawCat === 'danger' ||
+          rawCat === 'loot' ||
+          rawCat === 'npc' ||
+          rawCat === 'secret'
+            ? rawCat
+            : 'lore';
+        return {
+          type: 'spawn_pin',
+          payload: {
+            title: String(rawPayload.title || 'Story Hook').slice(0, 80),
+            category,
+            notes: String(rawPayload.notes || '').slice(0, 280),
+            gmOnly: Boolean(rawPayload.gmOnly),
+          },
         };
       }
     }
@@ -248,6 +285,18 @@ function executeInternalAgentAction(action: InternalAgentAction): {
         },
       };
     }
+    case 'spawn_pin': {
+      const dispatched = broadcastTableCommand(action);
+      return {
+        summaryText: `Battlemap pin dispatched: ${action.payload.title}`,
+        structuredData: {
+          status: 'pin_dispatched',
+          commandId: dispatched.commandId,
+          spawnedPin: action.payload,
+          activeBrowsers: sseClients.size,
+        },
+      };
+    }
     case 'get_context':
     default: {
       return {
@@ -278,7 +327,8 @@ function isExplicitMachineCommand(message: A2AMessage): boolean {
         kindName === 'prepare_check' ||
         kindName === 'trigger_roll' ||
         kindName === 'update_scene' ||
-        kindName === 'lookup_srd_rule'
+        kindName === 'lookup_srd_rule' ||
+        kindName === 'spawn_pin'
       ) {
         return true;
       }
@@ -401,10 +451,26 @@ async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
       ? 'rules'
       : 'storytelling';
 
-  const historyLines = (existing?.history || [])
+  const storedHistory = existing?.history?.length
+    ? existing.history
+    : contextHistoryStore.get(contextId) || [];
+
+  let historyLines = storedHistory
     .slice(-6)
-    .map((m) => `${m.role === 'user' ? 'Table' : 'Ikol'}: ${extractTextFromParts(m.parts).slice(0, 240)}`)
+    .map((m) => `${m.role === 'user' ? 'Table' : 'Ikol'}: ${extractTextFromParts(m.parts).slice(0, 260)}`)
     .filter(Boolean);
+
+  if (historyLines.length === 0 && Array.isArray(meta.recentTurns)) {
+    historyLines = meta.recentTurns
+      .filter((t): t is { sender?: string; text?: string } => Boolean(t && typeof t === 'object'))
+      .slice(-6)
+      .map((t) => {
+        const text = typeof t.text === 'string' ? t.text.trim().slice(0, 260) : '';
+        if (!text) return '';
+        return `${t.sender === 'ikol' ? 'Ikol' : 'Table'}: ${text}`;
+      })
+      .filter(Boolean);
+  }
 
   const systemInstruction = buildIkolSystemInstruction({
     preferredLanguage,
@@ -423,16 +489,126 @@ async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
     resumedRollSummary,
   });
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: userPrompt,
-    config: {
-      systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseJsonSchema: IKOL_CO_DM_RESPONSE_JSON_SCHEMA,
+  const jsonContract = `\n\nRespond ONLY with valid JSON containing: replyText (string), requiresPlayerRoll (boolean), checkConfig (object with checkLabel, dcValue, advantageMode or omit), sceneUpdate (object or omit), choices (array of up to 3 objects with id, label, hint, skill, dc, tone, sceneBeat), mapHooks (array of up to 2 objects with title, category, notes, gmOnly).`;
+
+  const callGeminiWithTimeout = async (
+    model: string,
+    contents: string,
+    config: Record<string, unknown>,
+    timeoutMs: number
+  ) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        ai.models.generateContent({
+          model,
+          contents,
+          config: config as any,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Gemini ${model} timed out after ${timeoutMs}ms`)),
+            timeoutMs
+          );
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  };
+
+  const attempts: Array<{
+    model: string;
+    timeoutMs: number;
+    delayMs: number;
+    config: Record<string, unknown>;
+  }> = [
+    ...(Date.now() >= primaryModelCooldownUntil
+      ? [
+          {
+            model: 'gemini-4-hydrogen',
+            timeoutMs: 12000,
+            delayMs: 0,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseJsonSchema: IKOL_CO_DM_RESPONSE_JSON_SCHEMA,
+            },
+          },
+        ]
+      : []),
+    {
+      model: 'gemini-3.5-flash-lite',
+      timeoutMs: 16000,
+      delayMs: Date.now() >= primaryModelCooldownUntil ? 150 : 0,
+      config: {
+        systemInstruction: systemInstruction + jsonContract,
+        responseMimeType: 'application/json',
+      },
     },
-  });
+    {
+      model: 'gemini-3.5-flash-lite',
+      timeoutMs: 18000,
+      delayMs: 650,
+      config: {
+        systemInstruction: systemInstruction + jsonContract,
+        responseMimeType: 'application/json',
+      },
+    },
+    {
+      model: 'gemini-3.5-flash-lite',
+      timeoutMs: 20000,
+      delayMs: 1200,
+      config: {
+        systemInstruction: systemInstruction + jsonContract,
+      },
+    },
+  ];
+
+  let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+  let modelUsed = 'gemini-4-hydrogen';
+  const attemptErrors: string[] = [];
+
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    if (i > 0 && attempt.delayMs > 0) {
+      const jitter = Math.floor(Math.random() * 200);
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs + jitter));
+    }
+    try {
+      const candidate = await callGeminiWithTimeout(
+        attempt.model,
+        userPrompt,
+        attempt.config,
+        attempt.timeoutMs
+      );
+      if (candidate?.text && candidate.text.trim()) {
+        response = candidate;
+        modelUsed = attempt.model;
+        break;
+      }
+      attemptErrors.push(`${attempt.model}#${i + 1}: empty response`);
+    } catch (err: any) {
+      const errText = String(err?.message || err || 'unknown error');
+      attemptErrors.push(`${attempt.model}#${i + 1}: ${errText.slice(0, 180)}`);
+      if (
+        attempt.model === 'gemini-4-hydrogen' &&
+        (/\b(429|404)\b|quota|exceeded/i.test(errText))
+      ) {
+        primaryModelCooldownUntil = Date.now() + 180_000;
+      }
+      const isRetryable =
+        /\b(500|502|503|504|429|408|400|404)\b|unavailable|high demand|quota|resource exhausted|schema|timeout|timed out|fetch|network/i.test(
+          errText
+        );
+      if (!isRetryable) throw err;
+    }
+  }
+
+  if (!response) {
+    throw new Error(`Gemini Co-DM unavailable (${attemptErrors.join(' | ')})`);
+  }
 
   const structured = parseIkolModelOutput(response.text || '');
 
@@ -466,7 +642,7 @@ async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
         sceneUpdate: structured.sceneUpdate,
         choices: structured.choices,
         mapHooks: structured.mapHooks,
-        providerUsed: 'gemini-4-hydrogen',
+        providerUsed: modelUsed,
       },
     },
   ];
@@ -489,6 +665,7 @@ async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
   };
 
   const nextState = structured.requiresPlayerRoll ? 'input-required' : 'completed';
+  const combinedHistory = [...storedHistory, message, responseMessage].slice(-16);
   const task: A2ATask = {
     id: taskId,
     contextId,
@@ -498,15 +675,16 @@ async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
       timestamp: new Date().toISOString(),
     },
     artifacts: [artifact],
-    history: [...(existing?.history || []), message, responseMessage].slice(-16),
+    history: combinedHistory,
     metadata: {
       handledBy: 'ikol-codm-gemini',
       mode,
-      providerUsed: 'gemini-4-hydrogen',
+      providerUsed: modelUsed,
     },
   };
 
   rememberTask(task);
+  rememberContextTurn(contextId, message, responseMessage);
   return task;
 }
 
@@ -697,6 +875,19 @@ export function createA2ARouter(): Router {
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
 
+      let clientClosed = false;
+      res.on('close', () => {
+        clientClosed = true;
+      });
+      const safeWrite = (payload: string) => {
+        if (clientClosed || res.writableEnded) return;
+        try {
+          res.write(payload);
+        } catch {
+          clientClosed = true;
+        }
+      };
+
       const prelimTaskId = message.taskId || crypto.randomUUID();
       const prelimContextId = message.contextId || crypto.randomUUID();
 
@@ -707,7 +898,7 @@ export function createA2ARouter(): Router {
         status: { state: 'working', timestamp: new Date().toISOString() },
         final: false,
       };
-      res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: workingEvent })}\n\n`);
+      safeWrite(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: workingEvent })}\n\n`);
 
       try {
         const completedTask = isConversationalCoDmMessage(message)
@@ -723,7 +914,7 @@ export function createA2ARouter(): Router {
             append: false,
             lastChunk: true,
           };
-          res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: artifactEvent })}\n\n`);
+          safeWrite(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: artifactEvent })}\n\n`);
         }
 
         const finalEvent: A2ATaskStatusUpdateEvent = {
@@ -733,16 +924,16 @@ export function createA2ARouter(): Router {
           status: completedTask.status,
           final: true,
         };
-        res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: finalEvent })}\n\n`);
-        res.end();
+        safeWrite(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: finalEvent })}\n\n`);
+        if (!res.writableEnded) res.end();
       } catch (err: any) {
         const errPayload = {
           jsonrpc: '2.0',
           id: rpcId,
           error: { code: -32000, message: err?.message || 'Ikol Co-DM stream failed' },
         };
-        res.write(`data: ${JSON.stringify(errPayload)}\n\n`);
-        res.end();
+        safeWrite(`data: ${JSON.stringify(errPayload)}\n\n`);
+        if (!res.writableEnded) res.end();
       }
       return;
     }

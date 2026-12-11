@@ -1,49 +1,53 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  ArrowClockwise,
+  ArrowCounterClockwise,
+  ArrowsOutCardinal,
+  ArrowsOutSimple,
+  Broadcast,
+  Camera,
   Check,
   Compass,
   Copy,
-  Crown,
-  Dices,
-  Download,
+  CrownSimple,
+  Cursor,
+  DiceFive,
+  DownloadSimple,
+  Eraser,
   Eye,
-  EyeOff,
-  Hand,
+  EyeSlash,
+  HandGrabbing,
   Heart,
-  KeyRound,
-  Layers,
+  Images,
+  Key,
   Lock,
-  LogIn,
+  LockOpen,
+  Magnet,
+  MagnifyingGlassMinus,
+  MagnifyingGlassPlus,
   MapPin,
-  Maximize2,
-  Mic,
-  MicOff,
-  MousePointer2,
-  PanelRightClose,
-  PanelRightOpen,
-  Pencil,
-  PhoneOff,
+  MapTrifold,
+  Microphone,
+  MicrophoneSlash,
+  PencilSimple,
+  PhoneDisconnect,
   Plus,
-  Radio,
-  RotateCcw,
-  RotateCw,
   Ruler,
-  Shield,
-  Trash2,
-  Undo2,
-  Unlock,
-  Upload,
+  ShieldCheck,
+  SidebarSimple,
+  SignIn,
+  Trash,
+  UploadSimple,
   UserPlus,
-  Users,
+  UsersThree,
   X,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
+} from '@phosphor-icons/react';
 import { cn } from '../utils';
 import { soundFx } from '../utils/soundFx';
 import type { RollResult, DiceType } from '../gameLogic';
 import ArcaneTableCanvas, {
   type ArcaneTableCanvasHandle,
+  type CanvasSnapOverride,
   type TableBackdropSnapshot,
 } from './ArcaneTableCanvas';
 import LiquidGlassSurface, { LiquidGlassBackdropProvider } from './LiquidGlassSurface';
@@ -79,7 +83,7 @@ import {
   useTableSync,
   type TableLocalProfile,
 } from '../table/useTableSync';
-import { normalizePartyCode } from '../table/validation';
+import { normalizePartyCode, resolveEffectivePermissions } from '../table/validation';
 import { useWebRTCVoice } from '../table/useWebRTCVoice';
 import { VOICE_SOUNDBOARD_CUES } from '../table/voiceAudioEngine';
 import PartyInvitePanel from './PartyInvitePanel';
@@ -160,15 +164,21 @@ export default function ArcaneTableStudio({
   });
 
   const [toolMode, setToolMode] = useState<TableToolMode>('select');
+  const [snapOverride, setSnapOverride] = useState<CanvasSnapOverride>('room');
   const [drawingKind, setDrawingKind] = useState<DrawingToolKind>('brush');
   const [drawingColor, setDrawingColor] = useState<string>('#e5c17b');
   const [drawingStrokeWidth, setDrawingStrokeWidth] = useState<number>(4);
+  const [eraserSize, setEraserSize] = useState<number>(28);
   const [fogBrushMode, setFogBrushMode] = useState<FogBrushMode>('reveal');
   const [fogBrushSize, setFogBrushSize] = useState<number>(110);
   const [isGmView, setIsGmView] = useState<boolean>(() => profile.role === 'gm');
+  const [tableNotice, setTableNotice] = useState<string | null>(null);
 
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [hpCurrentDraft, setHpCurrentDraft] = useState<string>('');
+  const [hpMaxDraft, setHpMaxDraft] = useState<string>('');
+  const [hpStepInput, setHpStepInput] = useState<string>('5');
   const [armedPreset, setArmedPreset] = useState<StarterTokenPreset>(STARTER_TOKEN_PRESETS[0]);
   const [customTokenDraft, setCustomTokenDraft] = useState<CustomTokenDraft | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
@@ -281,7 +291,50 @@ export default function ArcaneTableStudio({
       });
       setIsGmView(serverRole === 'gm');
     },
+    onTableError: (message) => {
+      setTableNotice(message);
+    },
   });
+
+  const isGm = profile.role === 'gm';
+  const effectiveIsGmView = isGm && isGmView;
+  const effectivePermissions = useMemo(
+    () => resolveEffectivePermissions(sync.roomState, profile.peerId, profile.role),
+    [sync.roomState, profile.peerId, profile.role]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('join') === 'player' && !getDmTokenForRoom(roomId) && profile.role !== 'player') {
+      setProfile((prev) => {
+        const next = { ...prev, role: 'player' as const };
+        saveLocalProfile(next);
+        return next;
+      });
+      setIsGmView(false);
+    }
+  }, [roomId, profile.role]);
+
+  useEffect(() => {
+    if (!isGm && isGmView) setIsGmView(false);
+  }, [isGm, isGmView]);
+
+  useEffect(() => {
+    if (toolMode === 'token' && !effectivePermissions.manageTokens) setToolMode('select');
+    else if (toolMode === 'pin' && !effectivePermissions.pins) setToolMode('select');
+    else if (toolMode === 'measure' && !effectivePermissions.measure) setToolMode('select');
+    else if (toolMode === 'draw' && !effectivePermissions.draw) setToolMode('select');
+    else if (
+      toolMode === 'eraser' &&
+      !effectivePermissions.draw &&
+      !effectivePermissions.eraseAny &&
+      !isGm
+    ) {
+      setToolMode('select');
+    } else if (toolMode === 'fog' && !effectivePermissions.fog) setToolMode('select');
+    else if (toolMode === 'ping' && !effectivePermissions.ping) setToolMode('select');
+  }, [toolMode, effectivePermissions, isGm]);
 
   const voice = useWebRTCVoice({
     roomId,
@@ -437,15 +490,51 @@ export default function ArcaneTableStudio({
     else soundFx.click(soundEnabled);
   };
 
-  const selectedToken = useMemo(
-    () => sync.roomState.tokens.find((t) => t.id === selectedTokenId) || null,
-    [sync.roomState.tokens, selectedTokenId]
-  );
+  const selectedToken = useMemo(() => {
+    const tok = sync.roomState.tokens.find((t) => t.id === selectedTokenId) || null;
+    if (!tok || (tok.hiddenFromPlayers && !effectiveIsGmView)) return null;
+    return tok;
+  }, [sync.roomState.tokens, selectedTokenId, effectiveIsGmView]);
 
-  const selectedPin = useMemo(
-    () => sync.roomState.pins.find((p) => p.id === selectedPinId) || null,
-    [sync.roomState.pins, selectedPinId]
-  );
+  const effectiveSnap =
+    sync.roomState.map.gridType === 'none'
+      ? false
+      : snapOverride === 'free'
+      ? false
+      : snapOverride === 'snap'
+      ? true
+      : sync.roomState.map.snapToGrid;
+
+  useEffect(() => {
+    if (!selectedToken) {
+      setHpCurrentDraft('');
+      setHpMaxDraft('');
+      return;
+    }
+    setHpCurrentDraft(String(selectedToken.hpCurrent));
+    setHpMaxDraft(String(selectedToken.hpMax));
+  }, [selectedToken?.id, selectedToken?.hpCurrent, selectedToken?.hpMax]);
+
+  const selectedPin = useMemo(() => {
+    const pin = sync.roomState.pins.find((p) => p.id === selectedPinId) || null;
+    if (!pin || (pin.gmOnly && !effectiveIsGmView)) return null;
+    return pin;
+  }, [sync.roomState.pins, selectedPinId, effectiveIsGmView]);
+
+  const assignablePlayers = useMemo(() => {
+    const map = new Map<string, { peerId: string; name: string; role: 'gm' | 'player' }>();
+    for (const p of voice.effectiveVoiceParticipants) {
+      map.set(p.peerId, { peerId: p.peerId, name: p.name, role: p.role });
+    }
+    if (sync.party?.members) {
+      for (const m of sync.party.members) {
+        if (!map.has(m.peerId)) {
+          map.set(m.peerId, { peerId: m.peerId, name: m.name, role: m.role });
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [voice.effectiveVoiceParticipants, sync.party]);
 
   // Keyboard shortcuts strictly scoped to active Arcane Table view
   useEffect(() => {
@@ -469,19 +558,27 @@ export default function ArcaneTableStudio({
       const key = e.key === ' ' ? 'space' : e.key.toLowerCase();
 
       if ((e.metaKey || e.ctrlKey) && key === 'z') {
+        if (!effectivePermissions.draw) return;
         e.preventDefault();
         sync.undoDrawing();
         return;
       }
 
       if ((e.key === 'Delete' || e.key === 'Backspace') && !e.metaKey && !e.ctrlKey) {
-        if (selectedToken && !selectedToken.locked) {
+        if (
+          selectedToken &&
+          !selectedToken.locked &&
+          (isGm || effectivePermissions.manageTokens)
+        ) {
           e.preventDefault();
           sync.deleteToken(selectedToken.id);
           setSelectedTokenId(null);
           return;
         }
-        if (selectedPin) {
+        if (
+          selectedPin &&
+          (isGm || (effectivePermissions.pins && !selectedPin.gmOnly))
+        ) {
           e.preventDefault();
           sync.deletePin(selectedPin.id);
           setSelectedPinId(null);
@@ -494,16 +591,57 @@ export default function ArcaneTableStudio({
         return;
       }
 
+      if (
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        const canNudgeToken =
+          selectedToken &&
+          !selectedToken.locked &&
+          (isGm ||
+            effectivePermissions.manageTokens ||
+            (effectivePermissions.moveOwnTokens && selectedToken.ownerPeerId === profile.peerId));
+        if (canNudgeToken) {
+          e.preventDefault();
+          const useGridStep =
+            effectiveSnap && sync.roomState.map.gridType !== 'none' && !e.shiftKey;
+          const step = useGridStep
+            ? Math.max(24, sync.roomState.map.gridSizePx || 64)
+            : e.shiftKey
+            ? 2
+            : 12;
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          sync.moveToken(
+            selectedToken.id,
+            Math.round(selectedToken.x + dx),
+            Math.round(selectedToken.y + dy),
+            true
+          );
+          return;
+        }
+      }
+
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (key === 's') setToolMode('select');
       else if (key === 'w') setToolMode('pan');
-      else if (key === 't') setToolMode('token');
-      else if (key === 'p') setToolMode('pin');
-      else if (key === 'm') setToolMode('measure');
-      else if (key === 'd') setToolMode('draw');
-      else if (key === 'f') setToolMode('fog');
-      else if (key === 'q') setToolMode('ping');
+      else if (key === 't' && effectivePermissions.manageTokens) setToolMode('token');
+      else if (key === 'p' && effectivePermissions.pins) setToolMode('pin');
+      else if (key === 'm' && effectivePermissions.measure) setToolMode('measure');
+      else if (key === 'd' && effectivePermissions.draw) setToolMode('draw');
+      else if (
+        key === 'e' &&
+        (effectivePermissions.draw || effectivePermissions.eraseAny || isGm)
+      ) {
+        setToolMode('eraser');
+      } else if (key === 'f' && effectivePermissions.fog) setToolMode('fog');
+      else if (key === 'q' && effectivePermissions.ping) setToolMode('ping');
       else if (key === 'escape') {
         setToolMode('select');
         setSelectedTokenId(null);
@@ -526,12 +664,19 @@ export default function ArcaneTableStudio({
     };
   }, [
     isActive,
+    isGm,
+    profile.peerId,
+    effectiveSnap,
+    sync.roomState.map.gridType,
+    sync.roomState.map.gridSizePx,
+    effectivePermissions,
     voice.voiceJoined,
     voice.pttEnabled,
     voice.pttKey,
     voice.setPttHeld,
     selectedToken,
     selectedPin,
+    sync.moveToken,
     sync.deleteToken,
     sync.deletePin,
     sync.undoDrawing,
@@ -671,6 +816,80 @@ export default function ArcaneTableStudio({
     }
   };
 
+  const handleSwapSelectedTokenImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedToken) return;
+    setUploadNotice(null);
+    setTableNotice(null);
+    try {
+      const processed = await prepareAndUploadTableImage(
+        file,
+        800,
+        0.88,
+        sync.apiHttpOrigin
+      );
+      setBrokenImages((prev) => {
+        if (!prev[selectedToken.id]) return prev;
+        const next = { ...prev };
+        delete next[selectedToken.id];
+        return next;
+      });
+      sync.upsertToken({
+        ...selectedToken,
+        imageUrl: processed.imageUrl,
+        crop: undefined,
+      });
+      soundFx.click(soundEnabled);
+    } catch (err) {
+      setTableNotice(err instanceof Error ? err.message : 'Failed to upload custom icon photo.');
+    }
+  };
+
+  const handleUploadMapPropImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadNotice(null);
+    try {
+      const processed = await prepareAndUploadTableImage(
+        file,
+        1600,
+        0.86,
+        sync.apiHttpOrigin
+      );
+      const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'Map Prop';
+      const propToken: TableToken = {
+        id: createUid('tok'),
+        name: cleanName,
+        x: Math.round((sync.roomState.map.width || 1200) / 2),
+        y: Math.round((sync.roomState.map.height || 800) / 2),
+        sizeUnits: 3,
+        rotation: 0,
+        shape: 'square',
+        imageUrl: processed.imageUrl,
+        borderColor: '#e5c17b',
+        hpCurrent: 50,
+        hpMax: 50,
+        ac: 10,
+        elevationFt: 0,
+        auraRadiusFt: 0,
+        auraColor: 'rgba(223, 192, 136, 0.16)',
+        conditions: [],
+        locked: false,
+        hiddenFromPlayers: false,
+        ownerPeerId: profile.peerId,
+      };
+      sync.upsertToken(propToken);
+      setSelectedTokenId(propToken.id);
+      setSelectedPinId(null);
+      canvasRef.current?.focusPoint(propToken.x, propToken.y);
+      soundFx.click(soundEnabled);
+    } catch (err) {
+      setUploadNotice(err instanceof Error ? err.message : 'Failed to place map image.');
+    }
+  };
+
   const handleExportRoomSnapshot = () => {
     try {
       const blob = new Blob([JSON.stringify(sync.roomState, null, 2)], {
@@ -731,8 +950,10 @@ export default function ArcaneTableStudio({
       const code = overrideCode || sync.party?.code;
       if (code) {
         url.searchParams.set('code', code);
+        url.searchParams.delete('join');
       } else {
         url.searchParams.delete('code');
+        url.searchParams.set('join', 'player');
       }
       await navigator.clipboard.writeText(url.toString());
       setCopiedInvite(true);
@@ -806,16 +1027,73 @@ export default function ArcaneTableStudio({
     label: string;
     shortcut: string;
     icon: React.ReactNode;
+    allowed: boolean;
   }[] = [
-    { id: 'select', label: 'Select', shortcut: 'S', icon: <MousePointer2 className="w-4 h-4" /> },
-    { id: 'pan', label: 'Pan Map', shortcut: 'W', icon: <Hand className="w-4 h-4" /> },
-    { id: 'token', label: 'Place Token', shortcut: 'T', icon: <UserPlus className="w-4 h-4" /> },
-    { id: 'pin', label: 'Drop Pin', shortcut: 'P', icon: <MapPin className="w-4 h-4" /> },
-    { id: 'measure', label: 'Measure', shortcut: 'M', icon: <Ruler className="w-4 h-4" /> },
-    { id: 'draw', label: 'Draw / AoE', shortcut: 'D', icon: <Pencil className="w-4 h-4" /> },
-    { id: 'fog', label: 'Fog of War', shortcut: 'F', icon: <EyeOff className="w-4 h-4" /> },
-    { id: 'ping', label: 'Ping', shortcut: 'Q', icon: <Radio className="w-4 h-4" /> },
+    {
+      id: 'select',
+      label: 'Select',
+      shortcut: 'S',
+      icon: <Cursor weight="duotone" className="w-4 h-4" />,
+      allowed: true,
+    },
+    {
+      id: 'pan',
+      label: 'Pan Map',
+      shortcut: 'W',
+      icon: <HandGrabbing weight="duotone" className="w-4 h-4" />,
+      allowed: true,
+    },
+    {
+      id: 'token',
+      label: 'Place Token',
+      shortcut: 'T',
+      icon: <UserPlus weight="duotone" className="w-4 h-4" />,
+      allowed: effectivePermissions.manageTokens,
+    },
+    {
+      id: 'pin',
+      label: 'Drop Pin',
+      shortcut: 'P',
+      icon: <MapPin weight="duotone" className="w-4 h-4" />,
+      allowed: effectivePermissions.pins,
+    },
+    {
+      id: 'measure',
+      label: 'Measure',
+      shortcut: 'M',
+      icon: <Ruler weight="duotone" className="w-4 h-4" />,
+      allowed: effectivePermissions.measure,
+    },
+    {
+      id: 'draw',
+      label: 'Draw / AoE',
+      shortcut: 'D',
+      icon: <PencilSimple weight="duotone" className="w-4 h-4" />,
+      allowed: effectivePermissions.draw,
+    },
+    {
+      id: 'eraser',
+      label: 'Eraser',
+      shortcut: 'E',
+      icon: <Eraser weight="duotone" className="w-4 h-4" />,
+      allowed: effectivePermissions.draw || effectivePermissions.eraseAny || isGm,
+    },
+    {
+      id: 'fog',
+      label: 'Fog of War',
+      shortcut: 'F',
+      icon: <EyeSlash weight="duotone" className="w-4 h-4" />,
+      allowed: effectivePermissions.fog,
+    },
+    {
+      id: 'ping',
+      label: 'Ping',
+      shortcut: 'Q',
+      icon: <Broadcast weight="duotone" className="w-4 h-4" />,
+      allowed: effectivePermissions.ping,
+    },
   ];
+  const visibleToolButtons = toolButtons.filter((t) => t.allowed);
 
   return (
     <LiquidGlassBackdropProvider snapshot={backdropSnapshot}>
@@ -826,12 +1104,15 @@ export default function ArcaneTableStudio({
           isActive={isActive}
           roomState={sync.roomState}
           toolMode={toolMode}
+          snapOverride={snapOverride}
           drawingKind={drawingKind}
           drawingColor={drawingColor}
           drawingStrokeWidth={drawingStrokeWidth}
+          eraserSize={eraserSize}
           fogBrushMode={fogBrushMode}
           fogBrushSize={fogBrushSize}
-          isGmView={isGmView}
+          isGmView={effectiveIsGmView}
+          permissions={effectivePermissions}
           localPeerId={profile.peerId}
           localPeerName={profile.name}
           localPeerColor={profile.color}
@@ -847,6 +1128,7 @@ export default function ArcaneTableStudio({
           onMoveToken={sync.moveToken}
           onMovePin={sync.upsertPin}
           onAddDrawing={sync.addDrawing}
+          onEraseDrawings={sync.eraseDrawings}
           onAddFogShape={sync.addFogShape}
           onEmitPing={sync.emitPing}
           onEmitCursor={sync.emitCursor}
@@ -884,7 +1166,7 @@ export default function ArcaneTableStudio({
               )}
               title="Toggle Microphone"
             >
-              {voice.rawMuted ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+              {voice.rawMuted ? <MicrophoneSlash className="w-3 h-3" /> : <Microphone className="w-3 h-3" />}
               <span>{voice.rawMuted ? 'Muted' : 'Mic'}</span>
             </button>
             <button
@@ -904,21 +1186,24 @@ export default function ArcaneTableStudio({
               title="Leave Voice"
               aria-label="Leave Voice"
             >
-              <PhoneOff className="w-3 h-3" />
+              <PhoneDisconnect className="w-3 h-3" />
             </button>
           </LiquidGlassSurface>
         )}
 
-        {/* Party Denied / Kicked Alert Banner */}
-        {sync.partyError && !joinModalOpen && (
+        {/* Party Denied / Kicked / Permission Alert Banner */}
+        {(sync.partyError || tableNotice) && !joinModalOpen && (
           <div
             role="alert"
             className="absolute top-3 start-1/2 -translate-x-1/2 z-30 max-w-md bg-[#160d14]/95 border border-rose-400/50 rounded-md px-3.5 py-2 text-xs text-rose-100 shadow-lg flex items-center gap-2.5"
           >
-            <span className="flex-1">{sync.partyError}</span>
+            <span className="flex-1">{sync.partyError || tableNotice}</span>
             <button
               type="button"
-              onClick={() => sync.setPartyError(null)}
+              onClick={() => {
+                sync.setPartyError(null);
+                setTableNotice(null);
+              }}
               aria-label="Dismiss party alert"
               className="text-rose-200 hover:text-white cursor-pointer"
             >
@@ -942,7 +1227,7 @@ export default function ArcaneTableStudio({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="font-serif text-lg font-semibold text-[#f4efe6] flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-[#dfc088]" />
+                    <Key weight="duotone" className="w-4 h-4 text-[#dfc088]" />
                     <span>Join DM Party</span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -1020,7 +1305,7 @@ export default function ArcaneTableStudio({
                   disabled={sync.partyBusy || normalizePartyCode(joinModalCode).length < 4}
                   className="px-4 py-1.5 rounded bg-[#dfc088] hover:bg-[#ebd19f] text-[#090810] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
-                  <LogIn className="w-3.5 h-3.5" />
+                  <SignIn className="w-3.5 h-3.5" />
                   <span>{sync.partyBusy ? 'Joining...' : 'Join Party'}</span>
                 </button>
               </div>
@@ -1036,7 +1321,7 @@ export default function ArcaneTableStudio({
           aria-label="Arcane Table canvas tools"
           className="absolute start-3 sm:start-4 top-3 z-20 flex flex-col items-center gap-0.5 p-1"
         >
-          {toolButtons.map((tool) => {
+          {visibleToolButtons.map((tool) => {
             const active = toolMode === tool.id;
             return (
               <button
@@ -1045,7 +1330,7 @@ export default function ArcaneTableStudio({
                 onClick={() => {
                   soundFx.click(soundEnabled);
                   setToolMode(tool.id);
-                  if (tool.id === 'fog' && !sync.roomState.fogEnabled) {
+                  if (tool.id === 'fog' && !sync.roomState.fogEnabled && effectivePermissions.fog) {
                     sync.toggleFog(true);
                   }
                 }}
@@ -1076,26 +1361,35 @@ export default function ArcaneTableStudio({
             aria-label="Fit Map to Screen"
             className="w-9 h-9 rounded-md flex items-center justify-center text-slate-300 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
           >
-            <Maximize2 className="w-4 h-4" />
+            <ArrowsOutSimple className="w-4 h-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundFx.click(soundEnabled);
-              sync.undoDrawing();
-            }}
-            disabled={sync.roomState.drawings.length === 0}
-            title="Undo Last Drawing (Ctrl+Z)"
-            aria-label="Undo Last Drawing"
-            className="w-9 h-9 rounded-md flex items-center justify-center text-slate-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            <Undo2 className="w-4 h-4" />
-          </button>
+          {effectivePermissions.draw && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                sync.undoDrawing();
+              }}
+              disabled={
+                isGm
+                  ? sync.roomState.drawings.length === 0
+                  : !sync.roomState.drawings.some((d) => d.authorId === profile.peerId)
+              }
+              title="Undo Last Drawing (Ctrl+Z)"
+              aria-label="Undo Last Drawing"
+              className="w-9 h-9 rounded-md flex items-center justify-center text-slate-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              <ArrowCounterClockwise className="w-4 h-4" />
+            </button>
+          )}
         </LiquidGlassSurface>
 
-        {/* Top-Left Contextual Tool Bar (Draw / Fog / Armed Token) */}
-        {(toolMode === 'draw' || toolMode === 'fog' || toolMode === 'token') && (
+        {/* Top-Left Contextual Tool Bar (Draw / Eraser / Fog / Armed Token) */}
+        {(toolMode === 'draw' ||
+          toolMode === 'eraser' ||
+          toolMode === 'fog' ||
+          toolMode === 'token') && (
           <LiquidGlassSurface
             borderRadius={8}
             tintOpacity={0.82}
@@ -1151,7 +1445,43 @@ export default function ArcaneTableStudio({
                     aria-label="Drawing stroke width"
                   />
                 </label>
-                {sync.roomState.drawings.length > 0 && (
+                {(isGm || effectivePermissions.eraseAny) && sync.roomState.drawings.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => sync.clearDrawings()}
+                    className="px-2 py-1 rounded text-xs text-rose-300 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    Clear All
+                  </button>
+                )}
+              </>
+            )}
+
+            {toolMode === 'eraser' && (
+              <>
+                <div className="flex items-center gap-1.5 text-xs text-[#f5e3be]">
+                  <Eraser className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                  <span>
+                    {isGm || effectivePermissions.eraseAny
+                      ? 'Click or drag across any stroke to erase'
+                      : 'Click or drag across your strokes to erase'}
+                  </span>
+                </div>
+                <span aria-hidden="true" className="w-px h-4 bg-white/15" />
+                <label className="flex items-center gap-1.5 text-[11px] font-mono text-slate-300 tabular-nums">
+                  <span>{eraserSize}px</span>
+                  <input
+                    type="range"
+                    min={12}
+                    max={64}
+                    step={2}
+                    value={eraserSize}
+                    onChange={(e) => setEraserSize(Number(e.target.value))}
+                    className="w-20 accent-[#dfc088] cursor-pointer"
+                    aria-label="Eraser size"
+                  />
+                </label>
+                {(isGm || effectivePermissions.eraseAny) && sync.roomState.drawings.length > 0 && (
                   <button
                     type="button"
                     onClick={() => sync.clearDrawings()}
@@ -1202,13 +1532,15 @@ export default function ArcaneTableStudio({
                     aria-label="Fog brush radius"
                   />
                 </label>
-                <button
-                  type="button"
-                  onClick={() => setIsGmView((v) => !v)}
-                  className="px-2.5 py-1 rounded text-xs bg-white/[0.08] hover:bg-white/[0.14] text-slate-200 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  {isGmView ? 'GM View' : 'Player View'}
-                </button>
+                {isGm && (
+                  <button
+                    type="button"
+                    onClick={() => setIsGmView((v) => !v)}
+                    className="px-2.5 py-1 rounded text-xs bg-white/[0.08] hover:bg-white/[0.14] text-slate-200 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    {effectiveIsGmView ? 'GM View' : 'Player View'}
+                  </button>
+                )}
               </>
             )}
 
@@ -1234,448 +1566,741 @@ export default function ArcaneTableStudio({
         )}
 
         {/* Selected Token Quick Inspector (Single-Elevation Obsidian Slate Panel) */}
-        {selectedToken && (
-          <div
-            role="region"
-            aria-label="Selected token inspector"
-            className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[300px] sm:w-[344px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                {!brokenImages[selectedToken.id] ? (
-                  <img
-                    src={selectedToken.imageUrl}
-                    alt={selectedToken.name}
-                    onError={() => setBrokenImages((prev) => ({ ...prev, [selectedToken.id]: true }))}
-                    className="w-9 h-9 rounded-md object-cover border shrink-0 bg-[#141122]"
-                    style={{ borderColor: selectedToken.borderColor }}
-                  />
-                ) : (
-                  <div
-                    className="w-9 h-9 rounded-md border shrink-0 bg-[#141122] flex items-center justify-center text-xs font-serif text-[#dfc088]"
-                    style={{ borderColor: selectedToken.borderColor }}
-                  >
-                    {selectedToken.name.slice(0, 2).toUpperCase()}
-                  </div>
-                )}
-                <input
-                  id={`${fieldPrefix}-sel-tok-name`}
-                  aria-label="Selected token name"
-                  type="text"
-                  value={selectedToken.name}
-                  onChange={(e) =>
-                    sync.upsertToken({ ...selectedToken, name: e.target.value })
-                  }
-                  className="bg-[#14121e] border border-white/15 rounded-md px-2.5 py-1 text-sm font-serif text-[#faf6ee] w-full focus:border-[#dfc088]"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedTokenId(null)}
-                className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
-                aria-label="Close token inspector"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+        {selectedToken && (() => {
+          const canManageSelectedToken =
+            isGm || (effectivePermissions.manageTokens && !selectedToken.locked);
+          const canEditOwnToken =
+            !selectedToken.locked &&
+            (canManageSelectedToken ||
+              (effectivePermissions.moveOwnTokens && selectedToken.ownerPeerId === profile.peerId));
+          const assignedOwnerName = selectedToken.ownerPeerId
+            ? assignablePlayers.find((p) => p.peerId === selectedToken.ownerPeerId)?.name ||
+              (selectedToken.ownerPeerId === profile.peerId ? profile.name : 'Player')
+            : null;
+          const parsedStep = Math.max(1, Math.min(999, parseInt(hpStepInput, 10) || 1));
 
-            {/* HP / AC / Elevation Columns (Hairline dividers, zero card boxes) */}
-            <div className="grid grid-cols-3 divide-x divide-white/10 border-t border-b border-white/10 py-2.5 text-xs">
-              <div className="pe-2.5 space-y-1">
-                <div className="flex items-center justify-between text-slate-400">
-                  <span className="flex items-center gap-1">
-                    <Heart className="w-3 h-3 text-rose-400" /> HP
-                  </span>
-                  <span className="font-mono text-slate-100 tabular-nums">
-                    {selectedToken.hpCurrent}/{selectedToken.hpMax}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sync.upsertToken({
-                        ...selectedToken,
-                        hpCurrent: Math.max(0, selectedToken.hpCurrent - 5),
-                      })
-                    }
-                    className="px-1.5 py-0.5 rounded bg-rose-900/40 hover:bg-rose-800/55 text-rose-200 font-mono cursor-pointer transition-colors"
-                  >
-                    -5
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sync.upsertToken({
-                        ...selectedToken,
-                        hpCurrent: Math.max(0, selectedToken.hpCurrent - 1),
-                      })
-                    }
-                    className="px-1.5 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-mono cursor-pointer transition-colors"
-                  >
-                    -1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sync.upsertToken({
-                        ...selectedToken,
-                        hpCurrent: Math.min(selectedToken.hpMax, selectedToken.hpCurrent + 5),
-                      })
-                    }
-                    className="px-1.5 py-0.5 rounded bg-emerald-900/40 hover:bg-emerald-800/55 text-emerald-200 font-mono cursor-pointer transition-colors"
-                  >
-                    +5
-                  </button>
-                </div>
-              </div>
+          const commitHpCurrent = (raw: string) => {
+            const parsed = parseInt(raw, 10);
+            if (!Number.isFinite(parsed)) {
+              setHpCurrentDraft(String(selectedToken.hpCurrent));
+              return;
+            }
+            const nextHp = Math.max(0, Math.min(9999, parsed));
+            setHpCurrentDraft(String(nextHp));
+            if (nextHp !== selectedToken.hpCurrent) {
+              sync.upsertToken({ ...selectedToken, hpCurrent: nextHp });
+            }
+          };
 
-              <div className="px-2.5 space-y-1">
-                <label
-                  htmlFor={`${fieldPrefix}-sel-tok-ac`}
-                  className="flex items-center gap-1 text-slate-400"
-                >
-                  <Shield className="w-3 h-3 text-[#dfc088]" /> AC
-                </label>
-                <input
-                  id={`${fieldPrefix}-sel-tok-ac`}
-                  type="number"
-                  min={1}
-                  max={40}
-                  value={selectedToken.ac}
-                  onChange={(e) =>
-                    sync.upsertToken({
-                      ...selectedToken,
-                      ac: Math.max(1, Number(e.target.value) || 10),
-                    })
-                  }
-                  className="w-full bg-[#14121e] border border-white/15 rounded px-1.5 py-0.5 font-mono text-slate-100 text-center tabular-nums"
-                />
-              </div>
+          const commitHpMax = (raw: string) => {
+            const parsed = parseInt(raw, 10);
+            if (!Number.isFinite(parsed)) {
+              setHpMaxDraft(String(selectedToken.hpMax));
+              return;
+            }
+            const nextMax = Math.max(1, Math.min(9999, parsed));
+            setHpMaxDraft(String(nextMax));
+            if (nextMax !== selectedToken.hpMax) {
+              sync.upsertToken({ ...selectedToken, hpMax: nextMax });
+            }
+          };
 
-              <div className="ps-2.5 space-y-1">
-                <div className="flex items-center justify-between text-slate-400">
-                  <span>Elev</span>
-                  <span className="font-mono text-sky-300 tabular-nums">
-                    {selectedToken.elevationFt}ft
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sync.upsertToken({
-                        ...selectedToken,
-                        elevationFt: selectedToken.elevationFt - 5,
-                      })
-                    }
-                    className="flex-1 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-mono cursor-pointer transition-colors"
-                  >
-                    -5
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sync.upsertToken({
-                        ...selectedToken,
-                        elevationFt: selectedToken.elevationFt + 5,
-                      })
-                    }
-                    className="flex-1 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-mono cursor-pointer transition-colors"
-                  >
-                    +5
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Shape, Rotation, Aura, Size */}
-            <div className="space-y-2 text-xs">
+          return (
+            <div
+              role="region"
+              aria-label="Selected token inspector"
+              className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[308px] sm:w-[354px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+            >
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  {(['circle', 'square', 'hex'] as TokenShape[]).map((sh) => (
-                    <button
-                      key={sh}
-                      type="button"
-                      onClick={() => sync.upsertToken({ ...selectedToken, shape: sh })}
-                      className={cn(
-                        'px-2 py-1 rounded capitalize cursor-pointer border transition-colors',
-                        selectedToken.shape === sh
-                          ? 'bg-[#dfc088]/20 text-[#f5e3be] border-[#dfc088]/60'
-                          : 'bg-transparent border-white/10 text-slate-400 hover:text-white'
-                      )}
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  {canEditOwnToken ? (
+                    <label
+                      title="Upload custom photo for this token"
+                      className="relative group w-10 h-10 shrink-0 cursor-pointer"
                     >
-                      {sh}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sync.upsertToken({
-                        ...selectedToken,
-                        rotation: (selectedToken.rotation - 45 + 360) % 360,
-                      })
-                    }
-                    className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
-                    title="Rotate counter-clockwise 45°"
-                    aria-label="Rotate token counter-clockwise"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sync.upsertToken({
-                        ...selectedToken,
-                        rotation: (selectedToken.rotation + 45) % 360,
-                      })
-                    }
-                    className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
-                    title="Rotate clockwise 45°"
-                    aria-label="Rotate token clockwise"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  aria-label="Token aura radius"
-                  value={selectedToken.auraRadiusFt}
-                  onChange={(e) =>
-                    sync.upsertToken({
-                      ...selectedToken,
-                      auraRadiusFt: Number(e.target.value),
-                    })
-                  }
-                  className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-slate-200 cursor-pointer"
-                >
-                  <option value={0}>No Aura</option>
-                  <option value={10}>10ft Aura</option>
-                  <option value={15}>15ft Aura</option>
-                  <option value={30}>30ft Aura</option>
-                </select>
-                <select
-                  aria-label="Creature size"
-                  value={selectedToken.sizeUnits}
-                  onChange={(e) =>
-                    sync.upsertToken({
-                      ...selectedToken,
-                      sizeUnits: Number(e.target.value),
-                    })
-                  }
-                  className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-slate-200 cursor-pointer"
-                >
-                  <option value={0.5}>Tiny (0.5 sq)</option>
-                  <option value={1}>Medium (1 sq)</option>
-                  <option value={2}>Large (2 sq)</option>
-                  <option value={3}>Huge (3 sq)</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Conditions */}
-            <div className="flex flex-wrap gap-1">
-              {DND_CONDITIONS.map((cond) => {
-                const active = selectedToken.conditions.includes(cond);
-                return (
-                  <button
-                    key={cond}
-                    type="button"
-                    onClick={() =>
-                      sync.upsertToken({
-                        ...selectedToken,
-                        conditions: active
-                          ? selectedToken.conditions.filter((c) => c !== cond)
-                          : [...selectedToken.conditions, cond],
-                      })
-                    }
-                    className={cn(
-                      'px-2 py-0.5 rounded text-[11px] cursor-pointer transition-colors border',
-                      active
-                        ? 'bg-purple-800/45 border-purple-400/60 text-purple-100'
-                        : 'bg-transparent border-white/12 text-slate-400 hover:text-slate-200'
-                    )}
-                  >
-                    {cond}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Lock / Hide / Delete */}
-            <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    sync.upsertToken({ ...selectedToken, locked: !selectedToken.locked })
-                  }
-                  className={cn(
-                    'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
-                    selectedToken.locked
-                      ? 'bg-amber-800/40 text-amber-200'
-                      : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
-                  )}
-                >
-                  {selectedToken.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                  <span>{selectedToken.locked ? 'Locked' : 'Lock'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    sync.upsertToken({
-                      ...selectedToken,
-                      hiddenFromPlayers: !selectedToken.hiddenFromPlayers,
-                    })
-                  }
-                  className={cn(
-                    'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
-                    selectedToken.hiddenFromPlayers
-                      ? 'bg-indigo-800/45 text-indigo-100'
-                      : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
-                  )}
-                >
-                  {selectedToken.hiddenFromPlayers ? (
-                    <EyeOff className="w-3.5 h-3.5" />
+                      {!brokenImages[selectedToken.id] ? (
+                        <img
+                          src={selectedToken.imageUrl}
+                          alt={selectedToken.name}
+                          onError={() =>
+                            setBrokenImages((prev) => ({ ...prev, [selectedToken.id]: true }))
+                          }
+                          className="w-10 h-10 rounded-md object-cover border bg-[#141122]"
+                          style={{ borderColor: selectedToken.borderColor }}
+                        />
+                      ) : (
+                        <div
+                          className="w-10 h-10 rounded-md border bg-[#141122] flex items-center justify-center text-xs font-serif text-[#dfc088]"
+                          style={{ borderColor: selectedToken.borderColor }}
+                        >
+                          {selectedToken.name.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <span className="absolute -bottom-1 -end-1 w-4 h-4 rounded-full bg-[#151320] border border-[#dfc088]/70 flex items-center justify-center text-[#dfc088] group-hover:bg-[#dfc088] group-hover:text-[#090810] transition-colors">
+                        <Camera weight="duotone" className="w-2.5 h-2.5" />
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleSwapSelectedTokenImage}
+                        aria-label="Upload custom token icon photo"
+                        className="hidden"
+                      />
+                    </label>
+                  ) : !brokenImages[selectedToken.id] ? (
+                    <img
+                      src={selectedToken.imageUrl}
+                      alt={selectedToken.name}
+                      onError={() =>
+                        setBrokenImages((prev) => ({ ...prev, [selectedToken.id]: true }))
+                      }
+                      className="w-10 h-10 rounded-md object-cover border shrink-0 bg-[#141122]"
+                      style={{ borderColor: selectedToken.borderColor }}
+                    />
                   ) : (
-                    <Eye className="w-3.5 h-3.5" />
+                    <div
+                      className="w-10 h-10 rounded-md border shrink-0 bg-[#141122] flex items-center justify-center text-xs font-serif text-[#dfc088]"
+                      style={{ borderColor: selectedToken.borderColor }}
+                    >
+                      {selectedToken.name.slice(0, 2).toUpperCase()}
+                    </div>
                   )}
-                  <span>{selectedToken.hiddenFromPlayers ? 'Hidden' : 'Visible'}</span>
+                  {canEditOwnToken ? (
+                    <input
+                      id={`${fieldPrefix}-sel-tok-name`}
+                      aria-label="Selected token name"
+                      type="text"
+                      value={selectedToken.name}
+                      onChange={(e) =>
+                        sync.upsertToken({ ...selectedToken, name: e.target.value })
+                      }
+                      className="bg-[#14121e] border border-white/15 rounded-md px-2.5 py-1 text-sm font-serif text-[#faf6ee] w-full focus:border-[#dfc088]"
+                    />
+                  ) : (
+                    <div className="min-w-0">
+                      <div className="text-sm font-serif text-[#faf6ee] truncate">
+                        {selectedToken.name}
+                      </div>
+                      {assignedOwnerName && (
+                        <div className="text-[10px] font-mono text-slate-400 truncate">
+                          Owner: {assignedOwnerName}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {canEditOwnToken && (
+                  <label
+                    title="Swap token portrait photo"
+                    className="px-2 py-1 rounded bg-white/[0.06] hover:bg-[#dfc088]/20 border border-white/12 hover:border-[#dfc088]/50 text-[11px] text-[#f5e3be] flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                  >
+                    <Camera weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+                    <span>Photo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleSwapSelectedTokenImage}
+                      aria-label="Swap selected token photo"
+                      className="hidden"
+                    />
+                  </label>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedTokenId(null)}
+                  className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
+                  aria-label="Close token inspector"
+                >
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  sync.deleteToken(selectedToken.id);
-                  setSelectedTokenId(null);
-                }}
-                className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Remove</span>
-              </button>
+
+              {/* Customizable HP / AC / Elevation Columns (Hairline dividers) */}
+              <div className="grid grid-cols-[1.45fr_0.65fr_0.9fr] divide-x divide-white/10 border-t border-b border-white/10 py-2.5 text-xs">
+                <div className="pe-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span className="flex items-center gap-1">
+                      <Heart weight="duotone" className="w-3 h-3 text-rose-400" /> HP
+                    </span>
+                    {canEditOwnToken ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetMax = Math.max(
+                            1,
+                            parseInt(hpMaxDraft, 10) || selectedToken.hpMax
+                          );
+                          setHpCurrentDraft(String(targetMax));
+                          sync.upsertToken({
+                            ...selectedToken,
+                            hpMax: targetMax,
+                            hpCurrent: targetMax,
+                          });
+                        }}
+                        className="text-[10px] font-mono text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                        title="Restore to Max HP"
+                      >
+                        Full
+                      </button>
+                    ) : (
+                      <span className="font-mono text-slate-100 tabular-nums">
+                        {selectedToken.hpCurrent}/{selectedToken.hpMax}
+                      </span>
+                    )}
+                  </div>
+
+                  {canEditOwnToken && (
+                    <>
+                      <div className="flex items-center gap-1">
+                        <input
+                          id={`${fieldPrefix}-sel-tok-hp`}
+                          aria-label="Current HP"
+                          type="number"
+                          min={0}
+                          max={9999}
+                          value={hpCurrentDraft}
+                          onChange={(e) => setHpCurrentDraft(e.target.value)}
+                          onBlur={() => commitHpCurrent(hpCurrentDraft)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              commitHpCurrent(hpCurrentDraft);
+                              (e.target as HTMLInputElement).blur();
+                            }
+                          }}
+                          className="w-full min-w-0 bg-[#14121e] border border-white/15 focus:border-[#dfc088] rounded px-1 py-0.5 font-mono text-slate-100 text-center tabular-nums"
+                        />
+                        <span className="text-slate-500 font-mono">/</span>
+                        <input
+                          id={`${fieldPrefix}-sel-tok-hpmax`}
+                          aria-label="Max HP"
+                          type="number"
+                          min={1}
+                          max={9999}
+                          value={hpMaxDraft}
+                          onChange={(e) => setHpMaxDraft(e.target.value)}
+                          onBlur={() => commitHpMax(hpMaxDraft)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              commitHpMax(hpMaxDraft);
+                              (e.target as HTMLInputElement).blur();
+                            }
+                          }}
+                          className="w-full min-w-0 bg-[#14121e] border border-white/15 focus:border-[#dfc088] rounded px-1 py-0.5 font-mono text-slate-300 text-center tabular-nums"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sync.upsertToken({
+                              ...selectedToken,
+                              hpCurrent: Math.max(0, selectedToken.hpCurrent - parsedStep),
+                            })
+                          }
+                          title={`Subtract ${parsedStep} HP`}
+                          className="px-1.5 py-0.5 rounded bg-rose-900/40 hover:bg-rose-800/55 text-rose-200 font-mono cursor-pointer transition-colors"
+                        >
+                          -{parsedStep}
+                        </button>
+                        <input
+                          aria-label="Custom HP step"
+                          type="number"
+                          min={1}
+                          max={999}
+                          value={hpStepInput}
+                          onChange={(e) => setHpStepInput(e.target.value)}
+                          className="w-9 bg-[#14121e] border border-white/12 rounded px-0.5 py-0.5 text-[10px] font-mono text-slate-300 text-center tabular-nums"
+                          title="Custom damage/heal amount"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sync.upsertToken({
+                              ...selectedToken,
+                              hpCurrent: Math.min(9999, selectedToken.hpCurrent + parsedStep),
+                            })
+                          }
+                          title={`Add ${parsedStep} HP`}
+                          className="px-1.5 py-0.5 rounded bg-emerald-900/40 hover:bg-emerald-800/55 text-emerald-200 font-mono cursor-pointer transition-colors"
+                        >
+                          +{parsedStep}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="px-2 space-y-1">
+                  <label
+                    htmlFor={`${fieldPrefix}-sel-tok-ac`}
+                    className="flex items-center gap-1 text-slate-400"
+                  >
+                    <ShieldCheck weight="duotone" className="w-3 h-3 text-[#dfc088]" /> AC
+                  </label>
+                  {canManageSelectedToken ? (
+                    <input
+                      id={`${fieldPrefix}-sel-tok-ac`}
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={selectedToken.ac}
+                      onChange={(e) =>
+                        sync.upsertToken({
+                          ...selectedToken,
+                          ac: Math.max(1, Number(e.target.value) || 10),
+                        })
+                      }
+                      className="w-full bg-[#14121e] border border-white/15 rounded px-1 py-0.5 font-mono text-slate-100 text-center tabular-nums"
+                    />
+                  ) : (
+                    <div className="font-mono text-slate-100 text-center py-0.5 tabular-nums">
+                      {selectedToken.ac}
+                    </div>
+                  )}
+                </div>
+
+                <div className="ps-2 space-y-1">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>Elev</span>
+                    <span className="font-mono text-sky-300 tabular-nums">
+                      {selectedToken.elevationFt}ft
+                    </span>
+                  </div>
+                  {canEditOwnToken && (
+                    <div className="flex items-center justify-between gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            elevationFt: selectedToken.elevationFt - 5,
+                          })
+                        }
+                        className="flex-1 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-mono cursor-pointer transition-colors"
+                      >
+                        -5
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            elevationFt: selectedToken.elevationFt + 5,
+                          })
+                        }
+                        className="flex-1 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-mono cursor-pointer transition-colors"
+                      >
+                        +5
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Shape, Ring Color, Rotation, Aura, Size & Owner Assignment */}
+              {(canManageSelectedToken || canEditOwnToken) && (
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      {(['circle', 'square', 'hex'] as TokenShape[]).map((sh) => (
+                        <button
+                          key={sh}
+                          type="button"
+                          onClick={() => sync.upsertToken({ ...selectedToken, shape: sh })}
+                          className={cn(
+                            'px-2 py-1 rounded capitalize cursor-pointer border transition-colors',
+                            selectedToken.shape === sh
+                              ? 'bg-[#dfc088]/20 text-[#f5e3be] border-[#dfc088]/60'
+                              : 'bg-transparent border-white/10 text-slate-400 hover:text-white'
+                          )}
+                        >
+                          {sh}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            rotation: (selectedToken.rotation - 45 + 360) % 360,
+                          })
+                        }
+                        className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
+                        title="Rotate counter-clockwise 45°"
+                        aria-label="Rotate token counter-clockwise"
+                      >
+                        <ArrowCounterClockwise className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            rotation: (selectedToken.rotation + 45) % 360,
+                          })
+                        }
+                        className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
+                        title="Rotate clockwise 45°"
+                        aria-label="Rotate token clockwise"
+                      >
+                        <ArrowClockwise className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">Ring Color</span>
+                    <div className="flex items-center gap-1.5">
+                      {ACCENT_COLORS.map((col) => (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() => sync.upsertToken({ ...selectedToken, borderColor: col })}
+                          className={cn(
+                            'w-4 h-4 rounded-xs border cursor-pointer transition-transform',
+                            selectedToken.borderColor === col
+                              ? 'border-white scale-115'
+                              : 'border-white/25'
+                          )}
+                          style={{ backgroundColor: col }}
+                          aria-label={`Set token ring color ${col}`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  {canManageSelectedToken && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        aria-label="Token aura radius"
+                        value={selectedToken.auraRadiusFt}
+                        onChange={(e) =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            auraRadiusFt: Number(e.target.value),
+                          })
+                        }
+                        className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-slate-200 cursor-pointer"
+                      >
+                        <option value={0}>No Aura</option>
+                        <option value={10}>10ft Aura</option>
+                        <option value={15}>15ft Aura</option>
+                        <option value={30}>30ft Aura</option>
+                      </select>
+                      <select
+                        aria-label="Creature size"
+                        value={selectedToken.sizeUnits}
+                        onChange={(e) =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            sizeUnits: Number(e.target.value),
+                          })
+                        }
+                        className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-slate-200 cursor-pointer"
+                      >
+                        <option value={0.5}>Tiny (0.5 sq)</option>
+                        <option value={1}>Medium (1 sq)</option>
+                        <option value={2}>Large (2 sq)</option>
+                        <option value={3}>Huge (3 sq)</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {isGm && (
+                    <label className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-400">
+                      <span className="shrink-0">Assigned To</span>
+                      <select
+                        aria-label="Assigned player"
+                        value={selectedToken.ownerPeerId || ''}
+                        onChange={(e) =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            ownerPeerId: e.target.value || undefined,
+                          })
+                        }
+                        className="flex-1 min-w-0 bg-[#14121e] border border-white/15 rounded px-2 py-1 text-xs text-slate-200 cursor-pointer"
+                      >
+                        <option value="">Unassigned (DM Only)</option>
+                        {assignablePlayers.map((p) => (
+                          <option key={p.peerId} value={p.peerId}>
+                            {p.name} {p.role === 'gm' ? '(DM)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {/* Conditions */}
+              {canEditOwnToken ? (
+                <div className="flex flex-wrap gap-1">
+                  {DND_CONDITIONS.map((cond) => {
+                    const active = selectedToken.conditions.includes(cond);
+                    return (
+                      <button
+                        key={cond}
+                        type="button"
+                        onClick={() =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            conditions: active
+                              ? selectedToken.conditions.filter((c) => c !== cond)
+                              : [...selectedToken.conditions, cond],
+                          })
+                        }
+                        className={cn(
+                          'px-2 py-0.5 rounded text-[11px] cursor-pointer transition-colors border',
+                          active
+                            ? 'bg-purple-800/45 border-purple-400/60 text-purple-100'
+                            : 'bg-transparent border-white/12 text-slate-400 hover:text-slate-200'
+                        )}
+                      >
+                        {cond}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                selectedToken.conditions.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {selectedToken.conditions.map((cond) => (
+                      <span
+                        key={cond}
+                        className="px-2 py-0.5 rounded text-[11px] bg-purple-800/45 border border-purple-400/60 text-purple-100"
+                      >
+                        {cond}
+                      </span>
+                    ))}
+                  </div>
+                )
+              )}
+
+              {/* Lock / Hide / Delete or Read-Only Notice */}
+              {canManageSelectedToken ? (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                  {isGm ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertToken({ ...selectedToken, locked: !selectedToken.locked })
+                        }
+                        className={cn(
+                          'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
+                          selectedToken.locked
+                            ? 'bg-amber-800/40 text-amber-200'
+                            : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                        )}
+                      >
+                        {selectedToken.locked ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : (
+                          <LockOpen className="w-3.5 h-3.5" />
+                        )}
+                        <span>{selectedToken.locked ? 'Locked' : 'Lock'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertToken({
+                            ...selectedToken,
+                            hiddenFromPlayers: !selectedToken.hiddenFromPlayers,
+                          })
+                        }
+                        className={cn(
+                          'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
+                          selectedToken.hiddenFromPlayers
+                            ? 'bg-indigo-800/45 text-indigo-100'
+                            : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                        )}
+                      >
+                        {selectedToken.hiddenFromPlayers ? (
+                          <EyeSlash className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        <span>{selectedToken.hiddenFromPlayers ? 'Hidden' : 'Visible'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">Co-Builder access</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sync.deleteToken(selectedToken.id);
+                      setSelectedTokenId(null);
+                    }}
+                    className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Trash className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="pt-2 border-t border-white/10 text-[11px] text-slate-400">
+                  {selectedToken.locked
+                    ? 'Locked by the DM.'
+                    : canEditOwnToken
+                    ? 'Your token — drag freely, edit HP, or tap Photo to upload an icon.'
+                    : 'View-only — DM manages this token.'}
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Selected Pin Quick Inspector */}
-        {selectedPin && (
-          <div
-            role="region"
-            aria-label="Selected map pin inspector"
-            className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[300px] sm:w-[344px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <MapPin className="w-4 h-4 shrink-0" style={{ color: selectedPin.color }} />
-                <input
-                  id={`${fieldPrefix}-pin-title`}
-                  aria-label="Map pin title"
-                  type="text"
-                  value={selectedPin.title}
-                  onChange={(e) =>
-                    sync.upsertPin({
-                      ...selectedPin,
-                      title: e.target.value,
-                      updatedAt: Date.now(),
-                    })
-                  }
-                  placeholder="Pin title"
-                  className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-sm font-serif text-[#faf6ee] w-full focus:border-[#dfc088]"
-                />
+        {selectedPin && (() => {
+          const canEditSelectedPin = isGm || (effectivePermissions.pins && !selectedPin.gmOnly);
+          return (
+            <div
+              role="region"
+              aria-label="Selected map pin inspector"
+              className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[300px] sm:w-[344px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <MapPin weight="duotone" className="w-4 h-4 shrink-0" style={{ color: selectedPin.color }} />
+                  {canEditSelectedPin ? (
+                    <input
+                      id={`${fieldPrefix}-pin-title`}
+                      aria-label="Map pin title"
+                      type="text"
+                      value={selectedPin.title}
+                      onChange={(e) =>
+                        sync.upsertPin({
+                          ...selectedPin,
+                          title: e.target.value,
+                          updatedAt: Date.now(),
+                        })
+                      }
+                      placeholder="Pin title"
+                      className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-sm font-serif text-[#faf6ee] w-full focus:border-[#dfc088]"
+                    />
+                  ) : (
+                    <span className="text-sm font-serif text-[#faf6ee] truncate">
+                      {selectedPin.title || 'Map Pin'}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPinId(null)}
+                  className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                  aria-label="Close pin inspector"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedPinId(null)}
-                className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
-                aria-label="Close pin inspector"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="flex flex-wrap gap-1">
-              {(Object.keys(PIN_CATEGORY_META) as PinCategory[]).map((cat) => {
-                const meta = PIN_CATEGORY_META[cat];
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() =>
+              {canEditSelectedPin ? (
+                <>
+                  <div className="flex flex-wrap gap-1">
+                    {(Object.keys(PIN_CATEGORY_META) as PinCategory[]).map((cat) => {
+                      const meta = PIN_CATEGORY_META[cat];
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() =>
+                            sync.upsertPin({
+                              ...selectedPin,
+                              category: cat,
+                              color: meta.color,
+                              updatedAt: Date.now(),
+                            })
+                          }
+                          className={cn(
+                            'px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer border transition-colors',
+                            selectedPin.category === cat
+                              ? 'bg-white/14 text-white border-[#dfc088]/65'
+                              : 'bg-transparent text-slate-400 border-white/12 hover:text-white'
+                          )}
+                        >
+                          {meta.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <textarea
+                    id={`${fieldPrefix}-pin-notes`}
+                    aria-label="Map pin notes"
+                    rows={3}
+                    value={selectedPin.notes}
+                    onChange={(e) =>
                       sync.upsertPin({
                         ...selectedPin,
-                        category: cat,
-                        color: meta.color,
+                        notes: e.target.value,
                         updatedAt: Date.now(),
                       })
                     }
-                    className={cn(
-                      'px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer border transition-colors',
-                      selectedPin.category === cat
-                        ? 'bg-white/14 text-white border-[#dfc088]/65'
-                        : 'bg-transparent text-slate-400 border-white/12 hover:text-white'
+                    placeholder="Secret DC check, treasure cache, NPC motive, or room lore..."
+                    className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-2 text-xs text-slate-200 focus:border-[#dfc088] resize-none"
+                  />
+
+                  <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                    {isGm ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertPin({
+                            ...selectedPin,
+                            gmOnly: !selectedPin.gmOnly,
+                            updatedAt: Date.now(),
+                          })
+                        }
+                        className={cn(
+                          'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
+                          selectedPin.gmOnly
+                            ? 'bg-purple-800/45 text-purple-100'
+                            : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                        )}
+                      >
+                        {selectedPin.gmOnly ? (
+                          <EyeSlash className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        <span>{selectedPin.gmOnly ? 'GM Only' : 'Visible to Party'}</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">Visible to Party</span>
                     )}
-                  >
-                    {meta.label}
-                  </button>
-                );
-              })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sync.deletePin(selectedPin.id);
+                        setSelectedPinId(null);
+                      }}
+                      className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <Trash className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-[11px] font-mono text-[#dfc088] capitalize">
+                    {PIN_CATEGORY_META[selectedPin.category]?.label || selectedPin.category}
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
+                    {selectedPin.notes || 'No notes attached to this pin.'}
+                  </p>
+                  <div className="pt-2 border-t border-white/10 text-[11px] text-slate-400">
+                    Read-only — DM manages map pins.
+                  </div>
+                </>
+              )}
             </div>
-
-            <textarea
-              id={`${fieldPrefix}-pin-notes`}
-              aria-label="Map pin notes"
-              rows={3}
-              value={selectedPin.notes}
-              onChange={(e) =>
-                sync.upsertPin({
-                  ...selectedPin,
-                  notes: e.target.value,
-                  updatedAt: Date.now(),
-                })
-              }
-              placeholder="Secret DC check, treasure cache, NPC motive, or room lore..."
-              className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-2 text-xs text-slate-200 focus:border-[#dfc088] resize-none"
-            />
-
-            <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
-              <button
-                type="button"
-                onClick={() =>
-                  sync.upsertPin({
-                    ...selectedPin,
-                    gmOnly: !selectedPin.gmOnly,
-                    updatedAt: Date.now(),
-                  })
-                }
-                className={cn(
-                  'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
-                  selectedPin.gmOnly
-                    ? 'bg-purple-800/45 text-purple-100'
-                    : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
-                )}
-              >
-                {selectedPin.gmOnly ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span>{selectedPin.gmOnly ? 'GM Only' : 'Visible to Party'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  sync.deletePin(selectedPin.id);
-                  setSelectedPinId(null);
-                }}
-                className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete</span>
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Right Collapsible Drawer Toggle (dashersw/liquid-glass-js WebGL Surface) */}
         {!drawerOpen && (
@@ -1689,7 +2314,7 @@ export default function ArcaneTableStudio({
               onClick={() => setDrawerOpen(true)}
               className="h-9 px-3 flex items-center gap-2 text-xs font-sans font-medium text-[#f4efe6] hover:text-white cursor-pointer whitespace-nowrap"
             >
-              <PanelRightOpen className="w-4 h-4 text-[#dfc088]" />
+              <SidebarSimple weight="duotone" className="w-4 h-4 text-[#dfc088]" />
               <span>Table Studio</span>
             </button>
           </LiquidGlassSurface>
@@ -1720,7 +2345,7 @@ export default function ArcaneTableStudio({
                   title="Collapse sidebar"
                   aria-label="Collapse sidebar"
                 >
-                  <PanelRightClose className="w-4 h-4" />
+                  <SidebarSimple weight="duotone" className="w-4 h-4" />
                 </button>
               </div>
 
@@ -1734,7 +2359,7 @@ export default function ArcaneTableStudio({
                       className="min-w-0 flex items-center gap-1.5 text-left cursor-pointer hover:text-white"
                       title="Open Party Roster & Voice"
                     >
-                      <Crown className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
+                      <CrownSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
                       <span className="font-mono font-semibold text-[#f5e3be] tracking-wider tabular-nums truncate">
                         {sync.party.formattedCode || sync.party.code}
                       </span>
@@ -1769,7 +2394,7 @@ export default function ArcaneTableStudio({
                       }}
                       className="flex items-center gap-1 text-[#f5e3be] hover:text-white font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
                     >
-                      <Crown className="w-3.5 h-3.5 text-[#dfc088]" />
+                      <CrownSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
                       <span>Host DM Code</span>
                     </button>
                     <button
@@ -1780,7 +2405,7 @@ export default function ArcaneTableStudio({
                       }}
                       className="px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                     >
-                      <LogIn className="w-3 h-3" />
+                      <SignIn className="w-3 h-3" />
                       <span>Join Code</span>
                     </button>
                   </>
@@ -1800,7 +2425,7 @@ export default function ArcaneTableStudio({
                       : 'border-transparent text-slate-400 hover:text-white'
                   )}
                 >
-                  <Users className="w-3.5 h-3.5 text-[#dfc088]" />
+                  <UsersThree weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
                   <span>Tokens</span>
                 </button>
                 <button
@@ -1815,7 +2440,7 @@ export default function ArcaneTableStudio({
                       : 'border-transparent text-slate-400 hover:text-white'
                   )}
                 >
-                  <Layers className="w-3.5 h-3.5 text-[#dfc088]" />
+                  <MapTrifold weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
                   <span>Map</span>
                 </button>
                 <button
@@ -1830,7 +2455,7 @@ export default function ArcaneTableStudio({
                       : 'border-transparent text-slate-400 hover:text-white'
                   )}
                 >
-                  <Mic className="w-3.5 h-3.5 text-[#dfc088]" />
+                  <Microphone weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
                   <span>Voice</span>
                 </button>
               </div>
@@ -1858,310 +2483,394 @@ export default function ArcaneTableStudio({
               {/* TAB 1: TOKENS & PINS */}
               {activeTab === 'tokens' && (
                 <>
-                  {/* Custom Portrait Token Forge */}
-                  <section className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                        Custom Token Art
-                      </h3>
-                      <label className="px-2.5 py-1 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 border border-[#dfc088]/45 text-xs font-sans font-medium text-[#f5e3be] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors">
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>Upload Art</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={handleUploadCustomTokenImage}
-                          className="hidden"
-                        />
-                      </label>
-                    </div>
-
-                    {customTokenDraft && (
-                      <div className="pt-3 border-t border-white/[0.08] space-y-3">
-                        <div className="flex items-center gap-3">
-                          <div
-                            className={cn(
-                              'w-16 h-16 shrink-0 overflow-hidden bg-[#141122] border-2 relative',
-                              customTokenDraft.shape === 'circle'
-                                ? 'rounded-full'
-                                : customTokenDraft.shape === 'square'
-                                ? 'rounded-lg'
-                                : ''
-                            )}
-                            style={{
-                              borderColor: customTokenDraft.borderColor,
-                              clipPath:
-                                customTokenDraft.shape === 'hex' ? HEX_CLIP_PATH : undefined,
-                            }}
-                          >
-                            <img
-                              src={customTokenDraft.imageUrl}
-                              alt={customTokenDraft.name}
-                              className="w-full h-full object-cover"
-                              style={{
-                                transform: `translate(${customTokenDraft.cropOffsetX}%, ${customTokenDraft.cropOffsetY}%) scale(${customTokenDraft.cropZoom})`,
-                              }}
-                            />
-                          </div>
-                          <div className="flex-1 space-y-1.5 min-w-0">
+                  {effectivePermissions.manageTokens ? (
+                    <>
+                      {/* Custom Portrait Token Forge */}
+                      <section className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                            Custom Token Art
+                          </h3>
+                          <label className="px-2.5 py-1 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 border border-[#dfc088]/45 text-xs font-sans font-medium text-[#f5e3be] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors">
+                            <UploadSimple className="w-3.5 h-3.5" />
+                            <span>Upload Art</span>
                             <input
-                              id={`${fieldPrefix}-custom-tok-name`}
-                              aria-label="Custom token name"
-                              type="text"
-                              value={customTokenDraft.name}
-                              onChange={(e) =>
-                                setCustomTokenDraft((d) =>
-                                  d ? { ...d, name: e.target.value } : d
-                                )
-                              }
-                              placeholder="Token name"
-                              className="w-full bg-[#14121e] border border-white/15 rounded px-2 py-1 text-xs text-white"
-                            />
-                            <div className="flex items-center gap-1">
-                              {(['circle', 'square', 'hex'] as TokenShape[]).map((sh) => (
-                                <button
-                                  key={sh}
-                                  type="button"
-                                  onClick={() =>
-                                    setCustomTokenDraft((d) => (d ? { ...d, shape: sh } : d))
-                                  }
-                                  className={cn(
-                                    'flex-1 py-0.5 rounded text-[11px] capitalize cursor-pointer border transition-colors',
-                                    customTokenDraft.shape === sh
-                                      ? 'bg-white/14 border-[#dfc088]/55 text-[#f5e3be]'
-                                      : 'border-white/10 text-slate-400 hover:text-white'
-                                  )}
-                                >
-                                  {sh}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-400">
-                          <label className="space-y-0.5">
-                            <span>Zoom</span>
-                            <input
-                              type="range"
-                              min={1}
-                              max={2.4}
-                              step={0.05}
-                              value={customTokenDraft.cropZoom}
-                              onChange={(e) =>
-                                setCustomTokenDraft((d) =>
-                                  d ? { ...d, cropZoom: Number(e.target.value) } : d
-                                )
-                              }
-                              className="w-full accent-[#dfc088]"
-                            />
-                          </label>
-                          <label className="space-y-0.5">
-                            <span>Pan X</span>
-                            <input
-                              type="range"
-                              min={-40}
-                              max={40}
-                              value={customTokenDraft.cropOffsetX}
-                              onChange={(e) =>
-                                setCustomTokenDraft((d) =>
-                                  d ? { ...d, cropOffsetX: Number(e.target.value) } : d
-                                )
-                              }
-                              className="w-full accent-[#dfc088]"
-                            />
-                          </label>
-                          <label className="space-y-0.5">
-                            <span>Pan Y</span>
-                            <input
-                              type="range"
-                              min={-40}
-                              max={40}
-                              value={customTokenDraft.cropOffsetY}
-                              onChange={(e) =>
-                                setCustomTokenDraft((d) =>
-                                  d ? { ...d, cropOffsetY: Number(e.target.value) } : d
-                                )
-                              }
-                              className="w-full accent-[#dfc088]"
+                              type="file"
+                              accept="image/*"
+                              onChange={handleUploadCustomTokenImage}
+                              className="hidden"
                             />
                           </label>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <div className="flex items-center gap-1.5">
-                            {ACCENT_COLORS.map((col) => (
-                              <button
-                                key={col}
-                                type="button"
-                                onClick={() =>
-                                  setCustomTokenDraft((d) =>
-                                    d ? { ...d, borderColor: col } : d
-                                  )
-                                }
+                        {customTokenDraft && (
+                          <div className="pt-3 border-t border-white/[0.08] space-y-3">
+                            <div className="flex items-center gap-3">
+                              <div
                                 className={cn(
-                                  'w-4 h-4 rounded-xs border cursor-pointer',
-                                  customTokenDraft.borderColor === col
-                                    ? 'border-white scale-110'
-                                    : 'border-white/25'
+                                  'w-16 h-16 shrink-0 overflow-hidden bg-[#141122] border-2 relative',
+                                  customTokenDraft.shape === 'circle'
+                                    ? 'rounded-full'
+                                    : customTokenDraft.shape === 'square'
+                                    ? 'rounded-lg'
+                                    : ''
                                 )}
-                                style={{ backgroundColor: col }}
-                                aria-label={`Border color ${col}`}
-                              />
-                            ))}
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <label className="flex items-center gap-1 text-[11px] text-slate-400">
-                              <span>HP</span>
-                              <input
-                                type="number"
-                                min={1}
-                                max={999}
-                                value={customTokenDraft.hpMax}
-                                onChange={(e) =>
-                                  setCustomTokenDraft((d) =>
-                                    d ? { ...d, hpMax: Math.max(1, Number(e.target.value) || 10) } : d
-                                  )
-                                }
-                                className="w-12 bg-[#14121e] border border-white/15 rounded px-1 py-0.5 text-center font-mono text-white tabular-nums"
-                              />
-                            </label>
-                            <label className="flex items-center gap-1 text-[11px] text-slate-400">
-                              <span>AC</span>
-                              <input
-                                type="number"
-                                min={1}
-                                max={35}
-                                value={customTokenDraft.ac}
-                                onChange={(e) =>
-                                  setCustomTokenDraft((d) =>
-                                    d ? { ...d, ac: Math.max(1, Number(e.target.value) || 10) } : d
-                                  )
-                                }
-                                className="w-11 bg-[#14121e] border border-white/15 rounded px-1 py-0.5 text-center font-mono text-white tabular-nums"
-                              />
-                            </label>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setToolMode('token')}
-                            className="flex-1 py-1.5 rounded bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-sans text-xs font-semibold cursor-pointer transition-colors"
-                          >
-                            Click Map to Place
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const tok = buildTokenFromArmedSource(
-                                Math.round(sync.roomState.map.width / 2),
-                                Math.round(sync.roomState.map.height / 2)
-                              );
-                              sync.upsertToken(tok);
-                              setSelectedTokenId(tok.id);
-                              canvasRef.current?.focusPoint(tok.x, tok.y);
-                            }}
-                            className="px-2.5 py-1.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-xs text-white cursor-pointer transition-colors"
-                          >
-                            Drop Center
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setCustomTokenDraft(null)}
-                            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
-                            title="Discard draft"
-                            aria-label="Discard custom token draft"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </section>
-
-                  {/* Starter Tokens Tray */}
-                  <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
-                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                      Starter Tokens
-                    </h3>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {STARTER_TOKEN_PRESETS.map((preset) => {
-                        const armed =
-                          !customTokenDraft && armedPreset.id === preset.id && toolMode === 'token';
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => {
-                              setCustomTokenDraft(null);
-                              setArmedPreset(preset);
-                              setToolMode('token');
-                            }}
-                            className={cn(
-                              'flex items-center gap-2 px-2 py-2 rounded-md border text-left transition-colors cursor-pointer',
-                              armed
-                                ? 'bg-[#dfc088]/16 border-[#dfc088]/65'
-                                : 'bg-white/[0.02] border-white/10 hover:border-white/25'
-                            )}
-                          >
-                            <img
-                              src={preset.imageUrl}
-                              alt={preset.name}
-                              className="w-7 h-7 rounded-full shrink-0 border"
-                              style={{ borderColor: preset.borderColor }}
-                            />
-                            <div className="min-w-0">
-                              <div className="text-xs font-medium text-slate-100 truncate">
-                                {preset.name}
+                                style={{
+                                  borderColor: customTokenDraft.borderColor,
+                                  clipPath:
+                                    customTokenDraft.shape === 'hex' ? HEX_CLIP_PATH : undefined,
+                                }}
+                              >
+                                <img
+                                  src={customTokenDraft.imageUrl}
+                                  alt={customTokenDraft.name}
+                                  className="w-full h-full object-cover"
+                                  style={{
+                                    transform: `translate(${customTokenDraft.cropOffsetX}%, ${customTokenDraft.cropOffsetY}%) scale(${customTokenDraft.cropZoom})`,
+                                  }}
+                                />
                               </div>
-                              <div className="text-[10px] font-mono text-slate-400 tabular-nums">
-                                HP {preset.hpMax} · AC {preset.ac}
+                              <div className="flex-1 space-y-1.5 min-w-0">
+                                <input
+                                  id={`${fieldPrefix}-custom-tok-name`}
+                                  aria-label="Custom token name"
+                                  type="text"
+                                  value={customTokenDraft.name}
+                                  onChange={(e) =>
+                                    setCustomTokenDraft((d) =>
+                                      d ? { ...d, name: e.target.value } : d
+                                    )
+                                  }
+                                  placeholder="Token name"
+                                  className="w-full bg-[#14121e] border border-white/15 rounded px-2 py-1 text-xs text-white"
+                                />
+                                <div className="flex items-center gap-1">
+                                  {(['circle', 'square', 'hex'] as TokenShape[]).map((sh) => (
+                                    <button
+                                      key={sh}
+                                      type="button"
+                                      onClick={() =>
+                                        setCustomTokenDraft((d) => (d ? { ...d, shape: sh } : d))
+                                      }
+                                      className={cn(
+                                        'flex-1 py-0.5 rounded text-[11px] capitalize cursor-pointer border transition-colors',
+                                        customTokenDraft.shape === sh
+                                          ? 'bg-white/14 border-[#dfc088]/55 text-[#f5e3be]'
+                                          : 'border-white/10 text-slate-400 hover:text-white'
+                                      )}
+                                    >
+                                      {sh}
+                                    </button>
+                                  ))}
+                                </div>
                               </div>
                             </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
+
+                            <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-400">
+                              <label className="space-y-0.5">
+                                <span>Zoom</span>
+                                <input
+                                  type="range"
+                                  min={1}
+                                  max={2.4}
+                                  step={0.05}
+                                  value={customTokenDraft.cropZoom}
+                                  onChange={(e) =>
+                                    setCustomTokenDraft((d) =>
+                                      d ? { ...d, cropZoom: Number(e.target.value) } : d
+                                    )
+                                  }
+                                  className="w-full accent-[#dfc088]"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span>Pan X</span>
+                                <input
+                                  type="range"
+                                  min={-40}
+                                  max={40}
+                                  value={customTokenDraft.cropOffsetX}
+                                  onChange={(e) =>
+                                    setCustomTokenDraft((d) =>
+                                      d ? { ...d, cropOffsetX: Number(e.target.value) } : d
+                                    )
+                                  }
+                                  className="w-full accent-[#dfc088]"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span>Pan Y</span>
+                                <input
+                                  type="range"
+                                  min={-40}
+                                  max={40}
+                                  value={customTokenDraft.cropOffsetY}
+                                  onChange={(e) =>
+                                    setCustomTokenDraft((d) =>
+                                      d ? { ...d, cropOffsetY: Number(e.target.value) } : d
+                                    )
+                                  }
+                                  className="w-full accent-[#dfc088]"
+                                />
+                              </label>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-1.5">
+                                {ACCENT_COLORS.map((col) => (
+                                  <button
+                                    key={col}
+                                    type="button"
+                                    onClick={() =>
+                                      setCustomTokenDraft((d) =>
+                                        d ? { ...d, borderColor: col } : d
+                                      )
+                                    }
+                                    className={cn(
+                                      'w-4 h-4 rounded-xs border cursor-pointer',
+                                      customTokenDraft.borderColor === col
+                                        ? 'border-white scale-110'
+                                        : 'border-white/25'
+                                    )}
+                                    style={{ backgroundColor: col }}
+                                    aria-label={`Border color ${col}`}
+                                  />
+                                ))}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                                  <span>HP</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={999}
+                                    value={customTokenDraft.hpMax}
+                                    onChange={(e) =>
+                                      setCustomTokenDraft((d) =>
+                                        d
+                                          ? {
+                                              ...d,
+                                              hpMax: Math.max(1, Number(e.target.value) || 10),
+                                            }
+                                          : d
+                                      )
+                                    }
+                                    className="w-12 bg-[#14121e] border border-white/15 rounded px-1 py-0.5 text-center font-mono text-white tabular-nums"
+                                  />
+                                </label>
+                                <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                                  <span>AC</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={35}
+                                    value={customTokenDraft.ac}
+                                    onChange={(e) =>
+                                      setCustomTokenDraft((d) =>
+                                        d
+                                          ? { ...d, ac: Math.max(1, Number(e.target.value) || 10) }
+                                          : d
+                                      )
+                                    }
+                                    className="w-11 bg-[#14121e] border border-white/15 rounded px-1 py-0.5 text-center font-mono text-white tabular-nums"
+                                  />
+                                </label>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setToolMode('token')}
+                                  className="flex-1 py-1.5 rounded bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-sans text-xs font-semibold cursor-pointer transition-colors"
+                                >
+                                  Click Map to Place
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const tok = buildTokenFromArmedSource(
+                                      Math.round(sync.roomState.map.width / 2),
+                                      Math.round(sync.roomState.map.height / 2)
+                                    );
+                                    sync.upsertToken(tok);
+                                    setSelectedTokenId(tok.id);
+                                    canvasRef.current?.focusPoint(tok.x, tok.y);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-xs text-white cursor-pointer transition-colors"
+                                >
+                                  Drop Center
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomTokenDraft(null)}
+                                  className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
+                                  title="Discard draft"
+                                  aria-label="Discard custom token draft"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {selectedToken && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBrokenImages((prev) => {
+                                        if (!prev[selectedToken.id]) return prev;
+                                        const next = { ...prev };
+                                        delete next[selectedToken.id];
+                                        return next;
+                                      });
+                                      sync.upsertToken({
+                                        ...selectedToken,
+                                        imageUrl: customTokenDraft.imageUrl,
+                                        crop: computeTokenCrop(customTokenDraft),
+                                        shape: customTokenDraft.shape,
+                                        borderColor: customTokenDraft.borderColor,
+                                      });
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-[#dfc088]/20 border border-white/12 hover:border-[#dfc088]/50 text-[11px] text-[#f5e3be] cursor-pointer transition-colors"
+                                  >
+                                    Apply to {selectedToken.name}
+                                  </button>
+                                )}
+                                {effectivePermissions.map && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      sync.updateMap({
+                                        id: createUid('map'),
+                                        name: customTokenDraft.name.trim() || 'Custom Map',
+                                        imageUrl: customTokenDraft.imageUrl,
+                                        width: Math.max(800, customTokenDraft.naturalWidth || 1600),
+                                        height: Math.max(600, customTokenDraft.naturalHeight || 1000),
+                                        offsetX: 0,
+                                        offsetY: 0,
+                                        scale: 1,
+                                      });
+                                      setTimeout(() => canvasRef.current?.fitToMap(), 60);
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.14] border border-white/12 text-[11px] text-slate-200 cursor-pointer transition-colors"
+                                  >
+                                    Use as Battlemap
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Starter Tokens Tray */}
+                      <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
+                        <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                          Starter Tokens
+                        </h3>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {STARTER_TOKEN_PRESETS.map((preset) => {
+                            const armed =
+                              !customTokenDraft &&
+                              armedPreset.id === preset.id &&
+                              toolMode === 'token';
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => {
+                                  setCustomTokenDraft(null);
+                                  setArmedPreset(preset);
+                                  setToolMode('token');
+                                }}
+                                className={cn(
+                                  'flex items-center gap-2 px-2 py-2 rounded-md border text-left transition-colors cursor-pointer',
+                                  armed
+                                    ? 'bg-[#dfc088]/16 border-[#dfc088]/65'
+                                    : 'bg-white/[0.02] border-white/10 hover:border-white/25'
+                                )}
+                              >
+                                <img
+                                  src={preset.imageUrl}
+                                  alt={preset.name}
+                                  className="w-7 h-7 rounded-full shrink-0 border"
+                                  style={{ borderColor: preset.borderColor }}
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-slate-100 truncate">
+                                    {preset.name}
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                    HP {preset.hpMax} · AC {preset.ac}
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    </>
+                  ) : (
+                    <section className="rounded-md bg-white/[0.03] border border-white/10 px-3 py-2.5 text-xs text-slate-300 space-y-1">
+                      <div className="font-medium text-[#f4efe6]">DM Controls Token Spawning</div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {effectivePermissions.moveOwnTokens
+                          ? 'You can move and adjust HP/Elevation on tokens assigned to you.'
+                          : 'Token spawning and movement are currently locked by the DM.'}
+                      </p>
+                    </section>
+                  )}
 
                   {/* Active Tokens Ledger */}
                   <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
                     <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                      On Board ({sync.roomState.tokens.length})
+                      On Board (
+                      {
+                        sync.roomState.tokens.filter(
+                          (t) => !t.hiddenFromPlayers || effectiveIsGmView
+                        ).length
+                      }
+                      )
                     </h3>
                     <div className="divide-y divide-white/[0.06]">
-                      {sync.roomState.tokens.map((tok) => (
-                        <button
-                          key={tok.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedTokenId(tok.id);
-                            setSelectedPinId(null);
-                            canvasRef.current?.focusPoint(tok.x, tok.y);
-                          }}
-                          className={cn(
-                            'w-full flex items-center justify-between gap-2 px-2 py-2 text-left cursor-pointer transition-colors',
-                            selectedTokenId === tok.id
-                              ? 'bg-[#dfc088]/12 text-[#faf0d7]'
-                              : 'hover:bg-white/[0.04] text-slate-200'
-                          )}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <img
-                              src={tok.imageUrl}
-                              alt={tok.name}
-                              className="w-6 h-6 rounded-full object-cover border shrink-0"
-                              style={{ borderColor: tok.borderColor }}
-                            />
-                            <span className="text-xs font-medium truncate">{tok.name}</span>
-                          </div>
-                          <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
-                            {tok.hpCurrent}/{tok.hpMax}
-                          </span>
-                        </button>
-                      ))}
+                      {sync.roomState.tokens
+                        .filter((tok) => !tok.hiddenFromPlayers || effectiveIsGmView)
+                        .map((tok) => (
+                          <button
+                            key={tok.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedTokenId(tok.id);
+                              setSelectedPinId(null);
+                              canvasRef.current?.focusPoint(tok.x, tok.y);
+                            }}
+                            className={cn(
+                              'w-full flex items-center justify-between gap-2 px-2 py-2 text-left cursor-pointer transition-colors',
+                              selectedTokenId === tok.id
+                                ? 'bg-[#dfc088]/12 text-[#faf0d7]'
+                                : 'hover:bg-white/[0.04] text-slate-200'
+                            )}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <img
+                                src={tok.imageUrl}
+                                alt={tok.name}
+                                className="w-6 h-6 rounded-full object-cover border shrink-0"
+                                style={{ borderColor: tok.borderColor }}
+                              />
+                              <span className="text-xs font-medium truncate">{tok.name}</span>
+                              {tok.ownerPeerId === profile.peerId && (
+                                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-emerald-800/40 text-emerald-200 shrink-0">
+                                  You
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
+                              {tok.hpCurrent}/{tok.hpMax}
+                            </span>
+                          </button>
+                        ))}
                     </div>
                   </section>
 
@@ -2169,20 +2878,28 @@ export default function ArcaneTableStudio({
                   <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
                     <div className="flex items-center justify-between">
                       <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                        Map Pins ({sync.roomState.pins.length})
+                        Map Pins (
+                        {
+                          sync.roomState.pins.filter(
+                            (p) => !p.gmOnly || effectiveIsGmView
+                          ).length
+                        }
+                        )
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setToolMode('pin')}
-                        className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.14] text-[11px] text-[#f5e3be] flex items-center gap-1 cursor-pointer transition-colors"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>Add Pin</span>
-                      </button>
+                      {effectivePermissions.pins && (
+                        <button
+                          type="button"
+                          onClick={() => setToolMode('pin')}
+                          className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.14] text-[11px] text-[#f5e3be] flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Add Pin</span>
+                        </button>
+                      )}
                     </div>
                     <div className="divide-y divide-white/[0.06]">
                       {sync.roomState.pins.map((pin) => {
-                        if (pin.gmOnly && !isGmView) return null;
+                        if (pin.gmOnly && !effectiveIsGmView) return null;
                         return (
                           <button
                             key={pin.id}
@@ -2219,189 +2936,251 @@ export default function ArcaneTableStudio({
               {/* TAB 2: MAP, GRID & FOG */}
               {activeTab === 'map' && (
                 <>
-                  <section className="space-y-2.5">
-                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                      Battlemap Upload
-                    </h3>
-                    <label className="flex flex-col items-center justify-center border border-dashed border-white/25 hover:border-[#dfc088]/70 rounded-md p-4 cursor-pointer bg-white/[0.02] hover:bg-white/[0.05] transition-colors">
-                      <Upload className="w-4 h-4 text-[#dfc088] mb-1.5" />
-                      <span className="text-xs text-slate-100 font-medium">
-                        Upload Custom Battlemap
-                      </span>
-                      <span className="text-[11px] text-slate-400 mt-0.5">
-                        PNG, JPG, WebP · Auto-scaled &amp; room-synced
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleUploadBattlemap}
-                        className="hidden"
-                      />
-                    </label>
-                  </section>
-
-                  <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
-                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                      Starter Scenes
-                    </h3>
-                    <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
-                      {STARTER_MAP_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            sync.updateMap({
-                              id: preset.id,
-                              name: preset.name,
-                              imageUrl: preset.imageUrl,
-                              width: preset.width,
-                              height: preset.height,
-                              offsetX: 0,
-                              offsetY: 0,
-                              scale: 1,
-                            });
-                            setTimeout(() => canvasRef.current?.fitToMap(), 60);
-                          }}
-                          className={cn(
-                            'w-full px-2 py-2.5 text-left text-xs flex items-center justify-between cursor-pointer transition-colors',
-                            sync.roomState.map.id === preset.id
-                              ? 'bg-[#dfc088]/14 text-[#faf0d7] font-medium'
-                              : 'text-slate-300 hover:bg-white/[0.04]'
-                          )}
-                        >
-                          <span className="truncate">{preset.name}</span>
-                          <span className="text-[10px] font-mono text-slate-400 tabular-nums">
-                            {preset.width}×{preset.height}
+                  {effectivePermissions.map ? (
+                    <>
+                      <section className="space-y-2.5">
+                        <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                          Battlemap &amp; Map Photos
+                        </h3>
+                        {sync.roomState.map.imageUrl && (
+                          <div className="flex items-center gap-2.5 rounded-md bg-white/[0.03] border border-white/10 p-2">
+                            <img
+                              src={sync.roomState.map.imageUrl}
+                              alt={sync.roomState.map.name}
+                              className="w-12 h-9 rounded object-cover border border-white/15 shrink-0 bg-[#12101c]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-medium text-[#f4efe6] truncate">
+                                {sync.roomState.map.name}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                {sync.roomState.map.width}×{sync.roomState.map.height}px
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                        <label className="flex flex-col items-center justify-center border border-dashed border-white/25 hover:border-[#dfc088]/70 rounded-md p-3.5 cursor-pointer bg-white/[0.02] hover:bg-white/[0.05] transition-colors">
+                          <UploadSimple weight="duotone" className="w-4 h-4 text-[#dfc088] mb-1.5" />
+                          <span className="text-xs text-slate-100 font-medium">
+                            Upload Custom Battlemap
                           </span>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-
-                  <section className="space-y-3 pt-3.5 border-t border-white/[0.08] text-xs">
-                    <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                      Tactical Grid
-                    </h3>
-
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['square', 'hex', 'none'] as const).map((gt) => (
-                        <button
-                          key={gt}
-                          type="button"
-                          onClick={() => sync.updateMap({ gridType: gt })}
-                          className={cn(
-                            'py-1.5 rounded capitalize cursor-pointer border transition-colors',
-                            sync.roomState.map.gridType === gt
-                              ? 'bg-[#dfc088]/22 border-[#dfc088]/65 text-[#faf0d7]'
-                              : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
-                          )}
-                        >
-                          {gt}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-slate-300">
-                        <label htmlFor={`${fieldPrefix}-cell-size`}>Cell Size</label>
-                        <span className="font-mono text-[#dfc088] tabular-nums">
-                          {sync.roomState.map.gridSizePx}px
-                        </span>
-                      </div>
-                      <input
-                        id={`${fieldPrefix}-cell-size`}
-                        type="range"
-                        min={28}
-                        max={140}
-                        step={2}
-                        value={sync.roomState.map.gridSizePx}
-                        onChange={(e) => sync.updateMap({ gridSizePx: Number(e.target.value) })}
-                        className="w-full accent-[#dfc088] cursor-pointer"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-slate-300">
-                        <label htmlFor={`${fieldPrefix}-grid-opacity`}>Grid Opacity</label>
-                        <span className="font-mono text-[#dfc088] tabular-nums">
-                          {Math.round(sync.roomState.map.gridOpacity * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        id={`${fieldPrefix}-grid-opacity`}
-                        type="range"
-                        min={0}
-                        max={0.85}
-                        step={0.05}
-                        value={sync.roomState.map.gridOpacity}
-                        onChange={(e) => sync.updateMap({ gridOpacity: Number(e.target.value) })}
-                        className="w-full accent-[#dfc088] cursor-pointer"
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          sync.updateMap({ snapToGrid: !sync.roomState.map.snapToGrid })
-                        }
-                        className={cn(
-                          'flex-1 py-1.5 rounded border cursor-pointer transition-colors',
-                          sync.roomState.map.snapToGrid
-                            ? 'bg-emerald-800/35 border-emerald-400/50 text-emerald-100'
-                            : 'bg-white/[0.03] border-white/10 text-slate-400'
+                          <span className="text-[11px] text-slate-400 mt-0.5">
+                            PNG, JPG, WebP · Replace full scene
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleUploadBattlemap}
+                            className="hidden"
+                          />
+                        </label>
+                        {(isGm || effectivePermissions.manageTokens) && (
+                          <label className="flex items-center justify-center gap-2 border border-white/12 hover:border-[#dfc088]/55 rounded-md px-3 py-2 cursor-pointer bg-white/[0.03] hover:bg-white/[0.07] text-xs text-slate-200 hover:text-[#faf0d7] transition-colors">
+                            <Images weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+                            <span>Drop Image Prop / Tile on Map</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={handleUploadMapPropImage}
+                              className="hidden"
+                            />
+                          </label>
                         )}
-                      >
-                        Snap: {sync.roomState.map.snapToGrid ? 'On' : 'Off'}
-                      </button>
-                      <select
-                        aria-label="Feet per grid square"
-                        value={sync.roomState.map.feetPerSquare}
-                        onChange={(e) => sync.updateMap({ feetPerSquare: Number(e.target.value) })}
-                        className="bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-200 cursor-pointer"
-                      >
-                        <option value={5}>5 ft / sq</option>
-                        <option value={10}>10 ft / sq</option>
-                      </select>
-                    </div>
-                  </section>
+                      </section>
 
-                  <section className="space-y-2.5 pt-3.5 border-t border-white/[0.08] text-xs">
-                    <div className="flex items-center justify-between">
+                      <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
+                        <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                          Starter Scenes
+                        </h3>
+                        <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
+                          {STARTER_MAP_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => {
+                                sync.updateMap({
+                                  id: preset.id,
+                                  name: preset.name,
+                                  imageUrl: preset.imageUrl,
+                                  width: preset.width,
+                                  height: preset.height,
+                                  offsetX: 0,
+                                  offsetY: 0,
+                                  scale: 1,
+                                });
+                                setTimeout(() => canvasRef.current?.fitToMap(), 60);
+                              }}
+                              className={cn(
+                                'w-full px-2 py-2.5 text-left text-xs flex items-center justify-between cursor-pointer transition-colors',
+                                sync.roomState.map.id === preset.id
+                                  ? 'bg-[#dfc088]/14 text-[#faf0d7] font-medium'
+                                  : 'text-slate-300 hover:bg-white/[0.04]'
+                              )}
+                            >
+                              <span className="truncate">{preset.name}</span>
+                              <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                {preset.width}×{preset.height}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+
+                      <section className="space-y-3 pt-3.5 border-t border-white/[0.08] text-xs">
+                        <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                          Tactical Grid
+                        </h3>
+
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['square', 'hex', 'none'] as const).map((gt) => (
+                            <button
+                              key={gt}
+                              type="button"
+                              onClick={() => sync.updateMap({ gridType: gt })}
+                              className={cn(
+                                'py-1.5 rounded capitalize cursor-pointer border transition-colors',
+                                sync.roomState.map.gridType === gt
+                                  ? 'bg-[#dfc088]/22 border-[#dfc088]/65 text-[#faf0d7]'
+                                  : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                              )}
+                            >
+                              {gt}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-slate-300">
+                            <label htmlFor={`${fieldPrefix}-cell-size`}>Cell Size</label>
+                            <span className="font-mono text-[#dfc088] tabular-nums">
+                              {sync.roomState.map.gridSizePx}px
+                            </span>
+                          </div>
+                          <input
+                            id={`${fieldPrefix}-cell-size`}
+                            type="range"
+                            min={28}
+                            max={140}
+                            step={2}
+                            value={sync.roomState.map.gridSizePx}
+                            onChange={(e) => sync.updateMap({ gridSizePx: Number(e.target.value) })}
+                            className="w-full accent-[#dfc088] cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-slate-300">
+                            <label htmlFor={`${fieldPrefix}-grid-opacity`}>Grid Opacity</label>
+                            <span className="font-mono text-[#dfc088] tabular-nums">
+                              {Math.round(sync.roomState.map.gridOpacity * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            id={`${fieldPrefix}-grid-opacity`}
+                            type="range"
+                            min={0}
+                            max={0.85}
+                            step={0.05}
+                            value={sync.roomState.map.gridOpacity}
+                            onChange={(e) => sync.updateMap({ gridOpacity: Number(e.target.value) })}
+                            className="w-full accent-[#dfc088] cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              sync.updateMap({ snapToGrid: !sync.roomState.map.snapToGrid })
+                            }
+                            className={cn(
+                              'flex-1 py-1.5 rounded border cursor-pointer transition-colors',
+                              sync.roomState.map.snapToGrid
+                                ? 'bg-emerald-800/35 border-emerald-400/50 text-emerald-100'
+                                : 'bg-white/[0.03] border-white/10 text-slate-400'
+                            )}
+                          >
+                            Snap: {sync.roomState.map.snapToGrid ? 'On' : 'Off'}
+                          </button>
+                          <select
+                            aria-label="Feet per grid square"
+                            value={sync.roomState.map.feetPerSquare}
+                            onChange={(e) =>
+                              sync.updateMap({ feetPerSquare: Number(e.target.value) })
+                            }
+                            className="bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-200 cursor-pointer"
+                          >
+                            <option value={5}>5 ft / sq</option>
+                            <option value={10}>10 ft / sq</option>
+                          </select>
+                        </div>
+                      </section>
+                    </>
+                  ) : (
+                    <section className="space-y-2 text-xs">
                       <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                        Fog of War
+                        Scene &amp; Grid
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => sync.toggleFog(!sync.roomState.fogEnabled)}
-                        className={cn(
-                          'px-2.5 py-1 rounded border cursor-pointer transition-colors',
-                          sync.roomState.fogEnabled
-                            ? 'bg-purple-800/40 border-purple-400/60 text-purple-100'
-                            : 'bg-white/[0.03] border-white/12 text-slate-300'
-                        )}
-                      >
-                        {sync.roomState.fogEnabled ? 'Enabled' : 'Disabled'}
-                      </button>
-                    </div>
+                      <div className="rounded-md bg-white/[0.03] border border-white/10 px-3 py-2.5 space-y-1 text-slate-300">
+                        <div className="font-medium text-[#faf6ee]">
+                          {sync.roomState.map.name}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-400 capitalize">
+                          {sync.roomState.map.gridType === 'none'
+                            ? 'Grid hidden'
+                            : `${sync.roomState.map.gridType} · ${sync.roomState.map.feetPerSquare} ft/sq`}
+                        </div>
+                        <p className="text-[11px] text-slate-400 pt-1">
+                          Battlemap scenes and tactical grid settings are managed by the DM.
+                        </p>
+                      </div>
+                    </section>
+                  )}
 
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setIsGmView((v) => !v)}
-                        className="py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer transition-colors"
-                      >
-                        {isGmView ? 'Viewing as GM' : 'Viewing as Player'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => sync.clearFog()}
-                        className="py-1.5 rounded bg-rose-900/35 hover:bg-rose-800/50 text-rose-200 cursor-pointer transition-colors"
-                      >
-                        Reset Fog Cover
-                      </button>
-                    </div>
-                  </section>
+                  {(effectivePermissions.fog || isGm) && (
+                    <section className="space-y-2.5 pt-3.5 border-t border-white/[0.08] text-xs">
+                      <div className="flex items-center justify-between">
+                        <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                          Fog of War
+                        </h3>
+                        {effectivePermissions.fog && (
+                          <button
+                            type="button"
+                            onClick={() => sync.toggleFog(!sync.roomState.fogEnabled)}
+                            className={cn(
+                              'px-2.5 py-1 rounded border cursor-pointer transition-colors',
+                              sync.roomState.fogEnabled
+                                ? 'bg-purple-800/40 border-purple-400/60 text-purple-100'
+                                : 'bg-white/[0.03] border-white/12 text-slate-300'
+                            )}
+                          >
+                            {sync.roomState.fogEnabled ? 'Enabled' : 'Disabled'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {isGm && (
+                          <button
+                            type="button"
+                            onClick={() => setIsGmView((v) => !v)}
+                            className="py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer transition-colors"
+                          >
+                            {effectiveIsGmView ? 'Viewing as GM' : 'Viewing as Player'}
+                          </button>
+                        )}
+                        {effectivePermissions.fog && (
+                          <button
+                            type="button"
+                            onClick={() => sync.clearFog()}
+                            className="py-1.5 rounded bg-rose-900/35 hover:bg-rose-800/50 text-rose-200 cursor-pointer transition-colors"
+                          >
+                            Reset Fog Cover
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  )}
                 </>
               )}
 
@@ -2411,11 +3190,13 @@ export default function ArcaneTableStudio({
                   <PartyInvitePanel
                     party={sync.party}
                     isHostDm={sync.isHostDm}
+                    isGm={isGm}
                     partyBusy={sync.partyBusy}
                     partyError={sync.partyError}
                     localPeerId={profile.peerId}
                     localName={profile.name}
                     participants={voice.effectiveVoiceParticipants}
+                    playerPermissionsMap={sync.roomState.playerPermissions || {}}
                     initialJoinCode={initialPartyCode}
                     onCreateParty={handleCreateParty}
                     onJoinPartyByCode={handleJoinPartyByCode}
@@ -2426,6 +3207,7 @@ export default function ArcaneTableStudio({
                     onKickMember={(targetPeerId) =>
                       sync.kickPartyMember(targetPeerId, voice.firebaseUser?.uid || null)
                     }
+                    onSetPlayerPermissions={sync.setPlayerPermissions}
                     onCopyInviteLink={handleCopyInviteLink}
                     onDismissError={() => sync.setPartyError(null)}
                   />
@@ -2612,19 +3394,21 @@ export default function ArcaneTableStudio({
                           className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 flex items-center gap-1 cursor-pointer transition-colors"
                           title="Export room JSON backup"
                         >
-                          <Download className="w-3 h-3" />
+                          <DownloadSimple className="w-3 h-3" />
                           <span>Export</span>
                         </button>
-                        <label className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 flex items-center gap-1 cursor-pointer transition-colors">
-                          <Upload className="w-3 h-3" />
-                          <span>Import</span>
-                          <input
-                            type="file"
-                            accept="application/json,.json"
-                            onChange={handleImportRoomSnapshot}
-                            className="hidden"
-                          />
-                        </label>
+                        {effectivePermissions.map && (
+                          <label className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 flex items-center gap-1 cursor-pointer transition-colors">
+                            <UploadSimple className="w-3 h-3" />
+                            <span>Import</span>
+                            <input
+                              type="file"
+                              accept="application/json,.json"
+                              onChange={handleImportRoomSnapshot}
+                              className="hidden"
+                            />
+                          </label>
+                        )}
                       </div>
                     </div>
                   </section>
@@ -2703,7 +3487,7 @@ export default function ArcaneTableStudio({
               title="Zoom Out"
               aria-label="Zoom Out"
             >
-              <ZoomOut className="w-3.5 h-3.5" />
+              <MagnifyingGlassMinus className="w-3.5 h-3.5" />
             </button>
             <span className="font-mono text-[11px] text-[#f5e3be] tabular-nums w-10 text-center">
               {zoomPercent}%
@@ -2715,21 +3499,49 @@ export default function ArcaneTableStudio({
               title="Zoom In"
               aria-label="Zoom In"
             >
-              <ZoomIn className="w-3.5 h-3.5" />
+              <MagnifyingGlassPlus className="w-3.5 h-3.5" />
             </button>
           </div>
 
           <span aria-hidden="true" className="w-px h-4 bg-white/15 shrink-0" />
 
+          <button
+            type="button"
+            disabled={sync.roomState.map.gridType === 'none'}
+            onClick={() =>
+              setSnapOverride((prev) => {
+                if (prev === 'free') return 'snap';
+                if (prev === 'snap') return 'free';
+                return sync.roomState.map.snapToGrid ? 'free' : 'snap';
+              })
+            }
+            title="Toggle Free Move vs Grid Snap (or hold Shift while dragging, right-drag to pan)"
+            className={cn(
+              'px-2 py-0.5 rounded border flex items-center gap-1 text-[11px] whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-65 disabled:cursor-default',
+              !effectiveSnap
+                ? 'bg-[#dfc088]/20 border-[#dfc088]/55 text-[#faf0d7]'
+                : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/12 text-slate-200'
+            )}
+          >
+            {!effectiveSnap ? (
+              <ArrowsOutCardinal weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+            ) : (
+              <Magnet weight="duotone" className="w-3.5 h-3.5 text-emerald-300" />
+            )}
+            <span>{!effectiveSnap ? 'Free Move' : 'Grid Snap'}</span>
+          </button>
+
+          <span aria-hidden="true" className="w-px h-4 bg-white/15 shrink-0" />
+
           <div className="hidden sm:flex items-center gap-1.5 font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
-            <Compass className="w-3.5 h-3.5 text-[#dfc088]" />
+            <Compass weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
             <span>{cursorCoords ? `${cursorCoords.x}, ${cursorCoords.y}` : 'Table'}</span>
           </div>
 
           <span aria-hidden="true" className="hidden sm:block w-px h-4 bg-white/15 shrink-0" />
 
           <div className="flex items-center gap-1 shrink-0">
-            <Dices className="w-3.5 h-3.5 text-[#dfc088] me-0.5" />
+            <DiceFive weight="duotone" className="w-3.5 h-3.5 text-[#dfc088] me-0.5" />
             {QUICK_ROLL_DICE.map((die) => (
               <button
                 key={die}

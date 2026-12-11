@@ -39,32 +39,84 @@ app.use(createTableApiRouter());
 // Mount A2A (Agent2Agent) Discovery, JSON-RPC Server, Tabletop SSE Bus & Equol Client Proxy
 app.use(createA2ARouter());
 
-// 1. Initialize Gemini Client
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      "User-Agent": "aistudio-build",
+// 1. Lazy Gemini Client (avoids startup failure if GEMINI_API_KEY is unset)
+function getAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured on the server.");
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
     },
-  },
-});
+  });
+}
 
 // --- API ENDPOINTS ---
+
+async function generateChatWithFallback(
+  ai: GoogleGenAI,
+  prompt: string,
+  options: { tools?: any[]; useHighThinking?: boolean } = {}
+): Promise<string> {
+  const candidates: Array<{ model: string; config?: Record<string, unknown> }> = [
+    {
+      model: "gemini-4-hydrogen",
+      config: {
+        ...(options.tools ? { tools: options.tools } : {}),
+        ...(options.useHighThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH } } : {}),
+      },
+    },
+    {
+      model: "gemini-3.5-flash-lite",
+      config: options.tools ? { tools: options.tools } : undefined,
+    },
+    {
+      model: "gemini-3.5-flash-lite",
+      config: undefined,
+    },
+  ];
+
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0) {
+      await new Promise((r) => setTimeout(r, 350 * i));
+    }
+    const { model, config } = candidates[i];
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: config as any,
+      });
+      if (response.text && response.text.trim()) {
+        return response.text;
+      }
+    } catch (err: any) {
+      lastError = err;
+      const msg = String(err?.message || err || "");
+      const retryable =
+        /\b(400|404|408|429|500|502|503|504)\b|unavailable|high demand|quota|timeout|fetch/i.test(
+          msg
+        );
+      if (!retryable) throw err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("AI chat service unavailable");
+}
 
 // AI Explanation & Rule Assistant (Search Grounding & Standard inference)
 app.post("/api/chat", async (req, res) => {
   try {
+    const ai = getAiClient();
     const { prompt, useGrounding } = req.body;
     const tools = useGrounding ? [{ googleSearch: {} }] : undefined;
 
-    const response = await ai.models.generateContent({
-      model: "gemini-4-hydrogen",
-      contents: prompt,
-      config: {
-        tools,
-      },
-    });
-    res.json({ text: response.text });
+    const text = await generateChatWithFallback(ai, prompt, { tools });
+    res.json({ text });
   } catch (error: any) {
     console.error("Chat error:", error);
     res.status(500).json({ error: error.message });
@@ -74,15 +126,10 @@ app.post("/api/chat", async (req, res) => {
 // AI High Thinking for Complex Queries (e.g. converting actions to rolls)
 app.post("/api/chat/think", async (req, res) => {
   try {
+    const ai = getAiClient();
     const { prompt } = req.body;
-    const response = await ai.models.generateContent({
-      model: "gemini-3.1-pro-preview",
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-      },
-    });
-    res.json({ text: response.text });
+    const text = await generateChatWithFallback(ai, prompt, { useHighThinking: true });
+    res.json({ text });
   } catch (error: any) {
     console.error("Think error:", error);
     res.status(500).json({ error: error.message });
@@ -92,6 +139,7 @@ app.post("/api/chat/think", async (req, res) => {
 // Image Generation
 app.post("/api/generate-image", async (req, res) => {
   try {
+    const ai = getAiClient();
     const { prompt, size } = req.body; // size: 1K, 2K, 4K
     const response = await ai.models.generateContent({
       model: "gemini-3-pro-image",
@@ -121,6 +169,7 @@ app.post("/api/generate-image", async (req, res) => {
 // Music Generation
 app.post("/api/generate-music", async (req, res) => {
   try {
+    const ai = getAiClient();
     const { prompt, fullLength } = req.body;
     const model = fullLength ? "lyria-3-pro-preview" : "lyria-3-clip-preview";
 
@@ -159,6 +208,7 @@ app.post("/api/generate-music", async (req, res) => {
 // Video Generation (Start)
 app.post("/api/generate-video", async (req, res) => {
   try {
+    const ai = getAiClient();
     const { prompt, imageBytes } = req.body;
     
     const payload: any = {
@@ -189,6 +239,7 @@ app.post("/api/generate-video", async (req, res) => {
 // Video Status (Poll)
 app.post("/api/video-status", async (req, res) => {
   try {
+    const ai = getAiClient();
     const { operationName } = req.body;
     const op = new GenerateVideosOperation();
     op.name = operationName;
@@ -202,6 +253,7 @@ app.post("/api/video-status", async (req, res) => {
 // Video Download
 app.post("/api/video-download", async (req, res) => {
   try {
+    const ai = getAiClient();
     const { operationName } = req.body;
     const op = new GenerateVideosOperation();
     op.name = operationName;

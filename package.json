@@ -20,6 +20,7 @@
     "@cloudflare/workers-types": "^5.20261207.1",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^2.4.0",
+    "@phosphor-icons/react": "^2.1.10",
     "@tailwindcss/vite": "^4.1.14",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^5.0.4",

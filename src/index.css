@@ -2,8 +2,21 @@
 
 @theme {
   --font-sans: "Plus Jakarta Sans", "Vazirmatn", system-ui, -apple-system, sans-serif;
-  --font-serif: "Cormorant Garamond", "Vazirmatn", Georgia, serif;
+  --font-serif: "Cormorant Garamond", "Amiri", Georgia, serif;
   --font-mono: "JetBrains Mono", monospace;
+}
+
+@layer base {
+  body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  [dir="rtl"],
+  [lang="fa"] {
+    letter-spacing: 0 !important;
+  }
 }
 
 @layer utilities {

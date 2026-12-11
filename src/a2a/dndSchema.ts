@@ -495,6 +495,7 @@ export function createEquolA2AMessage(params: {
   snapshot: DndTableSnapshot | null;
   includeTableContext: boolean;
   includeRecentHistory: boolean;
+  recentTurns?: Array<{ sender: 'player' | 'ikol'; text: string }>;
   contextId?: string;
   taskId?: string;
 }): A2AMessage {
@@ -527,6 +528,23 @@ export function createEquolA2AMessage(params: {
     parts.push(dataPart);
   }
 
+  const sanitizedRecentTurns =
+    params.includeRecentHistory && Array.isArray(params.recentTurns)
+      ? params.recentTurns
+          .filter(
+            (t) =>
+              t &&
+              (t.sender === 'player' || t.sender === 'ikol') &&
+              typeof t.text === 'string' &&
+              t.text.trim().length > 0
+          )
+          .slice(-6)
+          .map((t) => ({
+            sender: t.sender,
+            text: t.text.trim().slice(0, 280),
+          }))
+      : undefined;
+
   return {
     messageId,
     contextId: params.contextId,
@@ -539,6 +557,9 @@ export function createEquolA2AMessage(params: {
       domain: params.domain,
       ...(params.mode ? { coDmMode: params.mode } : {}),
       preferredLanguage: params.preferredLanguage,
+      ...(sanitizedRecentTurns && sanitizedRecentTurns.length > 0
+        ? { recentTurns: sanitizedRecentTurns }
+        : {}),
       extensions: [EXT_SHARED_CAMPAIGN_STATE_URI, EXT_ATTESTED_DICE_ROLL_URI, EXT_HITL_CHECK_PROMPT_URI],
     },
   };
@@ -650,13 +671,23 @@ export function parseEquolTaskDirectives(
         ? (dataObj.params as Record<string, unknown>)
         : nestedCheck || dataObj) || {};
 
+    const coerceFiniteNum = (v: unknown): number | undefined => {
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+      if (typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(v.trim())) {
+        const parsed = Number(v.trim());
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return undefined;
+    };
+
+    const rawDcCandidate = coerceFiniteNum(rawParams.dcValue) ?? coerceFiniteNum(rawParams.dc);
+
     if (
       nestedCheck ||
       actionName === 'prepare_check' ||
       actionName === 'request_roll' ||
       actionName === 'request_check' ||
-      typeof rawParams.dcValue === 'number' ||
-      typeof rawParams.dc === 'number' ||
+      rawDcCandidate !== undefined ||
       typeof rawParams.checkLabel === 'string' ||
       typeof rawParams.skill === 'string'
     ) {
@@ -672,21 +703,19 @@ export function parseEquolTaskDirectives(
           : typeof checkSrc.skill === 'string'
           ? checkSrc.skill
           : undefined;
-      const dcNum =
-        typeof checkSrc.dcValue === 'number'
-          ? checkSrc.dcValue
-          : typeof checkSrc.dc === 'number'
-          ? checkSrc.dc
-          : undefined;
+      const dcNum = coerceFiniteNum(checkSrc.dcValue) ?? coerceFiniteNum(checkSrc.dc);
+      const modNum = coerceFiniteNum(checkSrc.modifier);
 
       checkConfig = {
         ...(checkConfig || {}),
         ...(skillText ? { checkLabel: skillText } : {}),
-        ...(dcNum !== undefined ? { dcValue: dcNum, dcEnabled: true } : {}),
+        ...(dcNum !== undefined
+          ? { dcValue: Math.min(40, Math.max(2, Math.round(dcNum))), dcEnabled: true }
+          : {}),
         ...(typeof checkSrc.diceType === 'string'
           ? { diceType: checkSrc.diceType as DiceType }
           : {}),
-        ...(typeof checkSrc.modifier === 'number' ? { modifier: checkSrc.modifier } : {}),
+        ...(modNum !== undefined ? { modifier: Math.min(25, Math.max(-10, Math.round(modNum))) } : {}),
         ...(checkSrc.advantageMode === 'advantage' ||
         checkSrc.advantageMode === 'disadvantage' ||
         checkSrc.advantageMode === 'none'
@@ -741,6 +770,7 @@ export function parseEquolTaskDirectives(
       const c = item as Record<string, unknown>;
       const label = typeof c.label === 'string' ? c.label.trim() : '';
       if (!label) continue;
+      const choiceDc = coerceFiniteNum(c.dc);
       choices.push({
         id:
           typeof c.id === 'string' && c.id.trim()
@@ -749,8 +779,8 @@ export function parseEquolTaskDirectives(
         label,
         ...(typeof c.hint === 'string' && c.hint.trim() ? { hint: c.hint.trim() } : {}),
         ...(typeof c.skill === 'string' && c.skill.trim() ? { skill: c.skill.trim() } : {}),
-        ...(typeof c.dc === 'number' && Number.isFinite(c.dc)
-          ? { dc: Math.min(35, Math.max(2, Math.round(c.dc))) }
+        ...(choiceDc !== undefined
+          ? { dc: Math.min(35, Math.max(2, Math.round(choiceDc))) }
           : {}),
         ...(c.tone === 'exploration' ||
         c.tone === 'social' ||
@@ -769,6 +799,8 @@ export function parseEquolTaskDirectives(
       ? dataObj.mapHooks
       : Array.isArray(rawParams.mapHooks)
       ? rawParams.mapHooks
+      : actionName === 'spawn_pin' && typeof rawParams.title === 'string' && typeof rawParams.notes === 'string'
+      ? [rawParams]
       : [];
     for (const item of rawHooks) {
       if (!item || typeof item !== 'object') continue;

@@ -2,6 +2,12 @@ import fantasyRuinsBg from '../assets/images/fantasy_ruins_1782917939309.jpg';
 import pixelTavernBg from '../assets/images/pixel_tavern_1782917884945.jpg';
 import pixelDungeonBg from '../assets/images/pixel_dungeon_1782917956406.jpg';
 import underdarkBg from '../assets/images/underdark_1782918008872.jpg';
+import paladinPortrait from '../assets/images/token_paladin_portrait_1797002712839.jpg';
+import roguePortrait from '../assets/images/token_rogue_portrait_1797002713040.jpg';
+import magePortrait from '../assets/images/token_mage_portrait_1797002713490.jpg';
+import clericPortrait from '../assets/images/token_cleric_portrait_1797002714478.jpg';
+import goblinPortrait from '../assets/images/token_goblin_portrait_1797002714990.jpg';
+import constructPortrait from '../assets/images/token_construct_portrait_1797002715684.jpg';
 import type { PinCategory, TableRoomState, TableToken } from './types';
 
 export interface StarterMapPreset {
@@ -56,21 +62,6 @@ export const STARTER_MAP_PRESETS: StarterMapPreset[] = [
   },
 ];
 
-function svgAvatar(bg: string, rim: string, label: string): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-    <defs>
-      <radialGradient id="g" cx="35%" cy="30%" r="75%">
-        <stop offset="0%" stop-color="${rim}" stop-opacity="0.45"/>
-        <stop offset="100%" stop-color="${bg}"/>
-      </radialGradient>
-    </defs>
-    <rect width="128" height="128" fill="url(#g)"/>
-    <circle cx="64" cy="64" r="56" fill="none" stroke="${rim}" stroke-width="4" stroke-opacity="0.7"/>
-    <text x="64" y="76" text-anchor="middle" font-family="Georgia,serif" font-weight="700" font-size="44" fill="#f7eed9">${label}</text>
-  </svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
 export interface StarterTokenPreset {
   id: string;
   name: string;
@@ -85,7 +76,7 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
   {
     id: 'paladin',
     name: 'Paladin',
-    imageUrl: svgAvatar('#1d2d44', '#e5c17b', 'PA'),
+    imageUrl: paladinPortrait,
     borderColor: '#e5c17b',
     hpMax: 44,
     ac: 18,
@@ -94,7 +85,7 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
   {
     id: 'rogue',
     name: 'Shadow Rogue',
-    imageUrl: svgAvatar('#201c2b', '#a78bfa', 'RO'),
+    imageUrl: roguePortrait,
     borderColor: '#a78bfa',
     hpMax: 32,
     ac: 15,
@@ -103,7 +94,7 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
   {
     id: 'mage',
     name: 'Arcane Mage',
-    imageUrl: svgAvatar('#16263b', '#38bdf8', 'MA'),
+    imageUrl: magePortrait,
     borderColor: '#38bdf8',
     hpMax: 26,
     ac: 13,
@@ -112,7 +103,7 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
   {
     id: 'cleric',
     name: 'Light Cleric',
-    imageUrl: svgAvatar('#1b3328', '#34d399', 'CL'),
+    imageUrl: clericPortrait,
     borderColor: '#34d399',
     hpMax: 38,
     ac: 17,
@@ -121,7 +112,7 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
   {
     id: 'goblin',
     name: 'Goblin Raider',
-    imageUrl: svgAvatar('#381d1d', '#f87171', 'GB'),
+    imageUrl: goblinPortrait,
     borderColor: '#f87171',
     hpMax: 14,
     ac: 14,
@@ -130,7 +121,7 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
   {
     id: 'boss',
     name: 'Dread Construct',
-    imageUrl: svgAvatar('#2d1623', '#fb923c', 'DR'),
+    imageUrl: constructPortrait,
     borderColor: '#fb923c',
     hpMax: 120,
     ac: 17,
@@ -242,6 +233,7 @@ export function createDefaultTableRoomState(roomId: string): TableRoomState {
     fogEnabled: false,
     fogShapes: [],
     recentRolls: [],
+    playerPermissions: {},
   };
 }
 

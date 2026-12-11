@@ -2,27 +2,23 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import {
   X,
-  Compass,
   Send,
   Copy,
   Check,
-  Sparkles,
+  Feather,
   BookOpen,
   AlertCircle,
   RotateCcw,
   RefreshCw,
-  ShieldCheck,
   Dices,
   MapPin,
   Square,
-  ChevronRight,
+  ChevronLeft,
   SlidersHorizontal,
-  Globe,
 } from 'lucide-react';
 import type { A2AAgentCard, A2ATaskState, EquolConnectionConfig } from '../a2a/types';
 import {
   DND_5E_SKILLS,
-  createEquolA2AMessage,
   lookupSrdRules,
   type DndCampaignSharedState,
   type DndQuestionDomain,
@@ -38,8 +34,6 @@ import {
 } from '../a2a/dndSchema';
 import { IKOL_MODE_LABELS } from '../a2a/ikolPersona';
 import {
-  discoverEquolAgentCard,
-  isBuiltinIkolMode,
   loadEquolConfig,
   resumeEquolTaskWithRoll,
   saveEquolConfig,
@@ -51,12 +45,13 @@ import { cn } from '../utils';
 interface A2ABridgeModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onSwitchToDiceMode?: () => void;
   tableSnapshot: DndTableSnapshot;
   campaignState: DndCampaignSharedState;
   onUpdateCampaignState: (patch: UpdateScenePayload) => void;
   pausedEquolTask: PausedEquolTask | null;
   onSetPausedEquolTask: (task: PausedEquolTask | null) => void;
-  agentCard: A2AAgentCard;
+  agentCard?: A2AAgentCard;
   onExecuteInternalAction: (action: InternalAgentAction) => Record<string, unknown>;
 }
 
@@ -85,47 +80,79 @@ const QUICK_PROMPTS: Array<{
 }> = [
   {
     label: 'ادامه صحنه فعلی',
-    query: 'به عنوان کمک‌داور، با توجه به موقعیت فعلی صحنه و آخرین تاس میز، کمک کن داستان به‌شکل طبیعی و جذاب ادامه پیدا کنه.',
+    query:
+      'با توجه به موقعیت فعلی صحنه و آخرین تاس میز، کمک کن داستان به‌شکل طبیعی، گرم و جذاب ادامه پیدا کنه.',
     mode: 'story_continue',
   },
   {
     label: 'گزینه‌های تصمیم گروه',
-    query: 'گروه الان سر یک دوراهی هست. چند انتخاب منطقی و متنوع (اجتماعی، مخفی‌کاری یا خلاقانه) با پیامدهای احتمالی پیشنهاد بده تا تصمیم بگیریم.',
+    query:
+      'گروه الان سر یک دوراهی هست. چند انتخاب منطقی و متنوع (اجتماعی، مخفی‌کاری یا خلاقانه) با پیامدهای احتمالی پیشنهاد بده تا تصمیم بگیریم.',
     mode: 'party_decision',
   },
   {
     label: 'دیالوگ و واکنش NPC',
-    query: 'شخصیت‌های حاضر در این صحنه الان چه حسی دارن و با چه لحنی به گروه واکنش نشون میدن؟ یک دیالوگ کوتاه و طبیعی بگو.',
+    query:
+      'شخصیت‌های حاضر در این صحنه الان چه حسی دارن و با چه لحنی به گروه واکنش نشون میدن؟ یک دیالوگ کوتاه و طبیعی بگو.',
     mode: 'npc_voice',
   },
   {
     label: 'پیشنهاد تاس بعدی',
-    query: 'با توجه به شرایط الان میز، چه چک یا تاسی الان طبیعی‌تره و درجه سختی مناسبش چقدره؟',
+    query:
+      'با توجه به شرایط الان میز، چه چک یا تاسی الان طبیعی‌تره و درجه سختی مناسبش چقدره؟',
     mode: 'table_ruling',
   },
 ];
 
 const SCENE_TONES: { id: DndSceneTone; label: string }[] = [
-  { id: 'exploration', label: 'Exploration' },
-  { id: 'social', label: 'Social' },
-  { id: 'combat', label: 'Combat' },
-  { id: 'mystery', label: 'Mystery' },
-  { id: 'rest', label: 'Camp / Rest' },
+  { id: 'exploration', label: 'اکتشاف' },
+  { id: 'social', label: 'گفتگو و تعامل' },
+  { id: 'combat', label: 'نبرد' },
+  { id: 'mystery', label: 'معما و رمز' },
+  { id: 'rest', label: 'کمپ و استراحت' },
 ];
+
+function formatUserFacingError(rawError: unknown): string {
+  const msg = typeof rawError === 'string'
+    ? rawError
+    : rawError instanceof Error
+    ? rawError.message
+    : '';
+  const lower = msg.toLowerCase();
+
+  if (lower.includes('503') || lower.includes('high demand') || lower.includes('unavailable')) {
+    return 'پاسخ‌گویی هوشمند الان کمی شلوغ است؛ چند لحظه بعد دوباره امتحان کن یا از راهنمای ۵e همین پنجره کمک بگیر.';
+  }
+  if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota')) {
+    return 'ترافیک درخواست‌ها موقتاً بالاست؛ چند ثانیه صبر کن و دوباره بپرس.';
+  }
+  if (lower.includes('timed out') || lower.includes('timeout')) {
+    return 'پاسخ کمی طول کشید و قطع شد؛ دوباره بپرس تا سریع‌تر برگردد.';
+  }
+  if (lower.includes('secret') || lower.includes('no ai provider') || lower.includes('gemini_api_key')) {
+    return 'اتصال هوش مصنوعی این سرور موقتاً در دسترس نیست؛ بخش صحنه و قوانین ۵e همچنان آماده است.';
+  }
+  return msg.trim() && !msg.trim().startsWith('{')
+    ? msg
+    : 'در حال حاضر امکان دریافت پاسخ نبود. دوباره تلاش کن.';
+}
 
 export default function A2ABridgeModal({
   isOpen,
   onClose,
+  onSwitchToDiceMode,
   tableSnapshot,
   campaignState,
   onUpdateCampaignState,
   pausedEquolTask,
   onSetPausedEquolTask,
-  agentCard,
   onExecuteInternalAction,
 }: A2ABridgeModalProps) {
-  const [activeTab, setActiveTab] = useState<'companion' | 'scene' | 'connections'>('companion');
-  const [config, setConfig] = useState<EquolConnectionConfig>(() => loadEquolConfig());
+  const [activeTab, setActiveTab] = useState<'companion' | 'scene'>('companion');
+  const [config, setConfig] = useState<EquolConnectionConfig>(() => ({
+    ...loadEquolConfig(),
+    mode: 'builtin',
+  }));
 
   const [coDmMode, setCoDmMode] = useState<IkolCoDmMode>('story_continue');
   const [queryText, setQueryText] = useState('');
@@ -138,15 +165,9 @@ export default function A2ABridgeModal({
   const [streamingPreview, setStreamingPreview] = useState<string>('');
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [dispatchResult, setDispatchResult] = useState<EquolDispatchResult | null>(null);
 
   const [appliedChoiceId, setAppliedChoiceId] = useState<string | null>(null);
   const [pinnedHookTitles, setPinnedHookTitles] = useState<Record<string, boolean>>({});
-
-  const [discoveredCard, setDiscoveredCard] = useState<A2AAgentCard | null>(null);
-  const [discoveredUrl, setDiscoveredUrl] = useState<string | null>(null);
-  const [isDiscovering, setIsDiscovering] = useState(false);
-  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
 
   const [npcInput, setNpcInput] = useState(() => campaignState.activeNpcs.join(', '));
   const [srdQuery, setSrdQuery] = useState('persuasion');
@@ -161,11 +182,15 @@ export default function A2ABridgeModal({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const entrySeqRef = useRef(0);
 
-  const builtinMode = isBuiltinIkolMode(config);
+  const makeEntryId = (prefix: string) => {
+    entrySeqRef.current += 1;
+    return `${prefix}_${Date.now()}_${entrySeqRef.current}`;
+  };
 
   useEffect(() => {
-    saveEquolConfig(config);
+    saveEquolConfig({ ...config, mode: 'builtin' });
   }, [config]);
 
   useEffect(() => {
@@ -227,7 +252,7 @@ export default function A2ABridgeModal({
     }
   };
 
-  const applyEquolDirectives = (res: EquolDispatchResult) => {
+  const applyIkolDirectives = (res: EquolDispatchResult) => {
     const { directives, task } = res;
     if (directives.sceneUpdate) {
       onExecuteInternalAction({
@@ -250,14 +275,22 @@ export default function A2ABridgeModal({
         createdAt: new Date().toISOString(),
       });
       if (directives.autoTriggerRoll) {
-        onExecuteInternalAction({ type: 'trigger_roll' });
+        onSwitchToDiceMode?.();
+        onClose();
+        setTimeout(() => {
+          onExecuteInternalAction({ type: 'trigger_roll' });
+        }, 120);
       }
     } else if (task?.status?.state === 'completed') {
       onSetPausedEquolTask(null);
     }
   };
 
-  const sendPrompt = async (customQuery?: string, overrideMode?: IkolCoDmMode) => {
+  const sendPrompt = async (
+    customQuery?: string,
+    overrideMode?: IkolCoDmMode,
+    options?: { skipAppendPlayer?: boolean }
+  ) => {
     const cleanQuery = (customQuery ?? queryText).trim();
     if (!cleanQuery || isSending) return;
 
@@ -273,24 +306,32 @@ export default function A2ABridgeModal({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setThread((prev) => [
-      ...prev,
-      {
-        id: `p_${Date.now()}`,
-        sender: 'player',
-        text: cleanQuery,
-        mode: activeMode,
-        timestamp: new Date().toISOString(),
-      },
-    ]);
+    const recentTurnsSnapshot = thread.slice(-6).map((t) => ({
+      sender: t.sender,
+      text: t.text,
+    }));
+
+    if (!options?.skipAppendPlayer) {
+      setThread((prev) => [
+        ...prev,
+        {
+          id: makeEntryId('p'),
+          sender: 'player',
+          text: cleanQuery,
+          mode: activeMode,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    }
 
     try {
       const res = await sendQueryToEquol({
-        config,
+        config: { ...config, mode: 'builtin' },
         userQuery: cleanQuery,
         domain: mapModeToDomain(activeMode),
         mode: activeMode,
         snapshot: tableSnapshot,
+        recentTurns: recentTurnsSnapshot,
         contextId,
         signal: controller.signal,
         onProgress: (prog) => {
@@ -300,13 +341,12 @@ export default function A2ABridgeModal({
       if (res.task?.contextId) {
         setContextId(res.task.contextId);
       }
-      setDispatchResult(res);
-      applyEquolDirectives(res);
+      applyIkolDirectives(res);
 
       setThread((prev) => [
         ...prev,
         {
-          id: `i_${Date.now()}`,
+          id: makeEntryId('i'),
           sender: 'ikol',
           text: res.extractedText || 'پاسخ دریافت شد.',
           promptQuery: cleanQuery,
@@ -318,7 +358,7 @@ export default function A2ABridgeModal({
       ]);
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
-        setSendError(err?.message || 'ارتباط با ایکول برقرار نشد.');
+        setSendError(formatUserFacingError(err));
       }
     } finally {
       abortRef.current = null;
@@ -340,7 +380,7 @@ export default function A2ABridgeModal({
     setThread((prev) => [
       ...prev,
       {
-        id: `p_roll_${Date.now()}`,
+        id: makeEntryId('p_roll'),
         sender: 'player',
         text: rollSummary,
         timestamp: new Date().toISOString(),
@@ -349,7 +389,7 @@ export default function A2ABridgeModal({
 
     try {
       const res = await resumeEquolTaskWithRoll({
-        config,
+        config: { ...config, mode: 'builtin' },
         taskId: pausedEquolTask.taskId,
         contextId: pausedEquolTask.contextId,
         roll: tableSnapshot.lastRoll,
@@ -359,12 +399,11 @@ export default function A2ABridgeModal({
           if (prog.partialText) setStreamingPreview(prog.partialText);
         },
       });
-      setDispatchResult(res);
-      applyEquolDirectives(res);
+      applyIkolDirectives(res);
       setThread((prev) => [
         ...prev,
         {
-          id: `i_roll_${Date.now()}`,
+          id: makeEntryId('i_roll'),
           sender: 'ikol',
           text: res.extractedText || 'داستان با نتیجه تاس ادامه پیدا کرد.',
           taskState: res.task?.status?.state,
@@ -374,7 +413,7 @@ export default function A2ABridgeModal({
       ]);
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
-        setSendError(err?.message || 'ادامه گفتگو با نتیجه تاس ناموفق بود.');
+        setSendError(formatUserFacingError(err));
       }
     } finally {
       abortRef.current = null;
@@ -399,12 +438,15 @@ export default function A2ABridgeModal({
       onExecuteInternalAction({
         type: 'update_scene',
         payload: {
-          ...(choice.sceneBeat ? { currentBeat: choice.sceneBeat, appendBeat: choice.label } : { appendBeat: choice.label }),
+          ...(choice.sceneBeat
+            ? { currentBeat: choice.sceneBeat, appendBeat: choice.label }
+            : { appendBeat: choice.label }),
           ...(choice.tone ? { sceneTone: choice.tone } : {}),
         },
       });
     }
     if (andRoll) {
+      onSwitchToDiceMode?.();
       onClose();
       setTimeout(() => {
         onExecuteInternalAction({ type: 'trigger_roll', payload: { diceType: 'd20', count: 1 } });
@@ -417,36 +459,6 @@ export default function A2ABridgeModal({
     setPinnedHookTitles((prev) => ({ ...prev, [hook.title]: true }));
   };
 
-  const handleDiscover = async () => {
-    if (!config.baseUrl.trim()) {
-      setDiscoveryError('Enter an external A2A base URL first.');
-      return;
-    }
-    setIsDiscovering(true);
-    setDiscoveryError(null);
-    try {
-      const res = await discoverEquolAgentCard(config.baseUrl, config.authToken);
-      setDiscoveredCard(res.card);
-      setDiscoveredUrl(res.discoveredAt);
-      setConfig((prev) => ({
-        ...prev,
-        mode: 'external',
-        agentName: res.card.name || prev.agentName,
-        rpcEndpoint: res.preferredRpcUrl,
-        useStreaming:
-          res.card.capabilities?.streaming !== undefined
-            ? Boolean(res.card.capabilities.streaming)
-            : prev.useStreaming,
-      }));
-    } catch (err: any) {
-      setDiscoveredCard(null);
-      setDiscoveredUrl(null);
-      setDiscoveryError(err?.message || 'Discovery failed.');
-    } finally {
-      setIsDiscovering(false);
-    }
-  };
-
   const handleResetThread = () => {
     abortRef.current?.abort();
     const nextCtx =
@@ -455,8 +467,10 @@ export default function A2ABridgeModal({
         : `ctx_${Date.now()}`;
     setContextId(nextCtx);
     setThread([]);
-    setDispatchResult(null);
+    setStreamingPreview('');
+    setPinnedHookTitles({});
     setSendError(null);
+    setLastAttempt(null);
     setAppliedChoiceId(null);
     onSetPausedEquolTask(null);
   };
@@ -467,8 +481,6 @@ export default function A2ABridgeModal({
       tableSnapshot.lastRoll.timestamp >= new Date(pausedEquolTask.createdAt).getTime()
   );
 
-  const originUrl =
-    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const srdMatches = lookupSrdRules(srdQuery);
   const cleanSrdQ = srdQuery.trim().toLowerCase();
   const matchedSkills = DND_5E_SKILLS.filter(
@@ -478,24 +490,6 @@ export default function A2ABridgeModal({
       s.nameFa.includes(srdQuery.trim()) ||
       s.ability.toLowerCase() === cleanSrdQ
   ).slice(0, 8);
-
-  const sampleEnvelope = {
-    jsonrpc: '2.0',
-    id: 'ikol-sample-1',
-    method: config.useStreaming ? 'message/stream' : 'message/send',
-    params: {
-      message: createEquolA2AMessage({
-        userQuery: queryText.trim() || 'ادامه صحنه فعلی را پیشنهاد بده.',
-        domain: mapModeToDomain(coDmMode),
-        mode: coDmMode,
-        preferredLanguage: config.preferredLanguage || 'fa',
-        snapshot: tableSnapshot,
-        includeTableContext: config.includeTableContext,
-        includeRecentHistory: config.includeRecentHistory,
-        contextId,
-      }),
-    },
-  };
 
   return (
     <AnimatePresence>
@@ -525,37 +519,29 @@ export default function A2ABridgeModal({
                 ? { duration: 0 }
                 : { type: 'spring', damping: 30, stiffness: 340 }
             }
-            className="relative w-full max-w-5xl h-[min(860px,92vh)] flex flex-col bg-[linear-gradient(155deg,rgba(24,20,33,.94),rgba(10,11,18,.96))] border border-white/14 rounded-[26px] overflow-hidden shadow-[0_32px_110px_rgba(0,0,0,.78)] z-10"
+            className="relative w-full max-w-5xl h-[min(860px,92vh)] flex flex-col bg-[#0d0b14]/92 backdrop-blur-2xl border border-white/14 ring-1 ring-inset ring-white/[0.05] rounded-[26px] overflow-hidden shadow-[0_32px_110px_rgba(0,0,0,.78)] z-10"
           >
-            {/* Clean Anti-Slop Header */}
+            {/* Header */}
             <header className="px-5 sm:px-7 py-4 border-b border-white/10 flex items-center justify-between gap-4 shrink-0">
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div className="h-10 w-10 rounded-xl border border-[#dfc088]/35 bg-[#dfc088]/10 flex items-center justify-center text-[#f3dfb6] shrink-0">
-                  <Sparkles className="w-5 h-5" />
-                </div>
+              <div className="flex items-center gap-3 min-w-0">
+                <Feather className="w-5 h-5 text-[#dfc088] shrink-0" aria-hidden="true" />
                 <div className="min-w-0">
                   <div className="flex items-baseline gap-2.5">
                     <h2
                       id="ikol-companion-title"
-                      className="text-lg sm:text-xl font-serif font-semibold text-[#f6f1e8] tracking-wide truncate"
+                      className="text-xl sm:text-[22px] font-serif font-semibold text-[#f6f1e8] leading-none truncate"
                     >
                       Ikol
                     </h2>
                     <span className="text-xs text-slate-400 truncate">
-                      هم‌سفر داستان و کمک‌داور D&amp;D
+                      هم‌سفر داستان و راهنمای D&amp;D
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400/90 mt-0.5 truncate">
-                    {builtinMode ? 'Built-in A2A Co-DM' : config.agentName} ·{' '}
-                    {config.preferredLanguage === 'en'
-                      ? 'English'
-                      : config.preferredLanguage === 'bilingual'
-                      ? 'فارسی / EN'
-                      : 'فارسی'}{' '}
-                    · {tableSnapshot.checkLabel}
-                    {tableSnapshot.dcEnabled ? ` DC ${tableSnapshot.dcValue}` : ''}
-                    {tableSnapshot.canvasContext?.mapName
-                      ? ` · ${tableSnapshot.canvasContext.mapName}`
+                  <p dir="auto" className="text-[11px] text-slate-400/90 mt-1 tabular-nums truncate">
+                    {campaignState.location} · {tableSnapshot.checkLabel}
+                    {tableSnapshot.dcEnabled ? ` (DC ${tableSnapshot.dcValue})` : ''}
+                    {tableSnapshot.canvasContext?.tokenCount
+                      ? ` · ${tableSnapshot.canvasContext.tokenCount} توکن روی نقشه`
                       : ''}
                   </p>
                 </div>
@@ -565,31 +551,30 @@ export default function A2ABridgeModal({
                 <button
                   type="button"
                   onClick={handleResetThread}
-                  className="p-2 rounded-full border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer"
-                  title="شروع گفتگوی تازه / New conversation"
-                  aria-label="New conversation"
+                  className="p-2 rounded-full border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#dfc088]/60"
+                  title="شروع گفتگوی تازه"
+                  aria-label="شروع گفتگوی تازه"
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="p-2 rounded-full border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer"
-                  aria-label="Close Ikol"
+                  className="p-2 rounded-full border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#dfc088]/60"
+                  aria-label="بستن ایکول"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </header>
 
-            {/* Minimal Segmented Tabs */}
-            <div className="px-5 sm:px-7 border-b border-white/8 flex items-center justify-between gap-4 shrink-0">
+            {/* Segmented Tabs & Language Switcher */}
+            <div className="px-5 sm:px-7 border-b border-white/8 flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-5 overflow-x-auto hide-scrollbar">
                 {(
                   [
                     { id: 'companion', label: 'هم‌سفر و داستان' },
                     { id: 'scene', label: 'صحنه و قوانین 5e' },
-                    { id: 'connections', label: 'اتصال A2A' },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -597,7 +582,7 @@ export default function A2ABridgeModal({
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
                     className={cn(
-                      'py-3 text-xs sm:text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap',
+                      'py-3 text-xs sm:text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0',
                       activeTab === tab.id
                         ? 'border-[#dfc088] text-[#f5e3be]'
                         : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -608,15 +593,14 @@ export default function A2ABridgeModal({
                 ))}
               </div>
 
-              {/* Quiet Language Toggle */}
-              <div className="hidden sm:flex items-center gap-1 text-[11px] text-slate-400">
+              <div className="flex items-center gap-1 text-[11px] text-slate-400 shrink-0">
                 {(['fa', 'bilingual', 'en'] as const).map((lang) => (
                   <button
                     key={lang}
                     type="button"
                     onClick={() => setConfig((prev) => ({ ...prev, preferredLanguage: lang }))}
                     className={cn(
-                      'px-2 py-1 rounded-md transition-colors cursor-pointer',
+                      'px-2 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap',
                       config.preferredLanguage === lang
                         ? 'bg-white/10 text-[#f5e3be]'
                         : 'hover:text-slate-200'
@@ -628,11 +612,14 @@ export default function A2ABridgeModal({
               </div>
             </div>
 
-            {/* Tab 1: Ask Ikol (Main Co-DM Conversation Canvas) */}
+            {/* Tab 1: Ask Ikol */}
             {activeTab === 'companion' && (
               <div className="flex-1 min-h-0 flex flex-col">
-                {/* Co-DM Focus Selector & Live Context Summary */}
-                <div className="px-5 sm:px-7 py-2.5 border-b border-white/6 flex flex-wrap items-center justify-between gap-2 bg-white/[0.015] shrink-0">
+                {/* Co-DM Focus Bar */}
+                <div
+                  dir="rtl"
+                  className="px-5 sm:px-7 py-2.5 border-b border-white/6 flex flex-wrap items-center justify-between gap-2 bg-white/[0.015] shrink-0"
+                >
                   <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar">
                     {CODM_MODES.map((m) => (
                       <button
@@ -641,7 +628,7 @@ export default function A2ABridgeModal({
                         onClick={() => setCoDmMode(m)}
                         title={IKOL_MODE_LABELS[m].hintFa}
                         className={cn(
-                          'px-3 py-1.5 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap',
+                          'px-3 py-1.5 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0',
                           coDmMode === m
                             ? 'bg-[#dfc088]/16 text-[#f5e3be] border border-[#dfc088]/40'
                             : 'text-slate-400 hover:text-slate-200 border border-transparent hover:bg-white/[0.04]'
@@ -655,11 +642,11 @@ export default function A2ABridgeModal({
                   <button
                     type="button"
                     onClick={() => setActiveTab('scene')}
-                    className="text-[11px] text-slate-400 hover:text-[#f5e3be] flex items-center gap-1 transition-colors cursor-pointer truncate max-w-xs"
+                    className="text-[11px] text-slate-400 hover:text-[#f5e3be] flex items-center gap-1.5 transition-colors cursor-pointer truncate max-w-xs"
                   >
                     <SlidersHorizontal className="w-3 h-3 shrink-0" />
                     <span className="truncate">{campaignState.location}</span>
-                    <ChevronRight className="w-3 h-3 shrink-0" />
+                    <ChevronLeft className="w-3 h-3 shrink-0" />
                   </button>
                 </div>
 
@@ -667,28 +654,28 @@ export default function A2ABridgeModal({
                 <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-5 space-y-5 hide-scrollbar">
                   {thread.length === 0 && !streamingPreview ? (
                     <div className="h-full flex flex-col justify-center max-w-2xl mx-auto py-6 space-y-6">
-                      <div dir="rtl" className="space-y-2 text-right">
-                        <h3 className="font-serif text-2xl sm:text-3xl font-medium text-[#f6f1e8] leading-snug">
+                      <div dir="rtl" className="space-y-2.5 text-right">
+                        <h3 className="font-serif text-2xl sm:text-[28px] font-bold text-[#f6f1e8] leading-[1.45]">
                           بگو سر میز چه خبره تا با هم ادامه‌ش بدیم.
                         </h3>
-                        <p className="text-sm text-slate-400 leading-relaxed">
+                        <p className="text-sm text-slate-400 leading-[1.8]">
                           می‌تونی برای ادامه صحنه نظر بخوای، سر دوراهی‌های گروه مشورت بگیری، دیالوگ NPC بسازی یا از ایکول بخوای چک و درجه سختی بعدی میز رو تنظیم کنه.
                         </p>
                       </div>
 
-                      <div dir="rtl" className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div dir="rtl" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {QUICK_PROMPTS.map((item) => (
                           <button
                             key={item.label}
                             type="button"
                             onClick={() => sendPrompt(item.query, item.mode)}
                             disabled={isSending}
-                            className="group text-right p-3.5 rounded-2xl border border-white/10 bg-white/[0.025] hover:bg-white/[0.06] hover:border-[#dfc088]/35 transition-all cursor-pointer disabled:opacity-50"
+                            className="group text-right p-4 rounded-2xl border border-white/10 bg-white/[0.025] hover:bg-white/[0.06] hover:border-[#dfc088]/35 transition-all cursor-pointer disabled:opacity-50"
                           >
                             <p className="text-sm font-medium text-[#f5e3be] group-hover:text-white">
                               {item.label}
                             </p>
-                            <p className="text-xs text-slate-400 mt-1 line-clamp-2 leading-relaxed">
+                            <p className="text-xs text-slate-400 mt-1.5 line-clamp-2 leading-relaxed">
                               {item.query}
                             </p>
                           </button>
@@ -703,7 +690,7 @@ export default function A2ABridgeModal({
                             <div key={entry.id} className="flex justify-end">
                               <div
                                 dir="auto"
-                                className="max-w-[85%] rounded-2xl rounded-tr-sm bg-white/[0.06] border border-white/10 px-4 py-3 text-sm text-slate-100 leading-relaxed whitespace-pre-wrap"
+                                className="max-w-[85%] rounded-2xl rounded-tr-sm bg-white/[0.065] border border-white/10 px-4 py-3 text-sm text-slate-100 leading-relaxed whitespace-pre-wrap"
                               >
                                 {entry.text}
                               </div>
@@ -717,12 +704,14 @@ export default function A2ABridgeModal({
                             key={entry.id}
                             className="space-y-3 pt-4 border-t border-white/8 first:border-t-0 first:pt-0"
                           >
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                            <div
+                              dir="rtl"
+                              className="flex items-center justify-between gap-2 text-[11px] text-slate-400"
+                            >
                               <span className="font-medium text-[#dfc088]">
-                                Ikol · {entry.mode ? IKOL_MODE_LABELS[entry.mode].fa : 'هم‌سفر'}
-                                {d?.providerUsed ? ` · ${d.providerUsed}` : ''}
+                                ایکول · {entry.mode ? IKOL_MODE_LABELS[entry.mode].fa : 'هم‌سفر داستان'}
                               </span>
-                              <span className="font-mono tabular-nums">
+                              <span className="font-mono tabular-nums" dir="ltr">
                                 {new Date(entry.timestamp).toLocaleTimeString([], {
                                   hour: '2-digit',
                                   minute: '2-digit',
@@ -732,7 +721,7 @@ export default function A2ABridgeModal({
 
                             <div
                               dir="auto"
-                              className="text-sm sm:text-[15px] text-[#f3eee5] leading-[1.85] whitespace-pre-wrap"
+                              className="text-sm sm:text-[15px] text-[#f3eee5] leading-[1.9] whitespace-pre-wrap"
                             >
                               {entry.text}
                             </div>
@@ -741,16 +730,16 @@ export default function A2ABridgeModal({
                             {d && d.choices.length > 0 && (
                               <div dir="auto" className="pt-1 space-y-2">
                                 <p className="text-[11px] text-slate-400">
-                                  گزینه‌های پیشنهادی برای ادامه (با کلیک روی میز ست می‌شود):
+                                  گزینه‌های پیشنهادی برای ادامه (با کلیک روی میز آماده می‌شود):
                                 </p>
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                                   {d.choices.map((choice) => {
                                     const isApplied = appliedChoiceId === choice.id;
                                     return (
                                       <div
                                         key={choice.id}
                                         className={cn(
-                                          'rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition-colors',
+                                          'rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 transition-colors',
                                           isApplied
                                             ? 'border-[#dfc088]/60 bg-[#dfc088]/10'
                                             : 'border-white/10 bg-white/[0.03] hover:border-white/25'
@@ -766,7 +755,7 @@ export default function A2ABridgeModal({
                                             </p>
                                           )}
                                           {(choice.skill || choice.dc) && (
-                                            <p className="text-[10px] font-mono text-[#dfc088]/90 pt-0.5">
+                                            <p className="text-[10px] font-mono text-[#dfc088]/90 pt-0.5 tabular-nums">
                                               {choice.skill || 'Ability Check'}
                                               {choice.dc ? ` · DC ${choice.dc}` : ''}
                                             </p>
@@ -777,7 +766,7 @@ export default function A2ABridgeModal({
                                           <button
                                             type="button"
                                             onClick={() => handleApplyChoice(choice, false)}
-                                            className="flex-1 py-1.5 px-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[11px] text-slate-100 cursor-pointer transition-colors whitespace-nowrap"
+                                            className="flex-1 py-1.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[11px] text-slate-100 cursor-pointer transition-colors whitespace-nowrap"
                                           >
                                             {isApplied ? 'اعمال شد' : 'انتخاب'}
                                           </button>
@@ -802,15 +791,20 @@ export default function A2ABridgeModal({
 
                             {/* Suggested Check Bar */}
                             {d?.checkConfig && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs border-t border-white/8">
+                              <div
+                                dir="auto"
+                                className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs border-t border-white/8"
+                              >
                                 <span className="text-slate-300">
                                   چک پیشنهادی:{' '}
                                   <strong className="text-[#f5e3be] font-medium">
                                     {d.checkConfig.checkLabel || tableSnapshot.checkLabel}
                                   </strong>
                                   {d.checkConfig.dcValue ? ` · DC ${d.checkConfig.dcValue}` : ''}
-                                  {d.checkConfig.advantageMode && d.checkConfig.advantageMode !== 'none'
-                                    ? ` · ${d.checkConfig.advantageMode}`
+                                  {d.checkConfig.advantageMode === 'advantage'
+                                    ? ' · مزیت (Advantage)'
+                                    : d.checkConfig.advantageMode === 'disadvantage'
+                                    ? ' · نقص (Disadvantage)'
                                     : ''}
                                 </span>
                                 <button
@@ -820,6 +814,7 @@ export default function A2ABridgeModal({
                                       type: 'prepare_check',
                                       payload: d.checkConfig!,
                                     });
+                                    onSwitchToDiceMode?.();
                                     onClose();
                                   }}
                                   className="px-3 py-1.5 rounded-lg bg-[#dfc088]/20 hover:bg-[#dfc088]/32 text-[#f6e2b7] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
@@ -856,8 +851,9 @@ export default function A2ABridgeModal({
                                 })}
                               </div>
                             )}
-                            {/* Turn Utility Actions: Copy, Retry, Continue Story */}
-                            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-400">
+
+                            {/* Turn Utility Actions */}
+                            <div dir="rtl" className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-400">
                               <button
                                 type="button"
                                 onClick={() => copyText(entry.id, entry.text)}
@@ -894,7 +890,7 @@ export default function A2ABridgeModal({
                                 }
                                 className="px-2.5 py-1.5 rounded-lg border border-[#dfc088]/25 hover:border-[#dfc088]/55 text-[#f5e3be] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
                               >
-                                <Sparkles className="w-3 h-3 text-[#dfc088]" />
+                                <Feather className="w-3 h-3 text-[#dfc088]" />
                                 <span>ادامه داستان</span>
                               </button>
                             </div>
@@ -905,11 +901,11 @@ export default function A2ABridgeModal({
                       {streamingPreview && (
                         <article className="space-y-2 pt-4 border-t border-white/10">
                           <span className="text-[11px] font-medium text-[#dfc088]">
-                            Ikol · در حال پاسخ...
+                            ایکول · در حال نوشتن...
                           </span>
                           <p
                             dir="auto"
-                            className="text-sm text-[#f3eee5] leading-[1.85] whitespace-pre-wrap"
+                            className="text-sm text-[#f3eee5] leading-[1.9] whitespace-pre-wrap"
                           >
                             {streamingPreview}
                           </p>
@@ -920,10 +916,13 @@ export default function A2ABridgeModal({
                   )}
                 </div>
 
-                {/* HITL Input-Required Prompt & Composer */}
+                {/* Roll Prompt & Composer */}
                 <div className="px-5 sm:px-7 py-4 border-t border-white/10 bg-[#0b0913]/85 space-y-3 shrink-0">
                   {pausedEquolTask && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[#dfc088]/40 bg-[#dfc088]/10 text-xs">
+                    <div
+                      dir="rtl"
+                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[#dfc088]/40 bg-[#dfc088]/10 text-xs max-w-3xl mx-auto"
+                    >
                       <span dir="auto" className="text-[#f5e3be] flex-1 min-w-[200px]">
                         منتظر نتیجه تاس روی میز
                         {pausedEquolTask.requestedCheck?.checkLabel
@@ -948,7 +947,10 @@ export default function A2ABridgeModal({
                         ) : (
                           <button
                             type="button"
-                            onClick={onClose}
+                            onClick={() => {
+                              onSwitchToDiceMode?.();
+                              onClose();
+                            }}
                             className="px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-[#f6e2b7] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                           >
                             <Dices className="w-3.5 h-3.5" />
@@ -967,22 +969,39 @@ export default function A2ABridgeModal({
                   )}
 
                   {sendError && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200 max-w-3xl mx-auto">
+                    <div
+                      dir="rtl"
+                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200 max-w-3xl mx-auto"
+                    >
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <AlertCircle className="w-4 h-4 shrink-0" />
                         <span dir="auto" className="break-words">{sendError}</span>
                       </div>
-                      {lastAttempt && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {lastAttempt && (
+                          <button
+                            type="button"
+                            disabled={isSending}
+                            onClick={() =>
+                              void sendPrompt(lastAttempt.query, lastAttempt.mode, {
+                                skipAppendPlayer: true,
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>تلاش دوباره</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={isSending}
-                          onClick={() => void sendPrompt(lastAttempt.query, lastAttempt.mode)}
-                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                          onClick={() => setActiveTab('scene')}
+                          className="px-2.5 py-1 rounded-lg border border-white/15 hover:bg-white/10 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>تلاش دوباره</span>
+                          <BookOpen className="w-3 h-3" />
+                          <span>قوانین ۵e</span>
                         </button>
-                      )}
+                      </div>
                     </div>
                   )}
 
@@ -1031,8 +1050,8 @@ export default function A2ABridgeModal({
               <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-6 hide-scrollbar">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
                   {/* Left: Shared Scene State Editor */}
-                  <section className="space-y-4">
-                    <div className="border-b border-white/10 pb-2.5 flex items-baseline justify-between">
+                  <section dir="rtl" className="space-y-4">
+                    <div className="border-b border-white/10 pb-2.5 flex items-baseline justify-between gap-2">
                       <h3 className="font-serif text-lg font-medium text-[#f5e3be]">
                         وضعیت صحنه و کمپین
                       </h3>
@@ -1041,7 +1060,7 @@ export default function A2ABridgeModal({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div>
-                        <label className="block text-slate-400 mb-1.5">Campaign Title</label>
+                        <label className="block text-slate-400 mb-1.5">نام کمپین</label>
                         <input
                           dir="auto"
                           type="text"
@@ -1051,7 +1070,7 @@ export default function A2ABridgeModal({
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1.5">Location</label>
+                        <label className="block text-slate-400 mb-1.5">مکان فعلی صحنه</label>
                         <input
                           dir="auto"
                           type="text"
@@ -1063,7 +1082,7 @@ export default function A2ABridgeModal({
                     </div>
 
                     <div className="space-y-1.5 text-xs">
-                      <span className="block text-slate-400">Scene Tone</span>
+                      <span className="block text-slate-400">حال‌وهوای صحنه</span>
                       <div className="flex flex-wrap gap-1.5">
                         {SCENE_TONES.map((tone) => (
                           <button
@@ -1084,7 +1103,7 @@ export default function A2ABridgeModal({
                     </div>
 
                     <div className="text-xs">
-                      <label className="block text-slate-400 mb-1.5">Active NPCs</label>
+                      <label className="block text-slate-400 mb-1.5">شخصیت‌های حاضر (NPC)</label>
                       <input
                         dir="auto"
                         type="text"
@@ -1104,7 +1123,7 @@ export default function A2ABridgeModal({
                     </div>
 
                     <div className="text-xs">
-                      <label className="block text-slate-400 mb-1.5">Current Narrative Beat</label>
+                      <label className="block text-slate-400 mb-1.5">اتفاق یا موقعیت فعلی داستان</label>
                       <textarea
                         dir="auto"
                         rows={3}
@@ -1114,24 +1133,27 @@ export default function A2ABridgeModal({
                       />
                     </div>
 
-                    {tableSnapshot.lastRoll?.attestation && (
-                      <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-xs text-slate-300">
-                        <span className="flex items-center gap-1.5">
-                          <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
-                          <span>
-                            Last Roll Attested · {tableSnapshot.lastRoll.total} ({tableSnapshot.lastRoll.attestation.source})
-                          </span>
-                        </span>
-                        <code className="font-mono text-[10px] text-slate-400 truncate max-w-[140px]">
-                          {tableSnapshot.lastRoll.attestation.digest}
-                        </code>
-                      </div>
-                    )}
+                    <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.includeTableContext}
+                          onChange={(e) =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              includeTableContext: e.target.checked,
+                            }))
+                          }
+                          className="accent-[#dfc088]"
+                        />
+                        <span>ارسال خودکار وضعیت میز و نقشه به ایکول</span>
+                      </label>
+                    </div>
                   </section>
 
                   {/* Right: 5e Skills & SRD Lookup */}
                   <section className="space-y-4">
-                    <div className="border-b border-white/10 pb-2.5 flex items-center gap-2">
+                    <div dir="rtl" className="border-b border-white/10 pb-2.5 flex items-center gap-2">
                       <BookOpen className="w-4 h-4 text-[#dfc088]" />
                       <h3 className="font-serif text-lg font-medium text-[#f5e3be]">
                         مهارت‌ها و مرجع سریع D&amp;D 5e
@@ -1148,20 +1170,24 @@ export default function A2ABridgeModal({
                     />
 
                     {matchedSkills.length > 0 && (
-                      <div className="grid grid-cols-2 gap-1.5 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
                         {matchedSkills.map((sk) => (
                           <button
                             key={sk.id}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
                               onExecuteInternalAction({
                                 type: 'prepare_check',
                                 payload: { checkLabel: sk.nameEn },
-                              })
-                            }
+                              });
+                              onSwitchToDiceMode?.();
+                              onClose();
+                            }}
                             className="flex items-center justify-between px-3 py-2 rounded-lg bg-white/[0.03] border border-white/8 hover:border-[#dfc088]/45 text-left cursor-pointer transition-colors"
                           >
-                            <span className="text-slate-200 truncate">{sk.nameEn}</span>
+                            <span className="text-slate-200 truncate">
+                              {sk.nameEn} · <span className="text-slate-400">{sk.nameFa}</span>
+                            </span>
                             <span className="font-mono text-[10px] text-[#dfc088] ml-2 shrink-0">
                               {sk.ability}
                             </span>
@@ -1180,9 +1206,6 @@ export default function A2ABridgeModal({
                             <span className="font-serif font-semibold text-[#f5e3be]">
                               {entry.title}
                             </span>
-                            <span className="text-[10px] font-mono text-slate-500">
-                              {entry.category}
-                            </span>
                           </div>
                           <p dir="rtl" className="text-xs text-slate-300 leading-relaxed">
                             {entry.summaryFa}
@@ -1192,241 +1215,6 @@ export default function A2ABridgeModal({
                           </p>
                         </div>
                       ))}
-                    </div>
-                  </section>
-                </div>
-              </div>
-            )}
-
-            {/* Tab 3: A2A Provider & Protocol Contract */}
-            {activeTab === 'connections' && (
-              <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-6 space-y-6 hide-scrollbar">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
-                  {/* Left: Mode Toggle + External Federation */}
-                  <section className="space-y-4">
-                    <div className="border-b border-white/10 pb-2.5 flex items-center justify-between">
-                      <h3 className="font-serif text-lg font-medium text-[#f5e3be]">
-                        مسیر اجرای ایجنت A2A
-                      </h3>
-                      <span className="text-[11px] text-slate-400 font-mono">
-                        {builtinMode ? '/a2a (Local / Edge)' : 'External A2A'}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfig((prev) => ({
-                            ...prev,
-                            mode: 'builtin',
-                            agentName: 'Ikol Co-DM (ایکول)',
-                          }))
-                        }
-                        className={cn(
-                          'p-3 rounded-xl border text-left transition-colors cursor-pointer space-y-1',
-                          builtinMode
-                            ? 'border-[#dfc088]/60 bg-[#dfc088]/10 text-[#f5e3be]'
-                            : 'border-white/10 bg-white/[0.02] text-slate-300 hover:border-white/25'
-                        )}
-                      >
-                        <p className="font-semibold">Built-in Ikol Co-DM</p>
-                        <p className="text-[11px] text-slate-400">
-                          اجرای مستقیم روی سرور خود اپ و کلادفلر ورکر
-                        </p>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfig((prev) => ({
-                            ...prev,
-                            mode: 'external',
-                          }))
-                        }
-                        className={cn(
-                          'p-3 rounded-xl border text-left transition-colors cursor-pointer space-y-1',
-                          !builtinMode
-                            ? 'border-[#dfc088]/60 bg-[#dfc088]/10 text-[#f5e3be]'
-                            : 'border-white/10 bg-white/[0.02] text-slate-300 hover:border-white/25'
-                        )}
-                      >
-                        <p className="font-semibold">External A2A Agent</p>
-                        <p className="text-[11px] text-slate-400">
-                          اتصال به ورکر یا سرور A2A دلخواه
-                        </p>
-                      </button>
-                    </div>
-
-                    {!builtinMode && (
-                      <div className="space-y-3 pt-1 text-xs">
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-slate-400">External Agent Base URL</label>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfig((prev) => ({
-                                  ...prev,
-                                  baseUrl: 'https://ikol.mahankenway.workers.dev',
-                                  rpcEndpoint: 'https://ikol.mahankenway.workers.dev/a2a',
-                                }))
-                              }
-                              className="text-[11px] text-[#dfc088] hover:underline flex items-center gap-1 cursor-pointer"
-                            >
-                              <Globe className="w-3 h-3" />
-                              <span>ikol.mahankenway.workers.dev</span>
-                            </button>
-                          </div>
-                          <input
-                            type="url"
-                            value={config.baseUrl}
-                            onChange={(e) =>
-                              setConfig((prev) => ({ ...prev, baseUrl: e.target.value }))
-                            }
-                            placeholder="https://your-a2a-worker.workers.dev"
-                            className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/14 focus:border-[#dfc088] text-slate-100 font-mono outline-none"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-slate-400 mb-1">JSON-RPC Endpoint</label>
-                          <input
-                            type="url"
-                            value={config.rpcEndpoint || ''}
-                            onChange={(e) =>
-                              setConfig((prev) => ({ ...prev, rpcEndpoint: e.target.value }))
-                            }
-                            placeholder="https://your-a2a-worker.workers.dev/a2a"
-                            className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/14 focus:border-[#dfc088] text-slate-100 font-mono outline-none"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-slate-400 mb-1">Bearer Token (Optional)</label>
-                          <input
-                            type="password"
-                            value={config.authToken || ''}
-                            onChange={(e) =>
-                              setConfig((prev) => ({ ...prev, authToken: e.target.value }))
-                            }
-                            placeholder="Optional token stored locally in browser"
-                            className="w-full px-3 py-2 rounded-xl bg-white/[0.04] border border-white/14 focus:border-[#dfc088] text-slate-100 font-mono outline-none"
-                          />
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={handleDiscover}
-                          disabled={isDiscovering}
-                          className="w-full py-2.5 px-4 rounded-xl border border-[#dfc088]/45 bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#f6e2b7] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                        >
-                          <Compass className="w-4 h-4" />
-                          <span>{isDiscovering ? 'Discovering...' : 'Discover External Agent Card'}</span>
-                        </button>
-
-                        {discoveryError && (
-                          <p className="text-xs text-rose-300">{discoveryError}</p>
-                        )}
-
-                        {discoveredCard && (
-                          <div className="pt-2 border-t border-white/10 space-y-1 text-xs">
-                            <p className="text-emerald-300 font-medium">{discoveredCard.name}</p>
-                            <p className="text-slate-400">{discoveredCard.description}</p>
-                            {discoveredUrl && (
-                              <p className="font-mono text-[11px] text-slate-500 truncate">
-                                {discoveredUrl}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-4 text-xs text-slate-300">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={config.includeTableContext}
-                          onChange={(e) =>
-                            setConfig((prev) => ({ ...prev, includeTableContext: e.target.checked }))
-                          }
-                          className="accent-[#dfc088]"
-                        />
-                        <span>ارسال وضعیت میز و نقشه</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={config.useStreaming !== false}
-                          onChange={(e) =>
-                            setConfig((prev) => ({ ...prev, useStreaming: e.target.checked }))
-                          }
-                          className="accent-[#dfc088]"
-                        />
-                        <span>A2A Streaming (SSE)</span>
-                      </label>
-                    </div>
-                  </section>
-
-                  {/* Right: Local Agent Card & Live Snapshot Inspector */}
-                  <section className="space-y-4">
-                    <div className="border-b border-white/10 pb-2.5 flex items-center justify-between gap-2">
-                      <h3 className="font-serif text-lg font-medium text-[#f5e3be]">
-                        قرارداد و دیسکاوری میز ({agentCard.version})
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => copyText('card-url', `${originUrl}/.well-known/agent-card.json`)}
-                        className="text-xs font-mono text-[#dfc088] hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedKey === 'card-url' ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>agent-card.json</span>
-                      </button>
-                    </div>
-
-                    <div className="space-y-1.5 text-xs text-slate-300">
-                      {agentCard.skills.map((skill) => (
-                        <div
-                          key={skill.id}
-                          className="flex items-baseline justify-between gap-3 py-1 border-b border-white/6 last:border-b-0"
-                        >
-                          <span className="font-medium text-[#f5e3be]">{skill.name}</span>
-                          <code className="font-mono text-[10px] text-slate-500 shrink-0">
-                            {skill.id}
-                          </code>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="space-y-2 pt-2">
-                      <div className="flex items-center justify-between text-xs text-slate-400">
-                        <span>Outbound A2A Payload Preview</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyText(
-                              'payload-json',
-                              JSON.stringify(dispatchResult?.response || sampleEnvelope, null, 2)
-                            )
-                          }
-                          className="flex items-center gap-1 hover:text-white cursor-pointer"
-                        >
-                          {copiedKey === 'payload-json' ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          <span>Copy JSON</span>
-                        </button>
-                      </div>
-                      <pre className="max-h-52 overflow-auto p-3 rounded-xl bg-black/45 border border-white/10 text-[11px] font-mono text-slate-300">
-                        {JSON.stringify(dispatchResult?.response || sampleEnvelope, null, 2)}
-                      </pre>
                     </div>
                   </section>
                 </div>

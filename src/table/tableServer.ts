@@ -24,10 +24,12 @@ import {
   ALLOWED_IMAGE_MIMES,
   clampNum,
   createDefaultRoomState,
+  DEFAULT_PLAYER_PERMISSIONS,
   formatPartyCode,
   generateUnambiguousPartyCode,
   MAX_IMAGE_ASSET_BYTES,
   normalizePartyCode,
+  resolveEffectivePermissions,
   sanitizeDmToken,
   sanitizeDrawing,
   sanitizeFogShape,
@@ -35,6 +37,8 @@ import {
   sanitizePartyTitle,
   sanitizePeerId,
   sanitizePin,
+  sanitizePlayerPermissions,
+  sanitizePlayerPermissionsMap,
   sanitizeRoomId,
   sanitizeSharedRoll,
   sanitizeToken,
@@ -267,6 +271,7 @@ function getOrCreateRoom(roomId: string, initialState?: TableRoomState): RoomRec
                 .slice(0, MAX_PINS_PER_ROOM)
             : [],
           fogEnabled: Boolean(initialState.fogEnabled),
+          playerPermissions: sanitizePlayerPermissionsMap(initialState.playerPermissions),
           updatedAt: Date.now(),
         }
       : base;
@@ -369,7 +374,8 @@ export function createTableApiRouter(): Router {
         coturnConfigured,
         livekitConfigured,
         assetStore: 'node-lru',
-        geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+        geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        ikolCoDmReady: Boolean(process.env.GEMINI_API_KEY?.trim()),
       },
     });
   });
@@ -1043,9 +1049,48 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
       const room = rooms.get(client.roomId);
       if (!room) return;
       room.lastActiveAt = Date.now();
+      const senderEntry = room.peers.get(client.peerId);
+      const senderRole: 'gm' | 'player' = senderEntry?.profile.role === 'gm' ? 'gm' : 'player';
+      const perms = resolveEffectivePermissions(room.state, client.peerId, senderRole);
+      const denyPermission = (reason: string) => {
+        sendJson(ws, { type: 'error', message: reason });
+      };
 
       switch (msg.type) {
+        case 'permissions:set': {
+          if (senderRole !== 'gm') {
+            denyPermission('Only the Dungeon Master can change player permissions.');
+            return;
+          }
+          const targetPeerId =
+            msg.targetPeerId === '__default__' ? '__default__' : sanitizePeerId(msg.targetPeerId);
+          if (!targetPeerId) return;
+          const prevTarget =
+            room.state.playerPermissions?.[targetPeerId] || DEFAULT_PLAYER_PERMISSIONS;
+          const cleanPerms = sanitizePlayerPermissions(msg.permissions, prevTarget);
+          room.state.playerPermissions = {
+            ...(room.state.playerPermissions || {}),
+            [targetPeerId]: cleanPerms,
+          };
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            {
+              type: 'permissions:updated',
+              playerPermissions: room.state.playerPermissions,
+              fromPeerId: client.peerId,
+            },
+            client.peerId
+          );
+          break;
+        }
+
         case 'map:update': {
+          if (!perms.map) {
+            denyPermission('You do not have permission to edit the battlemap or grid.');
+            return;
+          }
           const cleanPatch = sanitizeMapPatch(msg.patch);
           room.state.map = { ...room.state.map, ...cleanPatch };
           room.state.version += 1;
@@ -1063,17 +1108,60 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
           if (!cleanTok) return;
           const idx = room.state.tokens.findIndex((t) => t.id === cleanTok.id);
           if (idx >= 0) {
-            room.state.tokens[idx] = cleanTok;
-          } else if (room.state.tokens.length < MAX_TOKENS_PER_ROOM) {
-            room.state.tokens.push(cleanTok);
+            const existing = room.state.tokens[idx];
+            if (senderRole !== 'gm') {
+              if (existing.hiddenFromPlayers || existing.locked) {
+                denyPermission('This token is locked or hidden by the DM.');
+                return;
+              }
+              const isOwn = Boolean(existing.ownerPeerId && existing.ownerPeerId === client.peerId);
+              if (!perms.manageTokens && !(perms.moveOwnTokens && isOwn)) {
+                denyPermission('You do not have permission to edit this token.');
+                return;
+              }
+              if (!perms.manageTokens) {
+                room.state.tokens[idx] = {
+                  ...existing,
+                  name: cleanTok.name,
+                  x: cleanTok.x,
+                  y: cleanTok.y,
+                  shape: cleanTok.shape,
+                  borderColor: cleanTok.borderColor,
+                  imageUrl: cleanTok.imageUrl || existing.imageUrl,
+                  crop: cleanTok.imageUrl ? cleanTok.crop : existing.crop,
+                  hpCurrent: cleanTok.hpCurrent,
+                  hpMax: cleanTok.hpMax,
+                  elevationFt: cleanTok.elevationFt,
+                  rotation: cleanTok.rotation,
+                  conditions: cleanTok.conditions,
+                };
+              } else {
+                room.state.tokens[idx] = {
+                  ...cleanTok,
+                  hiddenFromPlayers: existing.hiddenFromPlayers,
+                };
+              }
+            } else {
+              room.state.tokens[idx] = cleanTok;
+            }
           } else {
-            return;
+            if (!perms.manageTokens) {
+              denyPermission('You do not have permission to place new tokens.');
+              return;
+            }
+            if (room.state.tokens.length >= MAX_TOKENS_PER_ROOM) return;
+            room.state.tokens.push(
+              senderRole === 'gm'
+                ? cleanTok
+                : { ...cleanTok, hiddenFromPlayers: false, ownerPeerId: cleanTok.ownerPeerId || client.peerId }
+            );
           }
+          const savedTok = room.state.tokens.find((t) => t.id === cleanTok.id) || cleanTok;
           room.state.version += 1;
           room.state.updatedAt = Date.now();
           broadcastToRoom(
             room,
-            { type: 'token:upserted', token: cleanTok, fromPeerId: client.peerId },
+            { type: 'token:upserted', token: savedTok, fromPeerId: client.peerId },
             client.peerId
           );
           break;
@@ -1083,6 +1171,17 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
           if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return;
           const token = room.state.tokens.find((t) => t.id === msg.tokenId);
           if (token) {
+            if (senderRole !== 'gm') {
+              if (token.locked || token.hiddenFromPlayers) {
+                denyPermission('This token cannot be moved right now.');
+                return;
+              }
+              const isOwn = Boolean(token.ownerPeerId && token.ownerPeerId === client.peerId);
+              if (!perms.manageTokens && !(perms.moveOwnTokens && isOwn)) {
+                denyPermission('You can only move tokens assigned to you.');
+                return;
+              }
+            }
             token.x = Math.min(50000, Math.max(-50000, msg.x));
             token.y = Math.min(50000, Math.max(-50000, msg.y));
             room.state.version += 1;
@@ -1103,6 +1202,15 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'token:delete': {
+          if (!perms.manageTokens) {
+            denyPermission('You do not have permission to remove tokens.');
+            return;
+          }
+          const target = room.state.tokens.find((t) => t.id === msg.tokenId);
+          if (target && senderRole !== 'gm' && (target.locked || target.hiddenFromPlayers)) {
+            denyPermission('Locked or DM-hidden tokens can only be removed by the DM.');
+            return;
+          }
           const prevLen = room.state.tokens.length;
           room.state.tokens = room.state.tokens.filter((t) => t.id !== msg.tokenId);
           if (room.state.tokens.length !== prevLen) {
@@ -1118,9 +1226,20 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'pin:upsert': {
+          if (!perms.pins) {
+            denyPermission('You do not have permission to place or edit map pins.');
+            return;
+          }
           const cleanPin = sanitizePin(msg.pin);
           if (!cleanPin) return;
           const idx = room.state.pins.findIndex((p) => p.id === cleanPin.id);
+          if (senderRole !== 'gm') {
+            if (idx >= 0 && room.state.pins[idx].gmOnly) {
+              denyPermission('GM-only pins cannot be modified by players.');
+              return;
+            }
+            cleanPin.gmOnly = false;
+          }
           if (idx >= 0) {
             room.state.pins[idx] = cleanPin;
           } else if (room.state.pins.length < MAX_PINS_PER_ROOM) {
@@ -1139,6 +1258,15 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'pin:delete': {
+          if (!perms.pins) {
+            denyPermission('You do not have permission to delete map pins.');
+            return;
+          }
+          const targetPin = room.state.pins.find((p) => p.id === msg.pinId);
+          if (targetPin && senderRole !== 'gm' && targetPin.gmOnly) {
+            denyPermission('GM-only pins can only be deleted by the DM.');
+            return;
+          }
           const prevLen = room.state.pins.length;
           room.state.pins = room.state.pins.filter((p) => p.id !== msg.pinId);
           if (room.state.pins.length !== prevLen) {
@@ -1154,8 +1282,13 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'drawing:add': {
+          if (!perms.draw) {
+            denyPermission('You do not have permission to draw on the battlemap.');
+            return;
+          }
           const cleanDrw = sanitizeDrawing(msg.drawing);
           if (!cleanDrw) return;
+          cleanDrw.authorId = client.peerId;
           if (!room.state.drawings.some((d) => d.id === cleanDrw.id)) {
             if (room.state.drawings.length >= MAX_DRAWINGS_PER_ROOM) {
               room.state.drawings.shift();
@@ -1173,14 +1306,21 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'drawing:undo': {
+          if (!perms.draw) {
+            denyPermission('You do not have permission to undo drawings.');
+            return;
+          }
           if (room.state.drawings.length === 0) return;
-          if (msg.authorId) {
+          const targetAuthor = senderRole === 'gm' ? msg.authorId : client.peerId;
+          if (targetAuthor) {
             const idx = [...room.state.drawings]
               .reverse()
-              .findIndex((d) => d.authorId === msg.authorId);
+              .findIndex((d) => d.authorId === targetAuthor);
             if (idx !== -1) {
               const targetIdx = room.state.drawings.length - 1 - idx;
               room.state.drawings.splice(targetIdx, 1);
+            } else {
+              return;
             }
           } else {
             room.state.drawings.pop();
@@ -1199,7 +1339,44 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
           break;
         }
 
+        case 'drawing:erase': {
+          if (!perms.draw && !perms.eraseAny) {
+            denyPermission('You do not have permission to erase drawings.');
+            return;
+          }
+          const ids = Array.isArray(msg.drawingIds)
+            ? msg.drawingIds.filter((id): id is string => typeof id === 'string').slice(0, 120)
+            : [];
+          if (ids.length === 0) return;
+          const idSet = new Set(ids);
+          const canEraseAny = senderRole === 'gm' || perms.eraseAny;
+          const prevLen = room.state.drawings.length;
+          room.state.drawings = room.state.drawings.filter((d) => {
+            if (!idSet.has(d.id)) return true;
+            if (canEraseAny || d.authorId === client.peerId) return false;
+            return true;
+          });
+          if (room.state.drawings.length !== prevLen) {
+            room.state.version += 1;
+            room.state.updatedAt = Date.now();
+            broadcastToRoom(
+              room,
+              {
+                type: 'drawing:replaced',
+                drawings: room.state.drawings,
+                fromPeerId: client.peerId,
+              },
+              client.peerId
+            );
+          }
+          break;
+        }
+
         case 'drawing:clear': {
+          if (senderRole !== 'gm' && !perms.eraseAny) {
+            denyPermission('Only the DM (or players granted full erase) can clear all drawings.');
+            return;
+          }
           room.state.drawings = [];
           room.state.version += 1;
           room.state.updatedAt = Date.now();
@@ -1212,6 +1389,10 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'fog:toggle': {
+          if (!perms.fog) {
+            denyPermission('You do not have permission to control Fog of War.');
+            return;
+          }
           room.state.fogEnabled = Boolean(msg.enabled);
           room.state.version += 1;
           room.state.updatedAt = Date.now();
@@ -1229,6 +1410,10 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'fog:add': {
+          if (!perms.fog) {
+            denyPermission('You do not have permission to paint Fog of War.');
+            return;
+          }
           const cleanShape = sanitizeFogShape(msg.shape);
           if (!cleanShape) return;
           if (!room.state.fogShapes.some((s) => s.id === cleanShape.id)) {
@@ -1253,6 +1438,10 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'fog:clear': {
+          if (!perms.fog) {
+            denyPermission('You do not have permission to reset Fog of War.');
+            return;
+          }
           room.state.fogShapes = [];
           room.state.version += 1;
           room.state.updatedAt = Date.now();
@@ -1270,6 +1459,10 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         }
 
         case 'ping:emit': {
+          if (!perms.ping) {
+            denyPermission('You do not have permission to ping the map.');
+            return;
+          }
           if (!msg.ping) return;
           broadcastToRoom(
             room,

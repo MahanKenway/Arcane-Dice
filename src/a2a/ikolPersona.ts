@@ -100,7 +100,8 @@ export const IKOL_CO_DM_RESPONSE_JSON_SCHEMA = {
         'Set true ONLY when the narrative naturally invites the player to roll a D&D check right now (triggers A2A input-required handoff).',
     },
     checkConfig: {
-      type: ['object', 'null'],
+      type: 'object',
+      description: 'Optional. Include when preparing or suggesting a dice check for the tabletop; omit otherwise.',
       additionalProperties: false,
       properties: {
         checkLabel: { type: 'string' },
@@ -114,7 +115,8 @@ export const IKOL_CO_DM_RESPONSE_JSON_SCHEMA = {
       },
     },
     sceneUpdate: {
-      type: ['object', 'null'],
+      type: 'object',
+      description: 'Optional. Include only when location, sceneTone, activeNpcs, or beat genuinely progresses.',
       additionalProperties: false,
       properties: {
         location: { type: 'string' },
@@ -366,6 +368,28 @@ function sanitizePinCategory(
   return 'lore';
 }
 
+function parseNumericLike(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const cleaned = raw.trim();
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) {
+      const n = Number(cleaned);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return undefined;
+}
+
+function parseBooleanLike(raw: unknown): boolean | undefined {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+  }
+  return undefined;
+}
+
 export function parseIkolModelOutput(rawText: string): IkolStructuredCoDmResponse {
   const cleaned = stripJsonCodeFences(rawText);
   let parsed: Record<string, unknown> | null = null;
@@ -402,14 +426,15 @@ export function parseIkolModelOutput(rawText: string): IkolStructuredCoDmRespons
   }
 
   let checkConfig: PrepareCheckPayload | null = null;
-  if (parsed.checkConfig && typeof parsed.checkConfig === 'object') {
+  if (parsed.checkConfig && typeof parsed.checkConfig === 'object' && !Array.isArray(parsed.checkConfig)) {
     const rawCheck = parsed.checkConfig as Record<string, unknown>;
     const candidate: PrepareCheckPayload = {};
     if (typeof rawCheck.checkLabel === 'string' && rawCheck.checkLabel.trim()) {
       candidate.checkLabel = rawCheck.checkLabel.trim().slice(0, 48);
     }
-    if (typeof rawCheck.dcValue === 'number' && Number.isFinite(rawCheck.dcValue)) {
-      candidate.dcValue = Math.min(35, Math.max(2, Math.round(rawCheck.dcValue)));
+    const dcNum = parseNumericLike(rawCheck.dcValue);
+    if (dcNum !== undefined) {
+      candidate.dcValue = Math.min(35, Math.max(2, Math.round(dcNum)));
       candidate.dcEnabled = true;
     }
     if (
@@ -419,11 +444,13 @@ export function parseIkolModelOutput(rawText: string): IkolStructuredCoDmRespons
     ) {
       candidate.advantageMode = rawCheck.advantageMode;
     }
-    if (typeof rawCheck.modifier === 'number' && Number.isFinite(rawCheck.modifier)) {
-      candidate.modifier = Math.min(25, Math.max(-10, Math.round(rawCheck.modifier)));
+    const modNum = parseNumericLike(rawCheck.modifier);
+    if (modNum !== undefined) {
+      candidate.modifier = Math.min(25, Math.max(-10, Math.round(modNum)));
     }
-    if (typeof rawCheck.isGuidanceActive === 'boolean') {
-      candidate.isGuidanceActive = rawCheck.isGuidanceActive;
+    const guidance = parseBooleanLike(rawCheck.isGuidanceActive);
+    if (guidance !== undefined) {
+      candidate.isGuidanceActive = guidance;
     }
     if (Object.keys(candidate).length > 0) {
       checkConfig = candidate;
@@ -463,9 +490,10 @@ export function parseIkolModelOutput(rawText: string): IkolStructuredCoDmRespons
         .map((c, idx) => {
           const label = typeof c.label === 'string' ? c.label.trim().slice(0, 120) : '';
           if (!label) return null;
+          const dcNumRaw = parseNumericLike(c.dc);
           const dcNum =
-            typeof c.dc === 'number' && Number.isFinite(c.dc)
-              ? Math.min(35, Math.max(2, Math.round(c.dc)))
+            dcNumRaw !== undefined
+              ? Math.min(35, Math.max(2, Math.round(dcNumRaw)))
               : undefined;
           const choice: IkolChoiceOption = {
             id: typeof c.id === 'string' && c.id.trim() ? c.id.trim().slice(0, 32) : `choice_${idx + 1}`,
@@ -500,14 +528,14 @@ export function parseIkolModelOutput(rawText: string): IkolStructuredCoDmRespons
             title,
             category: sanitizePinCategory(h.category),
             notes,
-            gmOnly: typeof h.gmOnly === 'boolean' ? h.gmOnly : false,
+            gmOnly: parseBooleanLike(h.gmOnly) ?? false,
           };
         })
         .filter((h): h is IkolMapHookSuggestion => Boolean(h))
         .slice(0, 2)
     : [];
 
-  const requiresPlayerRoll = Boolean(parsed.requiresPlayerRoll);
+  const requiresPlayerRoll = parseBooleanLike(parsed.requiresPlayerRoll) ?? false;
 
   return {
     replyText: parsed.replyText.trim(),
