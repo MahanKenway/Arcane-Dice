@@ -28,6 +28,7 @@ import {
   parseIkolModelOutput,
   type IkolCoDmMode,
 } from '../src/a2a/ikolPersona';
+import { arcaneCommandKernel } from '../src/agent/commandKernel';
 
 export interface EdgeAiBinding {
   run: (model: string, input: unknown) => Promise<unknown>;
@@ -228,72 +229,6 @@ function extractActionFromMessage(message: A2AMessage): InternalAgentAction {
     };
   }
   return { type: 'get_context' };
-}
-
-function executeDeterministicAction(
-  action: InternalAgentAction,
-  currentSnapshot: DndTableSnapshot | null
-): {
-  summaryText: string;
-  structuredData: Record<string, unknown>;
-} {
-  switch (action.type) {
-    case 'prepare_check':
-      return {
-        summaryText: 'Prepared check configuration ready for tabletop.',
-        structuredData: {
-          action: 'prepare_check',
-          appliedConfig: action.payload,
-          skillMetadata: action.payload.checkLabel ? resolveDndSkill(action.payload.checkLabel) : null,
-          tableSnapshot: currentSnapshot,
-        },
-      };
-    case 'trigger_roll':
-      return {
-        summaryText: 'Dice roll request prepared for Arcane Dice 3D stage.',
-        structuredData: {
-          action: 'trigger_roll',
-          rollParams: action.payload || {},
-          tableSnapshot: currentSnapshot,
-        },
-      };
-    case 'update_scene': {
-      const base = currentSnapshot?.campaignState || createDefaultCampaignState();
-      const updated = mergeCampaignState(base, action.payload);
-      if (edgeCachedSnapshot) {
-        edgeCachedSnapshot = { ...edgeCachedSnapshot, campaignState: updated, updatedAt: updated.updatedAt };
-      }
-      return {
-        summaryText: `Shared scene state updated: ${updated.location} (${updated.sceneTone}).`,
-        structuredData: {
-          action: 'update_scene',
-          campaignState: updated,
-        },
-      };
-    }
-    case 'lookup_srd_rule': {
-      const entries = lookupSrdRules(action.payload.query);
-      return {
-        summaryText: entries.map((e) => `${e.title}: ${e.summaryEn}`).join('\n'),
-        structuredData: {
-          query: action.payload.query,
-          matchedSkill: resolveDndSkill(action.payload.query),
-          matches: entries,
-        },
-      };
-    }
-    case 'get_context':
-    default:
-      return {
-        summaryText: currentSnapshot
-          ? `Tabletop ready: ${currentSnapshot.checkLabel} (${currentSnapshot.dcEnabled ? `DC ${currentSnapshot.dcValue}` : 'Free Roll'}), active die ${currentSnapshot.activeDice}.`
-          : 'Arcane Dice & Arcane Table Actors are online at Cloudflare Edge.',
-        structuredData: {
-          provider: 'arcane-dice-edge-a2a',
-          tableSnapshot: currentSnapshot,
-        },
-      };
-  }
 }
 
 async function generateWithGeminiRest(params: {
@@ -619,7 +554,27 @@ export async function handleEdgeA2ARequest(
         const taskId = message.taskId || crypto.randomUUID();
         const contextId = message.contextId || crypto.randomUUID();
         const action = extractActionFromMessage(message);
-        const { summaryText, structuredData } = executeDeterministicAction(action, latestSnapshot);
+        const execution = arcaneCommandKernel.execute(action, latestSnapshot, {
+          source: 'a2a',
+          actorId: typeof message.metadata?.actorId === 'string' ? message.metadata.actorId : undefined,
+          scope: 'agent',
+          requestId: taskId,
+        });
+        if (!execution.ok) {
+          throw new Error(`${execution.code}: ${execution.message}`);
+        }
+        const { summaryText, structuredData } = execution;
+        if (action.type === 'update_scene' && execution.stateChanged && latestSnapshot) {
+          const campaignState = structuredData.campaignState;
+          if (campaignState && typeof campaignState === 'object') {
+            latestSnapshot = {
+              ...latestSnapshot,
+              campaignState: campaignState as DndTableSnapshot['campaignState'],
+              updatedAt: String((campaignState as { updatedAt?: string }).updatedAt || latestSnapshot.updatedAt),
+            };
+            edgeCachedSnapshot = latestSnapshot;
+          }
+        }
         const responseMessage: A2AMessage = {
           messageId: crypto.randomUUID(),
           contextId,
@@ -633,7 +588,11 @@ export async function handleEdgeA2ARequest(
         task = {
           id: taskId,
           contextId,
-          status: { state: 'completed', message: responseMessage, timestamp: new Date().toISOString() },
+          status: {
+            state: execution.requiresInput ? 'input-required' : 'completed',
+            message: responseMessage,
+            timestamp: new Date().toISOString(),
+          },
           artifacts: [
             {
               artifactId: `artifact_${taskId}`,
@@ -697,7 +656,27 @@ export async function handleEdgeA2ARequest(
             );
           } else {
             const action = extractActionFromMessage(message);
-            const { summaryText, structuredData } = executeDeterministicAction(action, latestSnapshot);
+            const execution = arcaneCommandKernel.execute(action, latestSnapshot, {
+              source: 'a2a',
+              actorId: typeof message.metadata?.actorId === 'string' ? message.metadata.actorId : undefined,
+              scope: 'agent',
+              requestId: prelimTaskId,
+            });
+            if (!execution.ok) {
+              throw new Error(`${execution.code}: ${execution.message}`);
+            }
+            const { summaryText, structuredData } = execution;
+            if (action.type === 'update_scene' && execution.stateChanged && latestSnapshot) {
+              const campaignState = structuredData.campaignState;
+              if (campaignState && typeof campaignState === 'object') {
+                latestSnapshot = {
+                  ...latestSnapshot,
+                  campaignState: campaignState as DndTableSnapshot['campaignState'],
+                  updatedAt: String((campaignState as { updatedAt?: string }).updatedAt || latestSnapshot.updatedAt),
+                };
+                edgeCachedSnapshot = latestSnapshot;
+              }
+            }
             const responseMessage: A2AMessage = {
               messageId: crypto.randomUUID(),
               contextId: prelimContextId,
@@ -711,7 +690,11 @@ export async function handleEdgeA2ARequest(
             completedTask = {
               id: prelimTaskId,
               contextId: prelimContextId,
-              status: { state: 'completed', message: responseMessage, timestamp: new Date().toISOString() },
+              status: {
+                state: execution.requiresInput ? 'input-required' : 'completed',
+                message: responseMessage,
+                timestamp: new Date().toISOString(),
+              },
               artifacts: [
                 {
                   artifactId: `artifact_${prelimTaskId}`,
