@@ -1,3 +1,5 @@
+export const IKOL_CO_PLAYER_PEER_ID = '__ikol__';
+
 export type TableToolMode =
   | 'select'
   | 'pan'
@@ -7,6 +9,7 @@ export type TableToolMode =
   | 'draw'
   | 'eraser'
   | 'fog'
+  | 'wall'
   | 'ping';
 
 export interface PlayerTablePermissions {
@@ -56,6 +59,38 @@ export interface TokenCrop {
   height: number;
 }
 
+export interface TableTokenSpellSlot {
+  level: number;
+  current: number;
+  max: number;
+}
+
+export interface TableTokenAttack {
+  id: string;
+  name: string;
+  bonus: number;
+  damage: string;
+}
+
+export interface TableTokenStats5e {
+  str: number;
+  dex: number;
+  con: number;
+  int: number;
+  wis: number;
+  cha: number;
+  speedFt: number;
+  initBonus: number;
+  profBonus: number;
+  spellSlots: TableTokenSpellSlot[];
+  deathSaves: {
+    successes: number;
+    failures: number;
+  };
+  skills: string[];
+  attacks: TableTokenAttack[];
+}
+
 export interface TableToken {
   id: string;
   name: string;
@@ -78,6 +113,73 @@ export interface TableToken {
   locked: boolean;
   hiddenFromPlayers: boolean;
   ownerPeerId?: string;
+  visionRangeFt?: number;
+  stats5e?: TableTokenStats5e;
+}
+
+export interface TableCombatEntry {
+  id: string;
+  tokenId: string;
+  initiative: number;
+  dexMod: number;
+  actionUsed: boolean;
+  bonusUsed: boolean;
+  reactionUsed: boolean;
+  note?: string;
+}
+
+export interface TableCombatState {
+  active: boolean;
+  round: number;
+  currentTurnIndex: number;
+  lockOutOfTurn: boolean;
+  entries: TableCombatEntry[];
+}
+
+export interface TableMapProp {
+  id: string;
+  name: string;
+  imageUrl: string;
+  model3dId?: string;
+  model3dUrl?: string;
+  elevationFt?: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  opacity: number;
+  locked: boolean;
+  hiddenFromPlayers: boolean;
+}
+
+export type WallSegmentKind = 'wall' | 'door' | 'window';
+
+export interface TableWallSegment {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  kind: WallSegmentKind;
+  open: boolean;
+  color?: string;
+}
+
+export type TableSoundscapeMood =
+  | 'silence'
+  | 'tavern'
+  | 'rain'
+  | 'dungeon'
+  | 'combat'
+  | 'arcane';
+
+export interface TableSoundscapeState {
+  mood: TableSoundscapeMood;
+  playing: boolean;
+  volume: number;
+  updatedBy: string;
+  updatedAt: number;
 }
 
 export interface TablePin {
@@ -195,10 +297,15 @@ export interface TableRoomState {
   updatedAt: number;
   map: TableMapConfig;
   tokens: TableToken[];
+  props: TableMapProp[];
   pins: TablePin[];
   drawings: TableDrawing[];
+  walls: TableWallSegment[];
   fogEnabled: boolean;
+  dynamicVision: boolean;
   fogShapes: TableFogShape[];
+  combat: TableCombatState;
+  soundscape: TableSoundscapeState;
   recentRolls: TableSharedRoll[];
   playerPermissions: Record<string, PlayerTablePermissions>;
 }
@@ -236,6 +343,16 @@ export type TableWsClientMessage =
       tokenId: string;
     }
   | {
+      type: 'prop:upsert';
+      roomId: string;
+      prop: TableMapProp;
+    }
+  | {
+      type: 'prop:delete';
+      roomId: string;
+      propId: string;
+    }
+  | {
       type: 'pin:upsert';
       roomId: string;
       pin: TablePin;
@@ -265,6 +382,20 @@ export type TableWsClientMessage =
       roomId: string;
     }
   | {
+      type: 'wall:upsert';
+      roomId: string;
+      wall: TableWallSegment;
+    }
+  | {
+      type: 'wall:delete';
+      roomId: string;
+      wallId: string;
+    }
+  | {
+      type: 'wall:clear';
+      roomId: string;
+    }
+  | {
       type: 'permissions:set';
       roomId: string;
       targetPeerId: string;
@@ -276,6 +407,11 @@ export type TableWsClientMessage =
       enabled: boolean;
     }
   | {
+      type: 'vision:toggle';
+      roomId: string;
+      enabled: boolean;
+    }
+  | {
       type: 'fog:add';
       roomId: string;
       shape: TableFogShape;
@@ -283,6 +419,16 @@ export type TableWsClientMessage =
   | {
       type: 'fog:clear';
       roomId: string;
+    }
+  | {
+      type: 'combat:update';
+      roomId: string;
+      combat: TableCombatState;
+    }
+  | {
+      type: 'soundscape:update';
+      roomId: string;
+      soundscape: TableSoundscapeState;
     }
   | {
       type: 'ping:emit';
@@ -392,6 +538,18 @@ export type TableWsServerMessage =
       seq?: number;
     }
   | {
+      type: 'prop:upserted';
+      prop: TableMapProp;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'prop:deleted';
+      propId: string;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
       type: 'pin:upserted';
       pin: TablePin;
       fromPeerId: string;
@@ -416,6 +574,23 @@ export type TableWsServerMessage =
       seq?: number;
     }
   | {
+      type: 'wall:upserted';
+      wall: TableWallSegment;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'wall:deleted';
+      wallId: string;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'wall:cleared';
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
       type: 'permissions:updated';
       playerPermissions: Record<string, PlayerTablePermissions>;
       fromPeerId: string;
@@ -425,6 +600,24 @@ export type TableWsServerMessage =
       type: 'fog:updated';
       fogEnabled: boolean;
       fogShapes: TableFogShape[];
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'vision:toggled';
+      dynamicVision: boolean;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'combat:updated';
+      combat: TableCombatState;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'soundscape:updated';
+      soundscape: TableSoundscapeState;
       fromPeerId: string;
       seq?: number;
     }

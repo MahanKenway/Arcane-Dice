@@ -10,12 +10,15 @@ import {
   Compass,
   Copy,
   CrownSimple,
+  Cube,
   Cursor,
   DiceFive,
+  DoorOpen,
   DownloadSimple,
   Eraser,
   Eye,
   EyeSlash,
+  Feather,
   HandGrabbing,
   Heart,
   Images,
@@ -29,17 +32,23 @@ import {
   MapTrifold,
   Microphone,
   MicrophoneSlash,
+  MusicNotes,
+  Pause,
   PencilSimple,
   PhoneDisconnect,
+  Play,
   Plus,
   Ruler,
   ShieldCheck,
   SidebarSimple,
   SignIn,
+  SpeakerSimpleHigh,
+  SpeakerSimpleSlash,
   Trash,
   UploadSimple,
   UserPlus,
   UsersThree,
+  Wall,
   X,
 } from '@phosphor-icons/react';
 import { cn } from '../utils';
@@ -50,7 +59,16 @@ import ArcaneTableCanvas, {
   type CanvasSnapOverride,
   type TableBackdropSnapshot,
 } from './ArcaneTableCanvas';
+import ArcaneTable3DCanvas from './ArcaneTable3DCanvas';
+import InitiativeTrackerBar from './InitiativeTrackerBar';
+import TokenSheet5eSection from './TokenSheet5eSection';
 import LiquidGlassSurface, { LiquidGlassBackdropProvider } from './LiquidGlassSurface';
+import {
+  getPropBlueprintImageUrl,
+  MODEL_3D_CATALOG,
+  type Model3DCatalogItem,
+  type Model3DCategory,
+} from '../table/models3dCatalog';
 import {
   createStarterTokenFromPreset,
   createUid,
@@ -61,18 +79,23 @@ import {
   STARTER_TOKEN_PRESETS,
   type StarterTokenPreset,
 } from '../table/presets';
-import type {
-  DrawingToolKind,
-  FogBrushMode,
-  PinCategory,
-  TablePin,
-  TablePingEvent,
-  TableSharedRoll,
-  TableToken,
-  TableToolMode,
-  TokenCrop,
-  TokenShape,
-  VoiceChannelId,
+import {
+  IKOL_CO_PLAYER_PEER_ID,
+  type DrawingToolKind,
+  type FogBrushMode,
+  type PinCategory,
+  type TableCombatState,
+  type TableMapProp,
+  type TablePin,
+  type TablePingEvent,
+  type TableSharedRoll,
+  type TableSoundscapeMood,
+  type TableToken,
+  type TableToolMode,
+  type TokenCrop,
+  type TokenShape,
+  type VoiceChannelId,
+  type WallSegmentKind,
 } from '../table/types';
 import {
   getDmTokenForRoom,
@@ -85,10 +108,18 @@ import {
 } from '../table/useTableSync';
 import { normalizePartyCode, resolveEffectivePermissions } from '../table/validation';
 import { useWebRTCVoice } from '../table/useWebRTCVoice';
-import { VOICE_SOUNDBOARD_CUES } from '../table/voiceAudioEngine';
+import {
+  AMBIENT_MOOD_PRESETS,
+  SyncedAmbientEngine,
+  VOICE_SOUNDBOARD_CUES,
+} from '../table/voiceAudioEngine';
 import PartyInvitePanel from './PartyInvitePanel';
 import VoiceStudioPanel from './VoiceStudioPanel';
-import type { IkolCanvasContextSummary, IkolMapHookSuggestion } from '../a2a/dndSchema';
+import type {
+  IkolCanvasContextSummary,
+  IkolCoDmMode,
+  IkolMapHookSuggestion,
+} from '../a2a/dndSchema';
 
 interface ArcaneTableStudioProps {
   isActive: boolean;
@@ -98,6 +129,7 @@ interface ArcaneTableStudioProps {
   onCanvasContextChange?: (ctx: IkolCanvasContextSummary) => void;
   pendingIkolPin?: IkolMapHookSuggestion | null;
   onConsumePendingIkolPin?: () => void;
+  onAskIkolTurn?: (payload: { query: string; mode: IkolCoDmMode }) => void;
 }
 
 interface CustomTokenDraft {
@@ -143,6 +175,7 @@ export default function ArcaneTableStudio({
   onCanvasContextChange,
   pendingIkolPin,
   onConsumePendingIkolPin,
+  onAskIkolTurn,
 }: ArcaneTableStudioProps) {
   const canvasRef = useRef<ArcaneTableCanvasHandle | null>(null);
   const fieldPrefix = useId();
@@ -163,6 +196,8 @@ export default function ArcaneTableStudio({
     return loaded.name === 'Dungeon Master' ? '' : loaded.name;
   });
 
+  const [viewDimension, setViewDimension] = useState<'2d' | '3d'>('2d');
+  const [model3dCategory, setModel3dCategory] = useState<'all' | Model3DCategory>('all');
   const [toolMode, setToolMode] = useState<TableToolMode>('select');
   const [snapOverride, setSnapOverride] = useState<CanvasSnapOverride>('room');
   const [drawingKind, setDrawingKind] = useState<DrawingToolKind>('brush');
@@ -171,11 +206,15 @@ export default function ArcaneTableStudio({
   const [eraserSize, setEraserSize] = useState<number>(28);
   const [fogBrushMode, setFogBrushMode] = useState<FogBrushMode>('reveal');
   const [fogBrushSize, setFogBrushSize] = useState<number>(110);
+  const [wallKind, setWallKind] = useState<WallSegmentKind>('wall');
+  const [localAmbientMuted, setLocalAmbientMuted] = useState<boolean>(false);
   const [isGmView, setIsGmView] = useState<boolean>(() => profile.role === 'gm');
   const [tableNotice, setTableNotice] = useState<string | null>(null);
 
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+  const [selectedPropId, setSelectedPropId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [tokenInspectorTab, setTokenInspectorTab] = useState<'vitals' | 'sheet'>('vitals');
   const [hpCurrentDraft, setHpCurrentDraft] = useState<string>('');
   const [hpMaxDraft, setHpMaxDraft] = useState<string>('');
   const [hpStepInput, setHpStepInput] = useState<string>('5');
@@ -234,6 +273,8 @@ export default function ArcaneTableStudio({
     voiceChannel: 'main-hall',
   });
 
+  const ambientEngineRef = useRef<SyncedAmbientEngine | null>(null);
+
   useEffect(() => {
     return () => {
       if (soundboardBannerTimerRef.current !== null) {
@@ -241,12 +282,15 @@ export default function ArcaneTableStudio({
       }
       pingTimersRef.current.forEach((t) => clearTimeout(t));
       pingTimersRef.current.clear();
+      ambientEngineRef.current?.dispose();
+      ambientEngineRef.current = null;
     };
   }, []);
 
   // Clear selection when switching rooms so stale inspector overlays don't linger
   useEffect(() => {
     setSelectedTokenId(null);
+    setSelectedPropId(null);
     setSelectedPinId(null);
   }, [roomId]);
 
@@ -332,8 +376,9 @@ export default function ArcaneTableStudio({
       !isGm
     ) {
       setToolMode('select');
-    } else if (toolMode === 'fog' && !effectivePermissions.fog) setToolMode('select');
-    else if (toolMode === 'ping' && !effectivePermissions.ping) setToolMode('select');
+    } else if ((toolMode === 'fog' || toolMode === 'wall') && !effectivePermissions.fog) {
+      setToolMode('select');
+    } else if (toolMode === 'ping' && !effectivePermissions.ping) setToolMode('select');
   }, [toolMode, effectivePermissions, isGm]);
 
   const voice = useWebRTCVoice({
@@ -398,7 +443,34 @@ export default function ArcaneTableStudio({
     sync.broadcastRoll(shared);
   }, [latestDiceRoll, profile.name, profile.color, sync.broadcastRoll]);
 
-  // Report compact battlemap context (map, visible tokens, pins) to Ikol Co-DM
+  // Synchronize ambient party soundscape locally across all clients
+  useEffect(() => {
+    if (!ambientEngineRef.current) {
+      ambientEngineRef.current = new SyncedAmbientEngine();
+    }
+    ambientEngineRef.current.sync({
+      mood: sync.roomState.soundscape.mood,
+      playing: sync.roomState.soundscape.playing,
+      volume: sync.roomState.soundscape.volume,
+      localMuted: localAmbientMuted || !soundEnabled,
+    });
+  }, [
+    sync.roomState.soundscape.mood,
+    sync.roomState.soundscape.playing,
+    sync.roomState.soundscape.volume,
+    localAmbientMuted,
+    soundEnabled,
+  ]);
+
+  useEffect(() => {
+    const unlock = () => {
+      ambientEngineRef.current?.unlock();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    return () => window.removeEventListener('pointerdown', unlock);
+  }, []);
+
+  // Report compact battlemap + turn-based combat context to Ikol Co-DM
   useEffect(() => {
     if (!onCanvasContextChange) return;
     const visibleTokens = sync.roomState.tokens
@@ -419,18 +491,52 @@ export default function ArcaneTableStudio({
         category: p.category,
         notes: p.notes,
       }));
+    const activeEntry =
+      sync.roomState.combat.active && sync.roomState.combat.entries.length > 0
+        ? sync.roomState.combat.entries[
+            Math.max(
+              0,
+              Math.min(
+                sync.roomState.combat.currentTurnIndex,
+                sync.roomState.combat.entries.length - 1
+              )
+            )
+          ]
+        : null;
+    const activeToken = activeEntry
+      ? sync.roomState.tokens.find((t) => t.id === activeEntry.tokenId)
+      : undefined;
+    const activeOwnerLabel = activeToken?.ownerPeerId
+      ? activeToken.ownerPeerId === IKOL_CO_PLAYER_PEER_ID
+        ? 'Ikol AI'
+        : sync.participants.find((p) => p.peerId === activeToken.ownerPeerId)?.name || 'Player'
+      : 'DM';
+
     onCanvasContextChange({
       mapName: sync.roomState.map.name,
       tokenCount: sync.roomState.tokens.length,
       pinCount: sync.roomState.pins.length,
       visibleTokens,
       visiblePins,
+      combat: sync.roomState.combat.active
+        ? {
+            active: true,
+            round: sync.roomState.combat.round,
+            activeTokenName: activeToken?.name,
+            activeOwnerLabel,
+            turnOrder: sync.roomState.combat.entries
+              .map((e) => sync.roomState.tokens.find((t) => t.id === e.tokenId)?.name)
+              .filter((n): n is string => Boolean(n)),
+          }
+        : undefined,
     });
   }, [
     onCanvasContextChange,
     sync.roomState.map.name,
     sync.roomState.tokens,
     sync.roomState.pins,
+    sync.roomState.combat,
+    sync.participants,
   ]);
 
   // Materialize map pins spawned directly by Ikol Co-DM into the active Canvas room
@@ -515,6 +621,12 @@ export default function ArcaneTableStudio({
     setHpMaxDraft(String(selectedToken.hpMax));
   }, [selectedToken?.id, selectedToken?.hpCurrent, selectedToken?.hpMax]);
 
+  const selectedProp = useMemo(() => {
+    const prop = sync.roomState.props.find((p) => p.id === selectedPropId) || null;
+    if (!prop || (prop.hiddenFromPlayers && !effectiveIsGmView)) return null;
+    return prop;
+  }, [sync.roomState.props, selectedPropId, effectiveIsGmView]);
+
   const selectedPin = useMemo(() => {
     const pin = sync.roomState.pins.find((p) => p.id === selectedPinId) || null;
     if (!pin || (pin.gmOnly && !effectiveIsGmView)) return null;
@@ -573,6 +685,16 @@ export default function ArcaneTableStudio({
           e.preventDefault();
           sync.deleteToken(selectedToken.id);
           setSelectedTokenId(null);
+          return;
+        }
+        if (
+          selectedProp &&
+          !selectedProp.locked &&
+          (isGm || effectivePermissions.manageTokens || effectivePermissions.map)
+        ) {
+          e.preventDefault();
+          sync.deleteProp(selectedProp.id);
+          setSelectedPropId(null);
           return;
         }
         if (
@@ -641,10 +763,12 @@ export default function ArcaneTableStudio({
       ) {
         setToolMode('eraser');
       } else if (key === 'f' && effectivePermissions.fog) setToolMode('fog');
+      else if (key === 'l' && effectivePermissions.fog) setToolMode('wall');
       else if (key === 'q' && effectivePermissions.ping) setToolMode('ping');
       else if (key === 'escape') {
         setToolMode('select');
         setSelectedTokenId(null);
+        setSelectedPropId(null);
         setSelectedPinId(null);
       }
     };
@@ -675,21 +799,37 @@ export default function ArcaneTableStudio({
     voice.pttKey,
     voice.setPttHeld,
     selectedToken,
+    selectedProp,
     selectedPin,
     sync.moveToken,
     sync.deleteToken,
+    sync.deleteProp,
     sync.deletePin,
     sync.undoDrawing,
   ]);
 
   const handleSelectToken = useCallback((tokenId: string | null) => {
     setSelectedTokenId(tokenId);
-    if (tokenId) setSelectedPinId(null);
+    if (tokenId) {
+      setSelectedPropId(null);
+      setSelectedPinId(null);
+    }
+  }, []);
+
+  const handleSelectProp = useCallback((propId: string | null) => {
+    setSelectedPropId(propId);
+    if (propId) {
+      setSelectedTokenId(null);
+      setSelectedPinId(null);
+    }
   }, []);
 
   const handleSelectPin = useCallback((pinId: string | null) => {
     setSelectedPinId(pinId);
-    if (pinId) setSelectedTokenId(null);
+    if (pinId) {
+      setSelectedTokenId(null);
+      setSelectedPropId(null);
+    }
   }, []);
 
   const buildTokenFromArmedSource = (x: number, y: number): TableToken => {
@@ -858,37 +998,92 @@ export default function ArcaneTableStudio({
         0.86,
         sync.apiHttpOrigin
       );
-      const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'Map Prop';
-      const propToken: TableToken = {
-        id: createUid('tok'),
+      const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 32) || 'Map Prop';
+      const targetMaxDim = 260;
+      const ratio =
+        processed.width > 0 && processed.height > 0 ? processed.width / processed.height : 1;
+      const width = ratio >= 1 ? targetMaxDim : Math.max(80, Math.round(targetMaxDim * ratio));
+      const height =
+        ratio >= 1 ? Math.max(80, Math.round(targetMaxDim / ratio)) : targetMaxDim;
+      const prop: TableMapProp = {
+        id: createUid('prop'),
         name: cleanName,
+        imageUrl: processed.imageUrl,
         x: Math.round((sync.roomState.map.width || 1200) / 2),
         y: Math.round((sync.roomState.map.height || 800) / 2),
-        sizeUnits: 3,
+        width,
+        height,
         rotation: 0,
-        shape: 'square',
-        imageUrl: processed.imageUrl,
-        borderColor: '#e5c17b',
-        hpCurrent: 50,
-        hpMax: 50,
-        ac: 10,
-        elevationFt: 0,
-        auraRadiusFt: 0,
-        auraColor: 'rgba(223, 192, 136, 0.16)',
-        conditions: [],
+        opacity: 1,
         locked: false,
         hiddenFromPlayers: false,
-        ownerPeerId: profile.peerId,
       };
-      sync.upsertToken(propToken);
-      setSelectedTokenId(propToken.id);
+      sync.upsertProp(prop);
+      setSelectedPropId(prop.id);
+      setSelectedTokenId(null);
       setSelectedPinId(null);
-      canvasRef.current?.focusPoint(propToken.x, propToken.y);
+      canvasRef.current?.focusPoint(prop.x, prop.y);
       soundFx.click(soundEnabled);
     } catch (err) {
-      setUploadNotice(err instanceof Error ? err.message : 'Failed to place map image.');
+      setUploadNotice(err instanceof Error ? err.message : 'Failed to place map prop image.');
     }
   };
+
+  const handleSpawn3DProp = (item: Model3DCatalogItem) => {
+    const grid = Math.max(24, sync.roomState.map.gridSizePx || 70);
+    const cx = Math.round((sync.roomState.map.width || 1200) / 2);
+    const cy = Math.round((sync.roomState.map.height || 800) / 2);
+    const existingNearby = sync.roomState.props.filter(
+      (p) => Math.hypot(p.x - cx, p.y - cy) < grid * 2.5
+    ).length;
+    const spreadOffset = (existingNearby % 5) * Math.round(grid * 0.45);
+    const prop: TableMapProp = {
+      id: createUid('prop'),
+      name: item.name,
+      imageUrl: getPropBlueprintImageUrl(item),
+      model3dId: item.id,
+      model3dUrl: item.modelUrl,
+      elevationFt: 0,
+      x: cx + spreadOffset - Math.round(grid * 0.5),
+      y: cy + ((existingNearby % 3) - 1) * Math.round(grid * 0.4),
+      width: Math.max(28, Math.round(grid * item.squaresW)),
+      height: Math.max(28, Math.round(grid * item.squaresH)),
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hiddenFromPlayers: false,
+    };
+    sync.upsertProp(prop);
+    setSelectedPropId(prop.id);
+    setSelectedTokenId(null);
+    setSelectedPinId(null);
+    setViewDimension('3d');
+    setTimeout(() => canvasRef.current?.focusPoint(prop.x, prop.y), 90);
+    soundFx.click(soundEnabled);
+  };
+
+  const handleAskIkolTurnFromBar = useCallback(
+    (payload: { token: TableToken; combat: TableCombatState; orderedNames: string[] }) => {
+      if (!onAskIkolTurn) return;
+      const { token, combat, orderedNames } = payload;
+      const statsText = token.stats5e
+        ? `STR ${token.stats5e.str}, DEX ${token.stats5e.dex}, CON ${token.stats5e.con}, INT ${token.stats5e.int}, WIS ${token.stats5e.wis}, CHA ${token.stats5e.cha}, Speed ${token.stats5e.speedFt}ft${
+            token.stats5e.attacks.length > 0
+              ? `, Attacks: ${token.stats5e.attacks
+                  .map((a) => `${a.name} (${a.bonus >= 0 ? `+${a.bonus}` : a.bonus}, ${a.damage})`)
+                  .join(' / ')}`
+              : ''
+          }`
+        : '';
+      const condText =
+        token.conditions.length > 0 ? ` · Conditions: ${token.conditions.join(', ')}` : '';
+      const query = `نوبت شخصیت «${token.name}» است که الان تحت کنترل تو (Ikol AI) در حالت نوبتی بازی قرار دارد. وضعیت فعلی: راند ${combat.round}، HP ${token.hpCurrent}/${token.hpMax}، AC ${token.ac}${condText}${
+        statsText ? `، آمار ۵e: ${statsText}` : ''
+      }. ترتیب نوبت میز: ${orderedNames.join(' → ')}. به‌عنوان همراه و هم‌بازی هوشمندانه‌ی گروه، یک تصمیم تاکتیکی و داستانی کوتاه برای نوبت این کاراکتر پیشنهاد بده و اگر نیاز به چک یا حمله هست تاس دقیقش را آماده کن تا روی میز اجرا کنیم.`;
+      onAskIkolTurn({ query, mode: 'story_continue' });
+    },
+    [onAskIkolTurn]
+  );
 
   const handleExportRoomSnapshot = () => {
     try {
@@ -1086,6 +1281,13 @@ export default function ArcaneTableStudio({
       allowed: effectivePermissions.fog,
     },
     {
+      id: 'wall',
+      label: 'Walls & Doors',
+      shortcut: 'L',
+      icon: <Wall weight="duotone" className="w-4 h-4" />,
+      allowed: effectivePermissions.fog,
+    },
+    {
       id: 'ping',
       label: 'Ping',
       shortcut: 'Q',
@@ -1096,45 +1298,117 @@ export default function ArcaneTableStudio({
   const visibleToolButtons = toolButtons.filter((t) => t.allowed);
 
   return (
-    <LiquidGlassBackdropProvider snapshot={backdropSnapshot}>
+    <LiquidGlassBackdropProvider
+      snapshot={backdropSnapshot}
+      disableWebgl={viewDimension === '3d'}
+    >
       <div className="relative w-full h-[calc(100dvh-64px)] overflow-hidden bg-[#07060d] select-none">
-        {/* Konva 7-Layer Tactical VTT Canvas */}
-        <ArcaneTableCanvas
-          canvasRef={canvasRef}
-          isActive={isActive}
-          roomState={sync.roomState}
-          toolMode={toolMode}
-          snapOverride={snapOverride}
-          drawingKind={drawingKind}
-          drawingColor={drawingColor}
-          drawingStrokeWidth={drawingStrokeWidth}
-          eraserSize={eraserSize}
-          fogBrushMode={fogBrushMode}
-          fogBrushSize={fogBrushSize}
+        {viewDimension === '3d' ? (
+          <ArcaneTable3DCanvas
+            canvasRef={canvasRef}
+            isActive={isActive}
+            roomState={sync.roomState}
+            toolMode={toolMode}
+            snapOverride={snapOverride}
+            isGmView={effectiveIsGmView}
+            permissions={effectivePermissions}
+            localPeerId={profile.peerId}
+            localPeerName={profile.name}
+            localPeerColor={profile.color}
+            selectedTokenId={selectedTokenId}
+            selectedPropId={selectedPropId}
+            selectedPinId={selectedPinId}
+            activePings={activePings}
+            participants={voice.effectiveVoiceParticipants}
+            remoteCursors={sync.remoteCursors}
+            drawerOpen={drawerOpen}
+            voiceJoined={voice.voiceJoined}
+            onSelectToken={handleSelectToken}
+            onSelectProp={handleSelectProp}
+            onSelectPin={handleSelectPin}
+            onPlaceTokenAt={handlePlaceTokenAt}
+            onPlacePinAt={handlePlacePinAt}
+            onMoveToken={sync.moveToken}
+            onUpsertProp={sync.upsertProp}
+            onMovePin={sync.upsertPin}
+            onUpsertWall={sync.upsertWall}
+            onEmitPing={sync.emitPing}
+            onEmitCursor={sync.emitCursor}
+            onZoomChange={setZoomPercent}
+            onCursorCoordsChange={setCursorCoords}
+          />
+        ) : (
+          <ArcaneTableCanvas
+            canvasRef={canvasRef}
+            isActive={isActive}
+            roomState={sync.roomState}
+            toolMode={toolMode}
+            snapOverride={snapOverride}
+            drawingKind={drawingKind}
+            drawingColor={drawingColor}
+            drawingStrokeWidth={drawingStrokeWidth}
+            eraserSize={eraserSize}
+            fogBrushMode={fogBrushMode}
+            fogBrushSize={fogBrushSize}
+            wallKind={wallKind}
+            isGmView={effectiveIsGmView}
+            permissions={effectivePermissions}
+            localPeerId={profile.peerId}
+            localPeerName={profile.name}
+            localPeerColor={profile.color}
+            selectedTokenId={selectedTokenId}
+            selectedPropId={selectedPropId}
+            selectedPinId={selectedPinId}
+            activePings={activePings}
+            participants={voice.effectiveVoiceParticipants}
+            remoteCursors={sync.remoteCursors}
+            onSelectToken={handleSelectToken}
+            onSelectProp={handleSelectProp}
+            onSelectPin={handleSelectPin}
+            onPlaceTokenAt={handlePlaceTokenAt}
+            onPlacePinAt={handlePlacePinAt}
+            onMoveToken={sync.moveToken}
+            onUpsertProp={sync.upsertProp}
+            onMovePin={sync.upsertPin}
+            onAddDrawing={sync.addDrawing}
+            onEraseDrawings={sync.eraseDrawings}
+            onAddFogShape={sync.addFogShape}
+            onUpsertWall={sync.upsertWall}
+            onDeleteWall={sync.deleteWall}
+            onEmitPing={sync.emitPing}
+            onEmitCursor={sync.emitCursor}
+            onZoomChange={setZoomPercent}
+            onCursorCoordsChange={setCursorCoords}
+            onBackdropSnapshot={handleBackdropSnapshot}
+          />
+        )}
+
+        {/* Turn-Based Mode & Initiative Tracker Bar */}
+        <InitiativeTrackerBar
+          combat={sync.roomState.combat}
+          tokens={sync.roomState.tokens}
+          selectedTokenId={selectedTokenId}
+          isGm={isGm}
           isGmView={effectiveIsGmView}
-          permissions={effectivePermissions}
           localPeerId={profile.peerId}
           localPeerName={profile.name}
           localPeerColor={profile.color}
-          selectedTokenId={selectedTokenId}
-          selectedPinId={selectedPinId}
-          activePings={activePings}
-          participants={voice.effectiveVoiceParticipants}
-          remoteCursors={sync.remoteCursors}
-          onSelectToken={handleSelectToken}
-          onSelectPin={handleSelectPin}
-          onPlaceTokenAt={handlePlaceTokenAt}
-          onPlacePinAt={handlePlacePinAt}
-          onMoveToken={sync.moveToken}
-          onMovePin={sync.upsertPin}
-          onAddDrawing={sync.addDrawing}
-          onEraseDrawings={sync.eraseDrawings}
-          onAddFogShape={sync.addFogShape}
-          onEmitPing={sync.emitPing}
-          onEmitCursor={sync.emitCursor}
-          onZoomChange={setZoomPercent}
-          onCursorCoordsChange={setCursorCoords}
-          onBackdropSnapshot={handleBackdropSnapshot}
+          soundEnabled={soundEnabled}
+          assignablePlayers={assignablePlayers}
+          drawerOpen={drawerOpen}
+          onUpdateCombat={sync.updateCombat}
+          onUpdateTokenOwner={(tokenId, ownerPeerId) => {
+            const target = sync.roomState.tokens.find((t) => t.id === tokenId);
+            if (target) {
+              sync.upsertToken({ ...target, ownerPeerId });
+            }
+          }}
+          onSelectAndFocusToken={(tok) => {
+            handleSelectToken(tok.id);
+            canvasRef.current?.focusPoint(tok.x, tok.y);
+          }}
+          onBroadcastRoll={sync.broadcastRoll}
+          onAskIkolTurn={handleAskIkolTurnFromBar}
         />
 
         {/* Compact Active Voice Strip (dashersw/liquid-glass-js WebGL Surface) */}
@@ -1142,7 +1416,7 @@ export default function ArcaneTableStudio({
           <LiquidGlassSurface
             borderRadius={8}
             tintOpacity={0.38}
-            className="hidden sm:flex absolute top-3 start-1/2 -translate-x-1/2 z-20 px-3 py-1.5 items-center gap-2.5 text-xs"
+            className="hidden sm:flex absolute bottom-14 end-4 z-20 px-3 py-1.5 items-center gap-2.5 text-xs"
           >
             <span className="font-mono text-[11px] text-emerald-300 whitespace-nowrap">
               {voice.isSpeaking ? 'Speaking' : voice.rawMuted ? 'Muted' : 'Voice Live'}
@@ -1329,6 +1603,15 @@ export default function ArcaneTableStudio({
                 type="button"
                 onClick={() => {
                   soundFx.click(soundEnabled);
+                  if (
+                    viewDimension === '3d' &&
+                    (tool.id === 'draw' ||
+                      tool.id === 'eraser' ||
+                      tool.id === 'fog' ||
+                      tool.id === 'wall')
+                  ) {
+                    setViewDimension('2d');
+                  }
                   setToolMode(tool.id);
                   if (tool.id === 'fog' && !sync.roomState.fogEnabled && effectivePermissions.fog) {
                     sync.toggleFog(true);
@@ -1385,16 +1668,22 @@ export default function ArcaneTableStudio({
           )}
         </LiquidGlassSurface>
 
-        {/* Top-Left Contextual Tool Bar (Draw / Eraser / Fog / Armed Token) */}
+        {/* Top-Left Contextual Tool Bar (Draw / Eraser / Fog / Wall / Armed Token) */}
         {(toolMode === 'draw' ||
           toolMode === 'eraser' ||
           toolMode === 'fog' ||
+          toolMode === 'wall' ||
           toolMode === 'token') && (
           <LiquidGlassSurface
             borderRadius={8}
             tintOpacity={0.82}
             className={cn(
-              'absolute start-16 sm:start-[68px] top-3 z-20 px-3 py-2 flex flex-wrap items-center gap-2',
+              'absolute start-16 sm:start-[68px] z-20 px-3 py-2 flex flex-wrap items-center gap-2',
+              sync.roomState.combat.active
+                ? 'top-[92px]'
+                : isGm
+                ? 'top-[54px]'
+                : 'top-3',
               drawerOpen
                 ? 'max-w-[calc(100vw-92px)] sm:max-w-[calc(100vw-440px)]'
                 : 'max-w-[calc(100vw-92px)]'
@@ -1532,6 +1821,21 @@ export default function ArcaneTableStudio({
                     aria-label="Fog brush radius"
                   />
                 </label>
+                {effectivePermissions.fog && (
+                  <button
+                    type="button"
+                    onClick={() => sync.toggleDynamicVision(!sync.roomState.dynamicVision)}
+                    className={cn(
+                      'px-2.5 py-1 rounded border text-xs cursor-pointer whitespace-nowrap transition-colors',
+                      sync.roomState.dynamicVision
+                        ? 'bg-[#dfc088]/22 border-[#dfc088]/65 text-[#faf0d7]'
+                        : 'bg-white/[0.06] border-white/12 text-slate-300'
+                    )}
+                    title="Auto-reveal raycast line of sight from party tokens"
+                  >
+                    Dynamic Sight: {sync.roomState.dynamicVision ? 'On' : 'Off'}
+                  </button>
+                )}
                 {isGm && (
                   <button
                     type="button"
@@ -1539,6 +1843,58 @@ export default function ArcaneTableStudio({
                     className="px-2.5 py-1 rounded text-xs bg-white/[0.08] hover:bg-white/[0.14] text-slate-200 cursor-pointer whitespace-nowrap transition-colors"
                   >
                     {effectiveIsGmView ? 'GM View' : 'Player View'}
+                  </button>
+                )}
+              </>
+            )}
+
+            {toolMode === 'wall' && (
+              <>
+                {(
+                  [
+                    ['wall', 'Stone Wall', <Wall key="w" className="w-3.5 h-3.5" />],
+                    ['door', 'Toggle Door', <DoorOpen key="d" className="w-3.5 h-3.5" />],
+                    ['window', 'Glass Window', <Eye key="v" className="w-3.5 h-3.5" />],
+                  ] as const
+                ).map(([kind, label, icon]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => setWallKind(kind)}
+                    className={cn(
+                      'px-2.5 py-1 rounded text-xs font-sans font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap border transition-colors',
+                      wallKind === kind
+                        ? 'bg-[#dfc088]/22 text-[#faf0d7] border-[#dfc088]/65'
+                        : 'text-slate-300 hover:bg-white/[0.08] border-transparent'
+                    )}
+                  >
+                    {icon}
+                    <span>{label}</span>
+                  </button>
+                ))}
+                <span aria-hidden="true" className="w-px h-4 bg-white/15" />
+                <button
+                  type="button"
+                  onClick={() => sync.toggleDynamicVision(!sync.roomState.dynamicVision)}
+                  className={cn(
+                    'px-2.5 py-1 rounded text-xs border cursor-pointer whitespace-nowrap transition-colors',
+                    sync.roomState.dynamicVision
+                      ? 'bg-emerald-800/35 border-emerald-400/55 text-emerald-100'
+                      : 'bg-white/[0.06] border-white/12 text-slate-300'
+                  )}
+                >
+                  Sight: {sync.roomState.dynamicVision ? 'On' : 'Off'}
+                </button>
+                <span className="text-[11px] text-slate-400 hidden md:inline">
+                  Click door to open/close · Double-click wall to remove
+                </span>
+                {isGm && sync.roomState.walls.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => sync.clearWalls()}
+                    className="px-2 py-1 rounded text-xs text-rose-300 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    Clear Walls ({sync.roomState.walls.length})
                   </button>
                 )}
               </>
@@ -1574,8 +1930,10 @@ export default function ArcaneTableStudio({
             (canManageSelectedToken ||
               (effectivePermissions.moveOwnTokens && selectedToken.ownerPeerId === profile.peerId));
           const assignedOwnerName = selectedToken.ownerPeerId
-            ? assignablePlayers.find((p) => p.peerId === selectedToken.ownerPeerId)?.name ||
-              (selectedToken.ownerPeerId === profile.peerId ? profile.name : 'Player')
+            ? selectedToken.ownerPeerId === IKOL_CO_PLAYER_PEER_ID
+              ? 'Ikol AI'
+              : assignablePlayers.find((p) => p.peerId === selectedToken.ownerPeerId)?.name ||
+                (selectedToken.ownerPeerId === profile.peerId ? profile.name : 'Player')
             : null;
           const parsedStep = Math.max(1, Math.min(999, parseInt(hpStepInput, 10) || 1));
 
@@ -1609,7 +1967,7 @@ export default function ArcaneTableStudio({
             <div
               role="region"
               aria-label="Selected token inspector"
-              className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[308px] sm:w-[354px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+              className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[308px] sm:w-[354px] max-h-[calc(100dvh-160px)] overflow-y-auto hide-scrollbar bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1715,8 +2073,51 @@ export default function ArcaneTableStudio({
                 </button>
               </div>
 
-              {/* Customizable HP / AC / Elevation Columns (Hairline dividers) */}
-              <div className="grid grid-cols-[1.45fr_0.65fr_0.9fr] divide-x divide-white/10 border-t border-b border-white/10 py-2.5 text-xs">
+              {/* Inspector Mode Tabs: Vitals vs 5e Character Sheet */}
+              <div className="grid grid-cols-2 border-b border-white/10 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTokenInspectorTab('vitals')}
+                  className={cn(
+                    'py-1.5 border-b-2 -mb-px cursor-pointer transition-colors',
+                    tokenInspectorTab === 'vitals'
+                      ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  )}
+                >
+                  Vitals &amp; Board
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTokenInspectorTab('sheet')}
+                  className={cn(
+                    'py-1.5 border-b-2 -mb-px cursor-pointer transition-colors',
+                    tokenInspectorTab === 'sheet'
+                      ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  )}
+                >
+                  5e Sheet &amp; Rolls
+                </button>
+              </div>
+
+              {tokenInspectorTab === 'sheet' ? (
+                <TokenSheet5eSection
+                  token={selectedToken}
+                  canEdit={canEditOwnToken}
+                  canManage={canManageSelectedToken}
+                  soundEnabled={soundEnabled}
+                  localPeerName={profile.name}
+                  localPeerColor={profile.color}
+                  combat={sync.roomState.combat}
+                  onUpsertToken={sync.upsertToken}
+                  onUpdateCombat={sync.updateCombat}
+                  onBroadcastRoll={sync.broadcastRoll}
+                />
+              ) : (
+                <>
+                  {/* Customizable HP / AC / Elevation Columns (Hairline dividers) */}
+                  <div className="grid grid-cols-[1.45fr_0.65fr_0.9fr] divide-x divide-white/10 border-b border-white/10 pb-2.5 text-xs">
                 <div className="pe-2.5 space-y-1.5">
                   <div className="flex items-center justify-between text-slate-400">
                     <span className="flex items-center gap-1">
@@ -2024,6 +2425,7 @@ export default function ArcaneTableStudio({
                         className="flex-1 min-w-0 bg-[#14121e] border border-white/15 rounded px-2 py-1 text-xs text-slate-200 cursor-pointer"
                       >
                         <option value="">Unassigned (DM Only)</option>
+                        <option value={IKOL_CO_PLAYER_PEER_ID}>Ikol AI (Co-Player)</option>
                         {assignablePlayers.map((p) => (
                           <option key={p.peerId} value={p.peerId}>
                             {p.name} {p.role === 'gm' ? '(DM)' : ''}
@@ -2148,6 +2550,222 @@ export default function ArcaneTableStudio({
                     : canEditOwnToken
                     ? 'Your token — drag freely, edit HP, or tap Photo to upload an icon.'
                     : 'View-only — DM manages this token.'}
+                </div>
+              )}
+                </>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Selected Map Prop Inspector */}
+        {selectedProp && (() => {
+          const canEditProp =
+            !selectedProp.locked &&
+            (isGm || effectivePermissions.manageTokens || effectivePermissions.map);
+          return (
+            <div
+              role="region"
+              aria-label="Selected map prop inspector"
+              className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[300px] sm:w-[344px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)] text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <Images weight="duotone" className="w-4 h-4 text-[#dfc088] shrink-0" />
+                  {canEditProp ? (
+                    <input
+                      type="text"
+                      aria-label="Prop name"
+                      value={selectedProp.name}
+                      onChange={(e) =>
+                        sync.upsertProp({ ...selectedProp, name: e.target.value })
+                      }
+                      className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-sm font-serif text-[#faf6ee] w-full focus:border-[#dfc088]"
+                    />
+                  ) : (
+                    <span className="text-sm font-serif text-[#faf6ee] truncate">
+                      {selectedProp.name}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPropId(null)}
+                  className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                  aria-label="Close prop inspector"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {canEditProp && (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400">Width (px)</span>
+                      <input
+                        type="number"
+                        min={24}
+                        max={2400}
+                        step={10}
+                        value={Math.round(selectedProp.width)}
+                        onChange={(e) =>
+                          sync.upsertProp({
+                            ...selectedProp,
+                            width: Math.max(24, Math.min(2400, Number(e.target.value) || 120)),
+                          })
+                        }
+                        className="w-full bg-[#14121e] border border-white/15 rounded px-2 py-1 font-mono text-slate-100 tabular-nums"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400">Height (px)</span>
+                      <input
+                        type="number"
+                        min={24}
+                        max={2400}
+                        step={10}
+                        value={Math.round(selectedProp.height)}
+                        onChange={(e) =>
+                          sync.upsertProp({
+                            ...selectedProp,
+                            height: Math.max(24, Math.min(2400, Number(e.target.value) || 120)),
+                          })
+                        }
+                        className="w-full bg-[#14121e] border border-white/15 rounded px-2 py-1 font-mono text-slate-100 tabular-nums"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400">Elev (ft)</span>
+                      <input
+                        type="number"
+                        min={-100}
+                        max={200}
+                        step={5}
+                        value={Math.round(selectedProp.elevationFt || 0)}
+                        onChange={(e) =>
+                          sync.upsertProp({
+                            ...selectedProp,
+                            elevationFt: Math.max(-100, Math.min(200, Number(e.target.value) || 0)),
+                          })
+                        }
+                        className="w-full bg-[#14121e] border border-white/15 rounded px-2 py-1 font-mono text-slate-100 tabular-nums"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex-1 space-y-1">
+                      <div className="flex justify-between text-[11px] text-slate-400">
+                        <span>Opacity</span>
+                        <span className="font-mono tabular-nums">
+                          {Math.round(selectedProp.opacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={1}
+                        step={0.05}
+                        value={selectedProp.opacity}
+                        onChange={(e) =>
+                          sync.upsertProp({ ...selectedProp, opacity: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#dfc088] cursor-pointer"
+                      />
+                    </label>
+                    <div className="flex items-center gap-1 pt-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertProp({
+                            ...selectedProp,
+                            rotation: (selectedProp.rotation - 45 + 360) % 360,
+                          })
+                        }
+                        className="p-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
+                        title="Rotate prop left 45°"
+                      >
+                        <ArrowCounterClockwise className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertProp({
+                            ...selectedProp,
+                            rotation: (selectedProp.rotation + 45) % 360,
+                          })
+                        }
+                        className="p-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
+                        title="Rotate prop right 45°"
+                      >
+                        <ArrowClockwise className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {(isGm || effectivePermissions.manageTokens || effectivePermissions.map) && (
+                <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                  {isGm ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertProp({ ...selectedProp, locked: !selectedProp.locked })
+                        }
+                        className={cn(
+                          'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
+                          selectedProp.locked
+                            ? 'bg-amber-800/40 text-amber-200'
+                            : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                        )}
+                      >
+                        {selectedProp.locked ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : (
+                          <LockOpen className="w-3.5 h-3.5" />
+                        )}
+                        <span>{selectedProp.locked ? 'Locked' : 'Lock'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sync.upsertProp({
+                            ...selectedProp,
+                            hiddenFromPlayers: !selectedProp.hiddenFromPlayers,
+                          })
+                        }
+                        className={cn(
+                          'px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors',
+                          selectedProp.hiddenFromPlayers
+                            ? 'bg-indigo-800/45 text-indigo-100'
+                            : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                        )}
+                      >
+                        {selectedProp.hiddenFromPlayers ? (
+                          <EyeSlash className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        <span>{selectedProp.hiddenFromPlayers ? 'Hidden' : 'Visible'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">Map Tile</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sync.deleteProp(selectedProp.id);
+                      setSelectedPropId(null);
+                    }}
+                    className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -2986,6 +3604,101 @@ export default function ArcaneTableStudio({
                             />
                           </label>
                         )}
+                        {(isGm || effectivePermissions.manageTokens || effectivePermissions.map) && (
+                          <div className="pt-2 space-y-2 border-t border-white/[0.08]">
+                            <div className="flex items-center justify-between gap-2">
+                              <h4 className="font-serif text-[14px] font-semibold text-[#f4efe6] flex items-center gap-1.5">
+                                <Cube weight="duotone" className="w-4 h-4 text-[#dfc088]" />
+                                <span>3D Diorama Models (CC0)</span>
+                              </h4>
+                              <button
+                                type="button"
+                                onClick={() => setViewDimension((v) => (v === '3d' ? '2d' : '3d'))}
+                                className="px-2 py-0.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 border border-[#dfc088]/45 text-[10px] font-mono text-[#faf0d7] cursor-pointer whitespace-nowrap"
+                              >
+                                {viewDimension === '3d' ? '3D Active' : 'Switch to 3D'}
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-5 gap-1 text-[10px]">
+                              {(['all', 'dungeon', 'tavern', 'nature', 'arcane'] as const).map((cat) => (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() => setModel3dCategory(cat)}
+                                  className={cn(
+                                    'py-1 rounded capitalize border cursor-pointer transition-colors',
+                                    model3dCategory === cat
+                                      ? 'bg-[#dfc088]/20 border-[#dfc088]/60 text-[#faf0d7]'
+                                      : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                                  )}
+                                >
+                                  {cat}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-0.5">
+                              {MODEL_3D_CATALOG.filter(
+                                (m) => model3dCategory === 'all' || m.category === model3dCategory
+                              ).map((item) => (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => handleSpawn3DProp(item)}
+                                  className="px-2 py-1.5 rounded bg-[#14121e] hover:bg-[#dfc088]/15 border border-white/10 hover:border-[#dfc088]/45 text-left flex items-center justify-between gap-1.5 cursor-pointer transition-colors group"
+                                  title={`Spawn ${item.name} (${item.squaresW}x${item.squaresH} sq)`}
+                                >
+                                  <span className="text-[11px] text-slate-200 group-hover:text-[#faf0d7] truncate">
+                                    {item.name}
+                                  </span>
+                                  <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-white/[0.06] text-[#dfc088] shrink-0">
+                                    {item.blueprintCode}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {sync.roomState.props.filter(
+                          (p) => !p.hiddenFromPlayers || effectiveIsGmView
+                        ).length > 0 && (
+                          <div className="pt-1 space-y-1">
+                            <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                              Props on Map ({sync.roomState.props.length})
+                            </div>
+                            <div className="divide-y divide-white/[0.06] border border-white/10 rounded bg-[#14121e]">
+                              {sync.roomState.props
+                                .filter((p) => !p.hiddenFromPlayers || effectiveIsGmView)
+                                .map((prop) => (
+                                  <button
+                                    key={prop.id}
+                                    type="button"
+                                    onClick={() => {
+                                      handleSelectProp(prop.id);
+                                      canvasRef.current?.focusPoint(prop.x, prop.y);
+                                    }}
+                                    className={cn(
+                                      'w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs text-left cursor-pointer transition-colors',
+                                      selectedPropId === prop.id
+                                        ? 'bg-[#dfc088]/15 text-[#faf0d7]'
+                                        : 'text-slate-200 hover:bg-white/[0.04]'
+                                    )}
+                                  >
+                                    <span className="truncate flex items-center gap-1.5">
+                                      <span className="truncate">{prop.name}</span>
+                                      {prop.model3dUrl && (
+                                        <span className="text-[9px] font-mono px-1 rounded bg-[#dfc088]/15 text-[#dfc088] shrink-0">
+                                          3D
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
+                                      {Math.round(prop.width)}×{Math.round(prop.height)}
+                                    </span>
+                                  </button>
+                                ))}
+                            </div>
+                          </div>
+                        )}
                       </section>
 
                       <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
@@ -3179,6 +3892,27 @@ export default function ArcaneTableStudio({
                           </button>
                         )}
                       </div>
+
+                      {effectivePermissions.fog && (
+                        <button
+                          type="button"
+                          onClick={() => sync.toggleDynamicVision(!sync.roomState.dynamicVision)}
+                          className={cn(
+                            'w-full py-1.5 px-2.5 rounded border flex items-center justify-between cursor-pointer transition-colors',
+                            sync.roomState.dynamicVision
+                              ? 'bg-[#dfc088]/16 border-[#dfc088]/55 text-[#faf0d7]'
+                              : 'bg-white/[0.03] border-white/12 text-slate-300'
+                          )}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Wall weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+                            <span>Dynamic Token Line-of-Sight</span>
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {sync.roomState.dynamicVision ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      )}
                     </section>
                   )}
                 </>
@@ -3279,6 +4013,131 @@ export default function ArcaneTableStudio({
                     onSignInGoogle={() => voice.signInCloudVoice()}
                     onSignOutGoogle={() => voice.signOutCloudVoice()}
                   />
+
+                  {/* Synchronized Party Soundscape & Ambience */}
+                  <section className="space-y-2.5 pt-3.5 border-t border-white/[0.08] text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6] flex items-center gap-1.5">
+                        <MusicNotes weight="duotone" className="w-4 h-4 text-[#dfc088]" />
+                        <span>Party Soundscape</span>
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setLocalAmbientMuted((v) => !v)}
+                        className={cn(
+                          'px-2 py-1 rounded border text-[11px] flex items-center gap-1 cursor-pointer transition-colors',
+                          localAmbientMuted
+                            ? 'bg-rose-950/45 border-rose-400/45 text-rose-200'
+                            : 'bg-white/[0.05] border-white/12 text-slate-200 hover:text-white'
+                        )}
+                        title="Mute ambient soundscape locally"
+                      >
+                        {localAmbientMuted ? (
+                          <SpeakerSimpleSlash className="w-3.5 h-3.5" />
+                        ) : (
+                          <SpeakerSimpleHigh className="w-3.5 h-3.5 text-[#dfc088]" />
+                        )}
+                        <span>{localAmbientMuted ? 'Muted' : 'Listening'}</span>
+                      </button>
+                    </div>
+
+                    {isGm ? (
+                      <div className="space-y-2 rounded-md bg-[#14121e] border border-white/10 p-2.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {AMBIENT_MOOD_PRESETS.map((preset) => {
+                            const active = sync.roomState.soundscape.mood === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() =>
+                                  sync.updateSoundscape({
+                                    ...sync.roomState.soundscape,
+                                    mood: preset.id as TableSoundscapeMood,
+                                    playing: preset.id !== 'silence',
+                                    updatedBy: profile.name,
+                                    updatedAt: Date.now(),
+                                  })
+                                }
+                                className={cn(
+                                  'px-2 py-1.5 rounded border text-left cursor-pointer transition-colors',
+                                  active
+                                    ? 'bg-[#dfc088]/20 border-[#dfc088]/65 text-[#faf0d7]'
+                                    : 'bg-white/[0.03] border-white/10 text-slate-300 hover:border-white/25'
+                                )}
+                              >
+                                <div className="text-[11px] font-medium truncate">
+                                  {preset.label}
+                                </div>
+                                <div className="text-[9px] text-slate-400 truncate">
+                                  {preset.caption}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={sync.roomState.soundscape.mood === 'silence'}
+                            onClick={() =>
+                              sync.updateSoundscape({
+                                ...sync.roomState.soundscape,
+                                playing: !sync.roomState.soundscape.playing,
+                                updatedBy: profile.name,
+                                updatedAt: Date.now(),
+                              })
+                            }
+                            className="px-2.5 py-1 rounded bg-[#dfc088]/20 hover:bg-[#dfc088]/32 border border-[#dfc088]/50 text-[#faf0d7] flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                          >
+                            {sync.roomState.soundscape.playing ? (
+                              <Pause weight="fill" className="w-3 h-3" />
+                            ) : (
+                              <Play weight="fill" className="w-3 h-3" />
+                            )}
+                            <span>{sync.roomState.soundscape.playing ? 'Pause' : 'Play'}</span>
+                          </button>
+                          <label className="flex-1 flex items-center gap-2 text-[11px] font-mono text-slate-300 tabular-nums">
+                            <span>
+                              {Math.round(sync.roomState.soundscape.volume * 100)}%
+                            </span>
+                            <input
+                              type="range"
+                              min={0.05}
+                              max={1}
+                              step={0.05}
+                              value={sync.roomState.soundscape.volume}
+                              onChange={(e) =>
+                                sync.updateSoundscape({
+                                  ...sync.roomState.soundscape,
+                                  volume: Number(e.target.value),
+                                  updatedBy: profile.name,
+                                  updatedAt: Date.now(),
+                                })
+                              }
+                              className="w-full accent-[#dfc088] cursor-pointer"
+                              aria-label="Party soundscape master volume"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded bg-[#14121e] border border-white/10 px-2.5 py-2 text-[11px] text-slate-300 flex items-center justify-between">
+                        <span>
+                          Scene Audio:{' '}
+                          <strong className="text-[#f5e3be]">
+                            {AMBIENT_MOOD_PRESETS.find(
+                              (m) => m.id === sync.roomState.soundscape.mood
+                            )?.label || 'Silence'}
+                          </strong>
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          {sync.roomState.soundscape.playing ? 'Live' : 'Paused'}
+                        </span>
+                      </div>
+                    )}
+                  </section>
 
                   {/* Room & Identity Settings */}
                   <section className="space-y-3 pt-3.5 border-t border-white/[0.08] text-xs">
@@ -3479,6 +4338,47 @@ export default function ArcaneTableStudio({
             drawerOpen && 'sm:max-w-[calc(100vw-384px)]'
           )}
         >
+          <div className="flex items-center rounded border border-white/15 bg-[#12101c] p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setViewDimension('2d');
+              }}
+              aria-pressed={viewDimension === '2d'}
+              className={cn(
+                'px-2 py-0.5 rounded text-[11px] font-mono flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap',
+                viewDimension === '2d'
+                  ? 'bg-[#dfc088] text-[#090810] font-semibold'
+                  : 'text-slate-300 hover:text-white'
+              )}
+              title="2D Tactical Grid View"
+            >
+              <MapTrifold weight="duotone" className="w-3.5 h-3.5" />
+              <span>2D</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.click(soundEnabled);
+                setViewDimension('3d');
+              }}
+              aria-pressed={viewDimension === '3d'}
+              className={cn(
+                'px-2 py-0.5 rounded text-[11px] font-mono flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap',
+                viewDimension === '3d'
+                  ? 'bg-[#dfc088] text-[#090810] font-semibold'
+                  : 'text-slate-300 hover:text-white'
+              )}
+              title="3D Diorama Tabletop View"
+            >
+              <Cube weight="duotone" className="w-3.5 h-3.5" />
+              <span>3D</span>
+            </button>
+          </div>
+
+          <span aria-hidden="true" className="w-px h-4 bg-white/15 shrink-0" />
+
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"

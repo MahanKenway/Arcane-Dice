@@ -11,15 +11,19 @@ import { createDefaultTableRoomState } from './presets';
 import type {
   PartySummary,
   PlayerTablePermissions,
+  TableCombatState,
   TableDrawing,
   TableFogShape,
   TableMapConfig,
+  TableMapProp,
   TableParticipant,
   TablePin,
   TablePingEvent,
   TableRoomState,
   TableSharedRoll,
+  TableSoundscapeState,
   TableToken,
+  TableWallSegment,
   TableWsClientMessage,
   TableWsServerMessage,
   VoiceChannelId,
@@ -28,9 +32,12 @@ import type {
 import {
   DEFAULT_PLAYER_PERMISSIONS,
   normalizePartyCode,
+  normalizeRoomState,
   resolveEffectivePermissions,
+  sanitizeCombatState,
   sanitizePlayerPermissions,
   sanitizePlayerPermissionsMap,
+  sanitizeSoundscapeState,
 } from './validation';
 
 const DB_NAME = 'arcane_table_vtt_db';
@@ -396,10 +403,7 @@ export function useTableSync(params: {
         if (typeof msg.latestSeq === 'number' && msg.latestSeq > lastSeqRef.current) {
           lastSeqRef.current = msg.latestSeq;
         }
-        setRoomState({
-          ...msg.state,
-          playerPermissions: sanitizePlayerPermissionsMap(msg.state?.playerPermissions),
-        });
+        setRoomState(normalizeRoomState(msg.state, roomId));
         setParticipants(msg.participants);
         if (msg.party !== undefined) {
           setParty(msg.party);
@@ -536,6 +540,80 @@ export function useTableSync(params: {
           updatedAt: Date.now(),
         }));
         break;
+      case 'prop:upserted':
+        setRoomState((prev) => {
+          const exists = prev.props.some((p) => p.id === msg.prop.id);
+          return {
+            ...prev,
+            props: exists
+              ? prev.props.map((p) => (p.id === msg.prop.id ? msg.prop : p))
+              : [...prev.props, msg.prop],
+            version: prev.version + 1,
+            updatedAt: Date.now(),
+          };
+        });
+        break;
+      case 'prop:deleted':
+        setRoomState((prev) => ({
+          ...prev,
+          props: prev.props.filter((p) => p.id !== msg.propId),
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
+      case 'wall:upserted':
+        setRoomState((prev) => {
+          const exists = prev.walls.some((w) => w.id === msg.wall.id);
+          return {
+            ...prev,
+            walls: exists
+              ? prev.walls.map((w) => (w.id === msg.wall.id ? msg.wall : w))
+              : [...prev.walls, msg.wall],
+            version: prev.version + 1,
+            updatedAt: Date.now(),
+          };
+        });
+        break;
+      case 'wall:deleted':
+        setRoomState((prev) => ({
+          ...prev,
+          walls: prev.walls.filter((w) => w.id !== msg.wallId),
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
+      case 'wall:cleared':
+        setRoomState((prev) => ({
+          ...prev,
+          walls: [],
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
+      case 'vision:toggled':
+        setRoomState((prev) => ({
+          ...prev,
+          dynamicVision: msg.dynamicVision,
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
+      case 'combat:updated':
+        setRoomState((prev) => ({
+          ...prev,
+          combat: sanitizeCombatState(msg.combat),
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
+      case 'soundscape:updated':
+        setRoomState((prev) => ({
+          ...prev,
+          soundscape: sanitizeSoundscapeState(msg.soundscape),
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
       case 'ping:emitted':
         onRemotePingRef.current(msg.ping);
         break;
@@ -629,7 +707,7 @@ export function useTableSync(params: {
     const connect = async () => {
       const cached = await loadRoomFromIdb(roomId);
       if (cancelled) return;
-      const initial = cached || createDefaultTableRoomState(roomId);
+      const initial = cached ? normalizeRoomState(cached, roomId) : createDefaultTableRoomState(roomId);
       setRoomState(initial);
 
       const wsUrl = buildWebSocketUrl(profileRef.current.customWsUrl, roomId);
@@ -1130,6 +1208,131 @@ export function useTableSync(params: {
     [roomId, emitWs]
   );
 
+  const upsertProp = useCallback(
+    (prop: TableMapProp) => {
+      setRoomState((prev) => {
+        const exists = prev.props.some((p) => p.id === prop.id);
+        return {
+          ...prev,
+          props: exists
+            ? prev.props.map((p) => (p.id === prop.id ? prop : p))
+            : [...prev.props, prop],
+          updatedAt: Date.now(),
+        };
+      });
+      emitWs(
+        { type: 'prop:upsert', roomId, prop },
+        { type: 'prop:upserted', prop, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const deleteProp = useCallback(
+    (propId: string) => {
+      setRoomState((prev) => ({
+        ...prev,
+        props: prev.props.filter((p) => p.id !== propId),
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'prop:delete', roomId, propId },
+        { type: 'prop:deleted', propId, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const upsertWall = useCallback(
+    (wall: TableWallSegment) => {
+      setRoomState((prev) => {
+        const exists = prev.walls.some((w) => w.id === wall.id);
+        return {
+          ...prev,
+          walls: exists
+            ? prev.walls.map((w) => (w.id === wall.id ? wall : w))
+            : [...prev.walls, wall],
+          updatedAt: Date.now(),
+        };
+      });
+      emitWs(
+        { type: 'wall:upsert', roomId, wall },
+        { type: 'wall:upserted', wall, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const deleteWall = useCallback(
+    (wallId: string) => {
+      setRoomState((prev) => ({
+        ...prev,
+        walls: prev.walls.filter((w) => w.id !== wallId),
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'wall:delete', roomId, wallId },
+        { type: 'wall:deleted', wallId, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const clearWalls = useCallback(() => {
+    setRoomState((prev) => ({ ...prev, walls: [], updatedAt: Date.now() }));
+    emitWs(
+      { type: 'wall:clear', roomId },
+      { type: 'wall:cleared', fromPeerId: profileRef.current.peerId }
+    );
+  }, [roomId, emitWs]);
+
+  const toggleDynamicVision = useCallback(
+    (enabled: boolean) => {
+      setRoomState((prev) => ({ ...prev, dynamicVision: enabled, updatedAt: Date.now() }));
+      emitWs(
+        { type: 'vision:toggle', roomId, enabled },
+        { type: 'vision:toggled', dynamicVision: enabled, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const updateCombat = useCallback(
+    (combat: TableCombatState) => {
+      const clean = sanitizeCombatState(combat);
+      setRoomState((prev) => ({
+        ...prev,
+        combat: clean,
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'combat:update', roomId, combat: clean },
+        { type: 'combat:updated', combat: clean, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const updateSoundscape = useCallback(
+    (soundscape: TableSoundscapeState) => {
+      const clean = sanitizeSoundscapeState({
+        ...soundscape,
+        updatedBy: profileRef.current.name,
+        updatedAt: Date.now(),
+      });
+      setRoomState((prev) => ({
+        ...prev,
+        soundscape: clean,
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'soundscape:update', roomId, soundscape: clean },
+        { type: 'soundscape:updated', soundscape: clean, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
   const clearFog = useCallback(() => {
     setRoomState((prev) => ({ ...prev, fogShapes: [], updatedAt: Date.now() }));
     emitWs(
@@ -1217,9 +1420,8 @@ export function useTableSync(params: {
 
   const importRoomSnapshot = useCallback(
     (imported: TableRoomState) => {
-      const normalized: TableRoomState = {
-        ...createDefaultTableRoomState(roomId),
-        ...imported,
+      const normalized = {
+        ...normalizeRoomState(imported, roomId),
         roomId,
         updatedAt: Date.now(),
       };
@@ -1227,7 +1429,10 @@ export function useTableSync(params: {
       saveRoomToIdb(normalized);
       updateMap(normalized.map);
       normalized.tokens.forEach((tok) => upsertToken(tok));
+      normalized.props.forEach((prop) => upsertProp(prop));
       normalized.pins.forEach((pin) => upsertPin(pin));
+      emitWs({ type: 'wall:clear', roomId });
+      normalized.walls.forEach((wall) => upsertWall(wall));
       emitWs(
         { type: 'drawing:clear', roomId },
         { type: 'drawing:replaced', drawings: normalized.drawings, fromPeerId: profileRef.current.peerId }
@@ -1240,8 +1445,23 @@ export function useTableSync(params: {
         emitWs({ type: 'fog:add', roomId, shape });
       });
       toggleFog(normalized.fogEnabled);
+      toggleDynamicVision(normalized.dynamicVision);
+      updateCombat(normalized.combat);
+      updateSoundscape(normalized.soundscape);
     },
-    [roomId, updateMap, upsertToken, upsertPin, toggleFog, emitWs]
+    [
+      roomId,
+      updateMap,
+      upsertToken,
+      upsertProp,
+      upsertPin,
+      upsertWall,
+      toggleFog,
+      toggleDynamicVision,
+      updateCombat,
+      updateSoundscape,
+      emitWs,
+    ]
   );
 
   const isHostDm = useMemo(() => {
@@ -1475,16 +1695,24 @@ export function useTableSync(params: {
     upsertToken,
     moveToken,
     deleteToken,
+    upsertProp,
+    deleteProp,
     upsertPin,
     deletePin,
     addDrawing,
     undoDrawing,
     eraseDrawings,
     clearDrawings,
+    upsertWall,
+    deleteWall,
+    clearWalls,
     setPlayerPermissions,
     toggleFog,
+    toggleDynamicVision,
     addFogShape,
     clearFog,
+    updateCombat,
+    updateSoundscape,
     emitPing,
     emitCursor,
     broadcastRoll,

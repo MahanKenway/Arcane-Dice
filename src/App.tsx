@@ -356,10 +356,34 @@ export default function App() {
     undefined
   );
   const [pendingIkolPin, setPendingIkolPin] = useState<IkolMapHookSuggestion | null>(null);
+  const [pendingIkolPrompt, setPendingIkolPrompt] = useState<{
+    id: string;
+    query: string;
+    mode: 'story_continue' | 'party_decision' | 'npc_voice' | 'table_ruling';
+  } | null>(null);
 
   const handleConsumePendingIkolPin = useCallback(() => {
     setPendingIkolPin(null);
   }, []);
+
+  const handleConsumePendingIkolPrompt = useCallback(() => {
+    setPendingIkolPrompt(null);
+  }, []);
+
+  const handleAskIkolFromTable = useCallback(
+    (payload: {
+      query: string;
+      mode: 'story_continue' | 'party_decision' | 'npc_voice' | 'table_ruling';
+    }) => {
+      setPendingIkolPrompt({
+        id: `ikol_turn_${Date.now()}`,
+        query: payload.query,
+        mode: payload.mode,
+      });
+      setIsA2ABridgeOpen(true);
+    },
+    []
+  );
 
   useEffect(() => {
     saveCampaignState(campaignState);
@@ -1421,6 +1445,7 @@ export default function App() {
           onCanvasContextChange={setCanvasContext}
           pendingIkolPin={pendingIkolPin}
           onConsumePendingIkolPin={handleConsumePendingIkolPin}
+          onAskIkolTurn={handleAskIkolFromTable}
         />
       </div>
 
@@ -2693,6 +2718,8 @@ export default function App() {
             ? internalAgentRef.current.executeLocalAction(action)
             : { ok: false }
         }
+        pendingPrompt={pendingIkolPrompt}
+        onConsumePendingPrompt={handleConsumePendingIkolPrompt}
       />
     </div>
   );

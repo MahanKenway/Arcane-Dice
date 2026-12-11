@@ -29,11 +29,14 @@ import {
   generateUnambiguousPartyCode,
   MAX_IMAGE_ASSET_BYTES,
   normalizePartyCode,
+  normalizeRoomState,
   resolveEffectivePermissions,
+  sanitizeCombatState,
   sanitizeDmToken,
   sanitizeDrawing,
   sanitizeFogShape,
   sanitizeMapPatch,
+  sanitizeMapProp,
   sanitizePartyTitle,
   sanitizePeerId,
   sanitizePin,
@@ -41,8 +44,10 @@ import {
   sanitizePlayerPermissionsMap,
   sanitizeRoomId,
   sanitizeSharedRoll,
+  sanitizeSoundscapeState,
   sanitizeToken,
   sanitizeVoiceChannel,
+  sanitizeWallSegment,
   sanitizeWebRtcSignal,
 } from './validation';
 
@@ -81,8 +86,10 @@ interface StoredAsset {
 const MAX_ROOMS = 80;
 const MAX_PEERS_PER_ROOM = 40;
 const MAX_TOKENS_PER_ROOM = 250;
+const MAX_PROPS_PER_ROOM = 200;
 const MAX_PINS_PER_ROOM = 250;
 const MAX_DRAWINGS_PER_ROOM = 400;
+const MAX_WALLS_PER_ROOM = 600;
 const MAX_FOG_SHAPES_PER_ROOM = 500;
 const MAX_ASSETS = 140;
 const MAX_RECOVERY_EVENTS = 120;
@@ -252,29 +259,20 @@ function getOrCreateRoom(roomId: string, initialState?: TableRoomState): RoomRec
     if (oldestKey) rooms.delete(oldestKey);
   }
 
-  const base = createDefaultRoomState(roomId);
-  const state: TableRoomState =
+  const normalized =
     initialState && typeof initialState === 'object'
-      ? {
-          ...base,
-          map: { ...base.map, ...sanitizeMapPatch(initialState.map) },
-          tokens: Array.isArray(initialState.tokens)
-            ? initialState.tokens
-                .map(sanitizeToken)
-                .filter((t): t is NonNullable<typeof t> => Boolean(t))
-                .slice(0, MAX_TOKENS_PER_ROOM)
-            : [],
-          pins: Array.isArray(initialState.pins)
-            ? initialState.pins
-                .map(sanitizePin)
-                .filter((p): p is NonNullable<typeof p> => Boolean(p))
-                .slice(0, MAX_PINS_PER_ROOM)
-            : [],
-          fogEnabled: Boolean(initialState.fogEnabled),
-          playerPermissions: sanitizePlayerPermissionsMap(initialState.playerPermissions),
-          updatedAt: Date.now(),
-        }
-      : base;
+      ? normalizeRoomState(initialState, roomId)
+      : createDefaultRoomState(roomId);
+  const state: TableRoomState = {
+    ...normalized,
+    tokens: normalized.tokens.slice(0, MAX_TOKENS_PER_ROOM),
+    props: normalized.props.slice(0, MAX_PROPS_PER_ROOM),
+    pins: normalized.pins.slice(0, MAX_PINS_PER_ROOM),
+    drawings: normalized.drawings.slice(0, MAX_DRAWINGS_PER_ROOM),
+    walls: normalized.walls.slice(0, MAX_WALLS_PER_ROOM),
+    fogShapes: normalized.fogShapes.slice(0, MAX_FOG_SHAPES_PER_ROOM),
+    updatedAt: Date.now(),
+  };
 
   const created: RoomRecord = {
     state,
@@ -948,28 +946,21 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
         if (
           room.peers.size === 0 &&
           room.state.tokens.length === 0 &&
+          room.state.props.length === 0 &&
           room.state.pins.length === 0 &&
+          room.state.walls.length === 0 &&
           !room.state.map.imageUrl &&
           msg.initialState
         ) {
-          const sanitizedTokens = Array.isArray(msg.initialState.tokens)
-            ? msg.initialState.tokens
-                .map(sanitizeToken)
-                .filter((t): t is NonNullable<typeof t> => Boolean(t))
-                .slice(0, MAX_TOKENS_PER_ROOM)
-            : [];
-          const sanitizedPins = Array.isArray(msg.initialState.pins)
-            ? msg.initialState.pins
-                .map(sanitizePin)
-                .filter((p): p is NonNullable<typeof p> => Boolean(p))
-                .slice(0, MAX_PINS_PER_ROOM)
-            : [];
+          const normalized = normalizeRoomState(msg.initialState, roomId);
           room.state = {
-            ...room.state,
-            map: { ...room.state.map, ...sanitizeMapPatch(msg.initialState.map) },
-            tokens: sanitizedTokens,
-            pins: sanitizedPins,
-            fogEnabled: Boolean(msg.initialState.fogEnabled),
+            ...normalized,
+            tokens: normalized.tokens.slice(0, MAX_TOKENS_PER_ROOM),
+            props: normalized.props.slice(0, MAX_PROPS_PER_ROOM),
+            pins: normalized.pins.slice(0, MAX_PINS_PER_ROOM),
+            drawings: normalized.drawings.slice(0, MAX_DRAWINGS_PER_ROOM),
+            walls: normalized.walls.slice(0, MAX_WALLS_PER_ROOM),
+            fogShapes: normalized.fogShapes.slice(0, MAX_FOG_SHAPES_PER_ROOM),
             roomId,
             updatedAt: Date.now(),
           };
@@ -1119,6 +1110,20 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
                 denyPermission('You do not have permission to edit this token.');
                 return;
               }
+              const movedPosition =
+                Math.hypot(cleanTok.x - existing.x, cleanTok.y - existing.y) > 0.5;
+              if (
+                movedPosition &&
+                room.state.combat.active &&
+                room.state.combat.lockOutOfTurn
+              ) {
+                const activeEntry =
+                  room.state.combat.entries[room.state.combat.currentTurnIndex];
+                if (!activeEntry || activeEntry.tokenId !== existing.id) {
+                  denyPermission('Wait for your turn — Turn-Based movement lock is active.');
+                  return;
+                }
+              }
               if (!perms.manageTokens) {
                 room.state.tokens[idx] = {
                   ...existing,
@@ -1134,6 +1139,7 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
                   elevationFt: cleanTok.elevationFt,
                   rotation: cleanTok.rotation,
                   conditions: cleanTok.conditions,
+                  stats5e: cleanTok.stats5e ?? existing.stats5e,
                 };
               } else {
                 room.state.tokens[idx] = {
@@ -1181,6 +1187,14 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
                 denyPermission('You can only move tokens assigned to you.');
                 return;
               }
+              if (room.state.combat.active && room.state.combat.lockOutOfTurn) {
+                const activeEntry =
+                  room.state.combat.entries[room.state.combat.currentTurnIndex];
+                if (!activeEntry || activeEntry.tokenId !== token.id) {
+                  denyPermission('Wait for your turn — Turn-Based movement lock is active.');
+                  return;
+                }
+              }
             }
             token.x = Math.min(50000, Math.max(-50000, msg.x));
             token.y = Math.min(50000, Math.max(-50000, msg.y));
@@ -1219,6 +1233,65 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
             broadcastToRoom(
               room,
               { type: 'token:deleted', tokenId: msg.tokenId, fromPeerId: client.peerId },
+              client.peerId
+            );
+          }
+          break;
+        }
+
+        case 'prop:upsert': {
+          if (!perms.map && !perms.manageTokens) {
+            denyPermission('You do not have permission to place or edit map props.');
+            return;
+          }
+          const cleanProp = sanitizeMapProp(msg.prop);
+          if (!cleanProp) return;
+          const idx = room.state.props.findIndex((p) => p.id === cleanProp.id);
+          if (idx >= 0) {
+            const existing = room.state.props[idx];
+            if (senderRole !== 'gm' && (existing.locked || existing.hiddenFromPlayers)) {
+              denyPermission('This prop is locked or hidden by the DM.');
+              return;
+            }
+            room.state.props[idx] =
+              senderRole === 'gm'
+                ? cleanProp
+                : { ...cleanProp, hiddenFromPlayers: existing.hiddenFromPlayers };
+          } else {
+            if (room.state.props.length >= MAX_PROPS_PER_ROOM) return;
+            room.state.props.push(
+              senderRole === 'gm' ? cleanProp : { ...cleanProp, hiddenFromPlayers: false }
+            );
+          }
+          const savedProp = room.state.props.find((p) => p.id === cleanProp.id) || cleanProp;
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            { type: 'prop:upserted', prop: savedProp, fromPeerId: client.peerId },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'prop:delete': {
+          if (!perms.map && !perms.manageTokens) {
+            denyPermission('You do not have permission to delete map props.');
+            return;
+          }
+          const targetProp = room.state.props.find((p) => p.id === msg.propId);
+          if (targetProp && senderRole !== 'gm' && (targetProp.locked || targetProp.hiddenFromPlayers)) {
+            denyPermission('Locked or DM-hidden props can only be removed by the DM.');
+            return;
+          }
+          const prevLen = room.state.props.length;
+          room.state.props = room.state.props.filter((p) => p.id !== msg.propId);
+          if (room.state.props.length !== prevLen) {
+            room.state.version += 1;
+            room.state.updatedAt = Date.now();
+            broadcastToRoom(
+              room,
+              { type: 'prop:deleted', propId: msg.propId, fromPeerId: client.peerId },
               client.peerId
             );
           }
@@ -1434,6 +1507,177 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
               client.peerId
             );
           }
+          break;
+        }
+
+        case 'wall:upsert': {
+          if (!perms.fog) {
+            denyPermission('You do not have permission to edit walls or doors.');
+            return;
+          }
+          const cleanWall = sanitizeWallSegment(msg.wall);
+          if (!cleanWall) return;
+          const idx = room.state.walls.findIndex((w) => w.id === cleanWall.id);
+          if (idx >= 0) {
+            room.state.walls[idx] = cleanWall;
+          } else {
+            if (room.state.walls.length >= MAX_WALLS_PER_ROOM) {
+              room.state.walls.shift();
+            }
+            room.state.walls.push(cleanWall);
+          }
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            { type: 'wall:upserted', wall: cleanWall, fromPeerId: client.peerId },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'wall:delete': {
+          if (!perms.fog) {
+            denyPermission('You do not have permission to delete walls or doors.');
+            return;
+          }
+          const prevLen = room.state.walls.length;
+          room.state.walls = room.state.walls.filter((w) => w.id !== msg.wallId);
+          if (room.state.walls.length !== prevLen) {
+            room.state.version += 1;
+            room.state.updatedAt = Date.now();
+            broadcastToRoom(
+              room,
+              { type: 'wall:deleted', wallId: msg.wallId, fromPeerId: client.peerId },
+              client.peerId
+            );
+          }
+          break;
+        }
+
+        case 'wall:clear': {
+          if (!perms.fog) {
+            denyPermission('You do not have permission to clear walls.');
+            return;
+          }
+          room.state.walls = [];
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            { type: 'wall:cleared', fromPeerId: client.peerId },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'vision:toggle': {
+          if (!perms.fog) {
+            denyPermission('You do not have permission to toggle dynamic sight.');
+            return;
+          }
+          room.state.dynamicVision = Boolean(msg.enabled);
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            {
+              type: 'vision:toggled',
+              dynamicVision: room.state.dynamicVision,
+              fromPeerId: client.peerId,
+            },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'combat:update': {
+          const incoming = sanitizeCombatState(msg.combat);
+          if (senderRole !== 'gm') {
+            const prevCombat = room.state.combat;
+            if (!prevCombat.active || prevCombat.entries.length === 0) {
+              denyPermission('Only the Dungeon Master can manage Turn-Based Mode.');
+              return;
+            }
+            const activeEntry = prevCombat.entries[prevCombat.currentTurnIndex];
+            const activeToken = activeEntry
+              ? room.state.tokens.find((t) => t.id === activeEntry.tokenId)
+              : undefined;
+            if (!activeToken || activeToken.ownerPeerId !== client.peerId) {
+              denyPermission('Wait for your turn — only the DM or active turn owner can update combat.');
+              return;
+            }
+            // Active-turn owner may toggle action economy on their entry or advance turn by 1 step
+            const nextEntries = prevCombat.entries.map((entry, idx) => {
+              if (idx !== prevCombat.currentTurnIndex) return entry;
+              const match = incoming.entries.find((e) => e.id === entry.id || e.tokenId === entry.tokenId);
+              if (!match) return entry;
+              return {
+                ...entry,
+                actionUsed: match.actionUsed,
+                bonusUsed: match.bonusUsed,
+                reactionUsed: match.reactionUsed,
+              };
+            });
+            const advancedTurn = incoming.currentTurnIndex !== prevCombat.currentTurnIndex;
+            if (advancedTurn && nextEntries.length > 0) {
+              const expectedNext = (prevCombat.currentTurnIndex + 1) % nextEntries.length;
+              const wrapped = expectedNext === 0;
+              room.state.combat = {
+                ...prevCombat,
+                round: wrapped ? prevCombat.round + 1 : prevCombat.round,
+                currentTurnIndex: expectedNext,
+                entries: nextEntries.map((entry, idx) =>
+                  idx === expectedNext
+                    ? { ...entry, actionUsed: false, bonusUsed: false, reactionUsed: false }
+                    : entry
+                ),
+              };
+            } else {
+              room.state.combat = {
+                ...prevCombat,
+                entries: nextEntries,
+              };
+            }
+          } else {
+            room.state.combat = incoming;
+          }
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            {
+              type: 'combat:updated',
+              combat: room.state.combat,
+              fromPeerId: client.peerId,
+            },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'soundscape:update': {
+          if (senderRole !== 'gm') {
+            denyPermission('Only the Dungeon Master can control the party soundscape.');
+            return;
+          }
+          const cleanSound = sanitizeSoundscapeState({
+            ...msg.soundscape,
+            updatedBy: senderEntry?.profile.name || 'DM',
+            updatedAt: Date.now(),
+          });
+          room.state.soundscape = cleanSound;
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            {
+              type: 'soundscape:updated',
+              soundscape: cleanSound,
+              fromPeerId: client.peerId,
+            },
+            client.peerId
+          );
           break;
         }
 

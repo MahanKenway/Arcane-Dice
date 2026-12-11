@@ -8,7 +8,8 @@ import magePortrait from '../assets/images/token_mage_portrait_1797002713490.jpg
 import clericPortrait from '../assets/images/token_cleric_portrait_1797002714478.jpg';
 import goblinPortrait from '../assets/images/token_goblin_portrait_1797002714990.jpg';
 import constructPortrait from '../assets/images/token_construct_portrait_1797002715684.jpg';
-import type { PinCategory, TableRoomState, TableToken } from './types';
+import type { PinCategory, TableRoomState, TableToken, TableTokenStats5e } from './types';
+import { createDefaultCombatState, createDefaultSoundscapeState } from './validation';
 
 export interface StarterMapPreset {
   id: string;
@@ -70,6 +71,8 @@ export interface StarterTokenPreset {
   hpMax: number;
   ac: number;
   sizeUnits: number;
+  visionRangeFt: number;
+  stats5e: TableTokenStats5e;
 }
 
 export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
@@ -81,6 +84,28 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
     hpMax: 44,
     ac: 18,
     sizeUnits: 1,
+    visionRangeFt: 60,
+    stats5e: {
+      str: 18,
+      dex: 10,
+      con: 16,
+      int: 10,
+      wis: 12,
+      cha: 16,
+      speedFt: 30,
+      initBonus: 0,
+      profBonus: 3,
+      spellSlots: [
+        { level: 1, current: 4, max: 4 },
+        { level: 2, current: 2, max: 2 },
+      ],
+      deathSaves: { successes: 0, failures: 0 },
+      skills: ['Athletics', 'Persuasion', 'Religion', 'Insight'],
+      attacks: [
+        { id: 'atk_pal_sword', name: 'Sunblade Longsword', bonus: 7, damage: '1d8+4' },
+        { id: 'atk_pal_smite', name: 'Divine Smite', bonus: 7, damage: '2d8+4' },
+      ],
+    },
   },
   {
     id: 'rogue',
@@ -90,6 +115,25 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
     hpMax: 32,
     ac: 15,
     sizeUnits: 1,
+    visionRangeFt: 60,
+    stats5e: {
+      str: 8,
+      dex: 18,
+      con: 14,
+      int: 13,
+      wis: 12,
+      cha: 14,
+      speedFt: 30,
+      initBonus: 4,
+      profBonus: 3,
+      spellSlots: [],
+      deathSaves: { successes: 0, failures: 0 },
+      skills: ['Stealth', 'Sleight of Hand', 'Acrobatics', 'Perception', 'Deception'],
+      attacks: [
+        { id: 'atk_rog_dagger', name: 'Shadow Dagger', bonus: 7, damage: '1d4+4' },
+        { id: 'atk_rog_bow', name: 'Shortbow + Sneak', bonus: 7, damage: '3d6+4' },
+      ],
+    },
   },
   {
     id: 'mage',
@@ -99,6 +143,29 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
     hpMax: 26,
     ac: 13,
     sizeUnits: 1,
+    visionRangeFt: 60,
+    stats5e: {
+      str: 8,
+      dex: 14,
+      con: 13,
+      int: 18,
+      wis: 13,
+      cha: 11,
+      speedFt: 30,
+      initBonus: 2,
+      profBonus: 3,
+      spellSlots: [
+        { level: 1, current: 4, max: 4 },
+        { level: 2, current: 3, max: 3 },
+        { level: 3, current: 2, max: 2 },
+      ],
+      deathSaves: { successes: 0, failures: 0 },
+      skills: ['Arcana', 'History', 'Investigation'],
+      attacks: [
+        { id: 'atk_mag_bolt', name: 'Fire Bolt', bonus: 7, damage: '2d10' },
+        { id: 'atk_mag_missile', name: 'Chromatic Orb', bonus: 7, damage: '3d8' },
+      ],
+    },
   },
   {
     id: 'cleric',
@@ -108,6 +175,29 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
     hpMax: 38,
     ac: 17,
     sizeUnits: 1,
+    visionRangeFt: 60,
+    stats5e: {
+      str: 12,
+      dex: 10,
+      con: 15,
+      int: 11,
+      wis: 18,
+      cha: 14,
+      speedFt: 30,
+      initBonus: 0,
+      profBonus: 3,
+      spellSlots: [
+        { level: 1, current: 4, max: 4 },
+        { level: 2, current: 3, max: 3 },
+        { level: 3, current: 2, max: 2 },
+      ],
+      deathSaves: { successes: 0, failures: 0 },
+      skills: ['Medicine', 'Religion', 'Insight', 'Persuasion'],
+      attacks: [
+        { id: 'atk_clr_mace', name: 'Radiant Mace', bonus: 4, damage: '1d6+1' },
+        { id: 'atk_clr_bolt', name: 'Guiding Bolt', bonus: 7, damage: '4d6' },
+      ],
+    },
   },
   {
     id: 'goblin',
@@ -117,6 +207,25 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
     hpMax: 14,
     ac: 14,
     sizeUnits: 1,
+    visionRangeFt: 60,
+    stats5e: {
+      str: 8,
+      dex: 14,
+      con: 10,
+      int: 10,
+      wis: 8,
+      cha: 8,
+      speedFt: 30,
+      initBonus: 2,
+      profBonus: 2,
+      spellSlots: [],
+      deathSaves: { successes: 0, failures: 0 },
+      skills: ['Stealth'],
+      attacks: [
+        { id: 'atk_gob_scimitar', name: 'Scimitar', bonus: 4, damage: '1d6+2' },
+        { id: 'atk_gob_bow', name: 'Shortbow', bonus: 4, damage: '1d6+2' },
+      ],
+    },
   },
   {
     id: 'boss',
@@ -126,6 +235,25 @@ export const STARTER_TOKEN_PRESETS: StarterTokenPreset[] = [
     hpMax: 120,
     ac: 17,
     sizeUnits: 2,
+    visionRangeFt: 90,
+    stats5e: {
+      str: 20,
+      dex: 10,
+      con: 18,
+      int: 6,
+      wis: 10,
+      cha: 6,
+      speedFt: 30,
+      initBonus: 0,
+      profBonus: 4,
+      spellSlots: [],
+      deathSaves: { successes: 0, failures: 0 },
+      skills: ['Athletics', 'Intimidation'],
+      attacks: [
+        { id: 'atk_con_slam', name: 'Iron Slam', bonus: 9, damage: '2d10+5' },
+        { id: 'atk_con_beam', name: 'Arcane Surge', bonus: 7, damage: '3d8' },
+      ],
+    },
   },
 ];
 
@@ -193,6 +321,8 @@ export function createDefaultTableRoomState(roomId: string): TableRoomState {
         conditions: ['Blessed'],
         locked: false,
         hiddenFromPlayers: false,
+        visionRangeFt: 60,
+        stats5e: structuredClone(STARTER_TOKEN_PRESETS[0].stats5e),
       },
       {
         id: 'starter_rogue',
@@ -213,8 +343,11 @@ export function createDefaultTableRoomState(roomId: string): TableRoomState {
         conditions: [],
         locked: false,
         hiddenFromPlayers: false,
+        visionRangeFt: 60,
+        stats5e: structuredClone(STARTER_TOKEN_PRESETS[1].stats5e),
       },
     ],
+    props: [],
     pins: [
       {
         id: 'starter_pin_1',
@@ -230,8 +363,12 @@ export function createDefaultTableRoomState(roomId: string): TableRoomState {
       },
     ],
     drawings: [],
+    walls: [],
     fogEnabled: false,
+    dynamicVision: false,
     fogShapes: [],
+    combat: createDefaultCombatState(),
+    soundscape: createDefaultSoundscapeState(),
     recentRolls: [],
     playerPermissions: {},
   };
@@ -382,5 +519,7 @@ export function createStarterTokenFromPreset(
     locked: false,
     hiddenFromPlayers: false,
     ownerPeerId,
+    visionRangeFt: preset.visionRangeFt,
+    stats5e: structuredClone(preset.stats5e),
   };
 }

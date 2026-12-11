@@ -1,13 +1,23 @@
-import type {
-  PlayerTablePermissions,
-  TableDrawing,
-  TableFogShape,
-  TableMapConfig,
-  TablePin,
-  TableRoomState,
-  TableSharedRoll,
-  TableToken,
+import {
+  IKOL_CO_PLAYER_PEER_ID,
+  type PlayerTablePermissions,
+  type TableCombatEntry,
+  type TableCombatState,
+  type TableDrawing,
+  type TableFogShape,
+  type TableMapConfig,
+  type TableMapProp,
+  type TablePin,
+  type TableRoomState,
+  type TableSharedRoll,
+  type TableSoundscapeMood,
+  type TableSoundscapeState,
+  type TableToken,
+  type TableTokenStats5e,
+  type TableWallSegment,
 } from './types';
+
+export { IKOL_CO_PLAYER_PEER_ID };
 
 export const DEFAULT_PLAYER_PERMISSIONS: PlayerTablePermissions = {
   measure: true,
@@ -300,6 +310,47 @@ export function clampNum(val: unknown, min: number, max: number, fallback: numbe
   return Math.min(max, Math.max(min, num));
 }
 
+export function createDefaultCombatState(): TableCombatState {
+  return {
+    active: false,
+    round: 1,
+    currentTurnIndex: 0,
+    lockOutOfTurn: true,
+    entries: [],
+  };
+}
+
+export function createDefaultSoundscapeState(): TableSoundscapeState {
+  return {
+    mood: 'silence',
+    playing: false,
+    volume: 0.45,
+    updatedBy: 'DM',
+    updatedAt: 0,
+  };
+}
+
+export function createDefaultTokenStats5e(
+  overrides?: Partial<TableTokenStats5e>
+): TableTokenStats5e {
+  return {
+    str: 10,
+    dex: 10,
+    con: 10,
+    int: 10,
+    wis: 10,
+    cha: 10,
+    speedFt: 30,
+    initBonus: 0,
+    profBonus: 2,
+    spellSlots: [],
+    deathSaves: { successes: 0, failures: 0 },
+    skills: [],
+    attacks: [],
+    ...overrides,
+  };
+}
+
 export function createDefaultRoomState(roomId: string): TableRoomState {
   return {
     roomId: sanitizeRoomId(roomId),
@@ -322,10 +373,15 @@ export function createDefaultRoomState(roomId: string): TableRoomState {
       snapToGrid: true,
     },
     tokens: [],
+    props: [],
     pins: [],
     drawings: [],
+    walls: [],
     fogEnabled: false,
+    dynamicVision: false,
     fogShapes: [],
+    combat: createDefaultCombatState(),
+    soundscape: createDefaultSoundscapeState(),
     recentRolls: [],
     playerPermissions: {},
   };
@@ -354,6 +410,58 @@ export function sanitizeMapPatch(patch: unknown): Partial<TableMapConfig> {
   if (typeof p.snapToGrid === 'boolean') out.snapToGrid = p.snapToGrid;
 
   return out;
+}
+
+export function sanitizeTokenStats5e(raw: unknown): TableTokenStats5e | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const s = raw as Record<string, unknown>;
+  const ds =
+    s.deathSaves && typeof s.deathSaves === 'object'
+      ? (s.deathSaves as Record<string, unknown>)
+      : {};
+
+  return {
+    str: clampNum(s.str, 1, 30, 10),
+    dex: clampNum(s.dex, 1, 30, 10),
+    con: clampNum(s.con, 1, 30, 10),
+    int: clampNum(s.int, 1, 30, 10),
+    wis: clampNum(s.wis, 1, 30, 10),
+    cha: clampNum(s.cha, 1, 30, 10),
+    speedFt: clampNum(s.speedFt, 0, 300, 30),
+    initBonus: clampNum(s.initBonus, -10, 30, 0),
+    profBonus: clampNum(s.profBonus, 0, 12, 2),
+    spellSlots: Array.isArray(s.spellSlots)
+      ? s.spellSlots
+          .filter((slot): slot is Record<string, unknown> => Boolean(slot && typeof slot === 'object'))
+          .slice(0, 9)
+          .map((slot) => ({
+            level: clampNum(slot.level, 1, 9, 1),
+            current: clampNum(slot.current, 0, 20, 0),
+            max: clampNum(slot.max, 0, 20, 0),
+          }))
+      : [],
+    deathSaves: {
+      successes: clampNum(ds.successes, 0, 3, 0),
+      failures: clampNum(ds.failures, 0, 3, 0),
+    },
+    skills: Array.isArray(s.skills)
+      ? s.skills
+          .filter((k): k is string => typeof k === 'string')
+          .map((k) => k.slice(0, 32))
+          .slice(0, 24)
+      : [],
+    attacks: Array.isArray(s.attacks)
+      ? s.attacks
+          .filter((atk): atk is Record<string, unknown> => Boolean(atk && typeof atk === 'object'))
+          .slice(0, 12)
+          .map((atk, idx) => ({
+            id: typeof atk.id === 'string' && atk.id ? atk.id.slice(0, 48) : `atk_${idx}`,
+            name: String(atk.name || 'Attack').slice(0, 48),
+            bonus: clampNum(atk.bonus, -20, 40, 4),
+            damage: String(atk.damage || '1d8+2').slice(0, 32),
+          }))
+      : [],
+  };
 }
 
 export function sanitizeToken(raw: unknown): TableToken | null {
@@ -404,6 +512,135 @@ export function sanitizeToken(raw: unknown): TableToken | null {
     locked: Boolean(t.locked),
     hiddenFromPlayers: Boolean(t.hiddenFromPlayers),
     ownerPeerId: typeof t.ownerPeerId === 'string' ? t.ownerPeerId.slice(0, 64) : undefined,
+    visionRangeFt:
+      t.visionRangeFt !== undefined ? clampNum(t.visionRangeFt, 0, 600, 60) : 60,
+    stats5e: sanitizeTokenStats5e(t.stats5e),
+  };
+}
+
+export function sanitizeSafeModelUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return '';
+  if (
+    (trimmed.startsWith('/assets/models3d/') || trimmed.startsWith('./assets/models3d/')) &&
+    /^[a-zA-Z0-9_./-]+\.glb$/i.test(trimmed)
+  ) {
+    return trimmed.startsWith('./') ? trimmed.slice(1) : trimmed;
+  }
+  return '';
+}
+
+const DEFAULT_PROP_BLUEPRINT_SVG =
+  'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20x%3D%226%22%20y%3D%226%22%20width%3D%2252%22%20height%3D%2252%22%20rx%3D%2210%22%20fill%3D%22%2314121e%22%20stroke%3D%22%23dfc088%22%20stroke-width%3D%223%22%2F%3E%3Ctext%20x%3D%2232%22%20y%3D%2238%22%20text-anchor%3D%22middle%22%20font-family%3D%22monospace%22%20font-size%3D%2218%22%20fill%3D%22%23dfc088%22%3E3D%3C%2Ftext%3E%3C%2Fsvg%3E';
+
+export function sanitizeMapProp(raw: unknown): TableMapProp | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Record<string, unknown>;
+  const id = typeof p.id === 'string' ? p.id.slice(0, 64) : '';
+  const imageUrl = sanitizeSafeMediaUrl(p.imageUrl);
+  const model3dUrl = sanitizeSafeModelUrl(p.model3dUrl);
+  const model3dId =
+    typeof p.model3dId === 'string'
+      ? p.model3dId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
+      : '';
+  if (!id || (!imageUrl && !model3dUrl)) return null;
+
+  return {
+    id,
+    name: String(p.name || 'Map Prop').slice(0, 64),
+    imageUrl: imageUrl || DEFAULT_PROP_BLUEPRINT_SVG,
+    model3dId: model3dId || undefined,
+    model3dUrl: model3dUrl || undefined,
+    elevationFt:
+      p.elevationFt !== undefined ? clampNum(p.elevationFt, -200, 500, 0) : undefined,
+    x: clampNum(p.x, -50000, 50000, 0),
+    y: clampNum(p.y, -50000, 50000, 0),
+    width: clampNum(p.width, 16, 6000, 210),
+    height: clampNum(p.height, 16, 6000, 210),
+    rotation: clampNum(p.rotation, -360, 360, 0),
+    opacity: clampNum(p.opacity, 0.05, 1, 1),
+    locked: Boolean(p.locked),
+    hiddenFromPlayers: Boolean(p.hiddenFromPlayers),
+  };
+}
+
+export function sanitizeWallSegment(raw: unknown): TableWallSegment | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const w = raw as Record<string, unknown>;
+  const id = typeof w.id === 'string' ? w.id.slice(0, 64) : '';
+  if (!id) return null;
+
+  const kind: TableWallSegment['kind'] =
+    w.kind === 'door' || w.kind === 'window' ? w.kind : 'wall';
+
+  return {
+    id,
+    x1: clampNum(w.x1, -50000, 50000, 0),
+    y1: clampNum(w.y1, -50000, 50000, 0),
+    x2: clampNum(w.x2, -50000, 50000, 70),
+    y2: clampNum(w.y2, -50000, 50000, 0),
+    kind,
+    open: Boolean(w.open),
+    color: typeof w.color === 'string' ? w.color.slice(0, 32) : undefined,
+  };
+}
+
+export function sanitizeCombatState(raw: unknown): TableCombatState {
+  const def = createDefaultCombatState();
+  if (!raw || typeof raw !== 'object') return def;
+  const c = raw as Record<string, unknown>;
+
+  const entries: TableCombatEntry[] = Array.isArray(c.entries)
+    ? c.entries
+        .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+        .slice(0, 120)
+        .map((e, idx) => ({
+          id: typeof e.id === 'string' && e.id ? e.id.slice(0, 64) : `cmb_${idx}`,
+          tokenId: typeof e.tokenId === 'string' ? e.tokenId.slice(0, 64) : '',
+          initiative: clampNum(e.initiative, -20, 99, 10),
+          dexMod: clampNum(e.dexMod, -10, 20, 0),
+          actionUsed: Boolean(e.actionUsed),
+          bonusUsed: Boolean(e.bonusUsed),
+          reactionUsed: Boolean(e.reactionUsed),
+          note: typeof e.note === 'string' ? e.note.slice(0, 80) : undefined,
+        }))
+        .filter((e) => Boolean(e.tokenId))
+    : [];
+
+  const maxIdx = Math.max(0, entries.length - 1);
+  return {
+    active: Boolean(c.active),
+    round: clampNum(c.round, 1, 9999, 1),
+    currentTurnIndex: entries.length === 0 ? 0 : clampNum(c.currentTurnIndex, 0, maxIdx, 0),
+    lockOutOfTurn: typeof c.lockOutOfTurn === 'boolean' ? c.lockOutOfTurn : def.lockOutOfTurn,
+    entries,
+  };
+}
+
+export function sanitizeSoundscapeState(raw: unknown): TableSoundscapeState {
+  const def = createDefaultSoundscapeState();
+  if (!raw || typeof raw !== 'object') return def;
+  const s = raw as Record<string, unknown>;
+  const validMoods = new Set<TableSoundscapeMood>([
+    'silence',
+    'tavern',
+    'rain',
+    'dungeon',
+    'combat',
+    'arcane',
+  ]);
+  const mood: TableSoundscapeMood =
+    typeof s.mood === 'string' && validMoods.has(s.mood as TableSoundscapeMood)
+      ? (s.mood as TableSoundscapeMood)
+      : 'silence';
+
+  return {
+    mood,
+    playing: mood !== 'silence' && Boolean(s.playing),
+    volume: clampNum(s.volume, 0, 1, def.volume),
+    updatedBy: String(s.updatedBy || 'DM').slice(0, 40),
+    updatedAt: Number.isFinite(Number(s.updatedAt)) ? Number(s.updatedAt) : Date.now(),
   };
 }
 
@@ -520,5 +757,44 @@ export function sanitizeSharedRoll(raw: unknown): TableSharedRoll | null {
     isCriticalSuccess: Boolean(r.isCriticalSuccess),
     isCriticalFailure: Boolean(r.isCriticalFailure),
     timestamp: Number.isFinite(Number(r.timestamp)) ? Number(r.timestamp) : Date.now(),
+  };
+}
+
+export function normalizeRoomState(raw: unknown, fallbackRoomId: string): TableRoomState {
+  const base = createDefaultRoomState(fallbackRoomId);
+  if (!raw || typeof raw !== 'object') return base;
+  const r = raw as Record<string, unknown>;
+
+  return {
+    roomId: sanitizeRoomId(r.roomId || fallbackRoomId),
+    version: clampNum(r.version, 1, 1000000, 1),
+    updatedAt: Number.isFinite(Number(r.updatedAt)) ? Number(r.updatedAt) : Date.now(),
+    map: { ...base.map, ...sanitizeMapPatch(r.map) },
+    tokens: Array.isArray(r.tokens)
+      ? r.tokens.map(sanitizeToken).filter((x): x is TableToken => Boolean(x))
+      : [],
+    props: Array.isArray(r.props)
+      ? r.props.map(sanitizeMapProp).filter((x): x is TableMapProp => Boolean(x))
+      : [],
+    pins: Array.isArray(r.pins)
+      ? r.pins.map(sanitizePin).filter((x): x is TablePin => Boolean(x))
+      : [],
+    drawings: Array.isArray(r.drawings)
+      ? r.drawings.map(sanitizeDrawing).filter((x): x is TableDrawing => Boolean(x))
+      : [],
+    walls: Array.isArray(r.walls)
+      ? r.walls.map(sanitizeWallSegment).filter((x): x is TableWallSegment => Boolean(x))
+      : [],
+    fogEnabled: Boolean(r.fogEnabled),
+    dynamicVision: Boolean(r.dynamicVision),
+    fogShapes: Array.isArray(r.fogShapes)
+      ? r.fogShapes.map(sanitizeFogShape).filter((x): x is TableFogShape => Boolean(x))
+      : [],
+    combat: sanitizeCombatState(r.combat),
+    soundscape: sanitizeSoundscapeState(r.soundscape),
+    recentRolls: Array.isArray(r.recentRolls)
+      ? r.recentRolls.map(sanitizeSharedRoll).filter((x): x is TableSharedRoll => Boolean(x)).slice(0, 25)
+      : [],
+    playerPermissions: sanitizePlayerPermissionsMap(r.playerPermissions),
   };
 }

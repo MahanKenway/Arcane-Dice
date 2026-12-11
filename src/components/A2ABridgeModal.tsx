@@ -53,6 +53,8 @@ interface A2ABridgeModalProps {
   onSetPausedEquolTask: (task: PausedEquolTask | null) => void;
   agentCard?: A2AAgentCard;
   onExecuteInternalAction: (action: InternalAgentAction) => Record<string, unknown>;
+  pendingPrompt?: { id: string; query: string; mode: IkolCoDmMode } | null;
+  onConsumePendingPrompt?: () => void;
 }
 
 interface ThreadEntry {
@@ -147,6 +149,8 @@ export default function A2ABridgeModal({
   pausedEquolTask,
   onSetPausedEquolTask,
   onExecuteInternalAction,
+  pendingPrompt,
+  onConsumePendingPrompt,
 }: A2ABridgeModalProps) {
   const [activeTab, setActiveTab] = useState<'companion' | 'scene'>('companion');
   const [config, setConfig] = useState<EquolConnectionConfig>(() => ({
@@ -183,6 +187,12 @@ export default function A2ABridgeModal({
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const entrySeqRef = useRef(0);
+  const sendPromptRef = useRef<
+    (customQuery?: string, overrideMode?: IkolCoDmMode) => Promise<void>
+  >(async () => {});
+  const pendingPromptRef = useRef(pendingPrompt);
+  pendingPromptRef.current = pendingPrompt;
+  const consumedPromptIdRef = useRef<string | null>(null);
 
   const makeEntryId = (prefix: string) => {
     entrySeqRef.current += 1;
@@ -366,6 +376,18 @@ export default function A2ABridgeModal({
       setIsSending(false);
     }
   };
+  sendPromptRef.current = sendPrompt;
+
+  const pendingPromptId = pendingPrompt?.id || null;
+  useEffect(() => {
+    if (!isOpen || !pendingPromptId || isSending) return;
+    if (consumedPromptIdRef.current === pendingPromptId) return;
+    const target = pendingPromptRef.current;
+    if (!target || target.id !== pendingPromptId) return;
+    consumedPromptIdRef.current = pendingPromptId;
+    onConsumePendingPrompt?.();
+    void sendPromptRef.current(target.query, target.mode);
+  }, [isOpen, pendingPromptId, isSending, onConsumePendingPrompt]);
 
   const handleResumeWithLastRoll = async () => {
     if (!pausedEquolTask || !tableSnapshot.lastRoll || isSending) return;

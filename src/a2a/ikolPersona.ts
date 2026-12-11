@@ -47,6 +47,13 @@ export interface IkolCanvasContextSummary {
     category: string;
     notes?: string;
   }>;
+  combat?: {
+    active: boolean;
+    round: number;
+    activeTokenName?: string;
+    activeOwnerLabel?: string;
+    turnOrder?: string[];
+  };
 }
 
 export interface IkolStructuredCoDmResponse {
@@ -295,6 +302,15 @@ export function buildIkolUserPrompt(params: {
             .slice(0, 6)
             .map((p) => `[${p.category}] ${p.title}`)
             .join('; ')}`
+        );
+      }
+      if (c.combat?.active) {
+        lines.push(
+          `Turn-Based Mode: Round ${c.combat.round}${
+            c.combat.activeTokenName
+              ? ` · Current Turn: ${c.combat.activeTokenName} (${c.combat.activeOwnerLabel || 'DM'})`
+              : ''
+          }${c.combat.turnOrder && c.combat.turnOrder.length > 0 ? ` · Order: ${c.combat.turnOrder.join(' -> ')}` : ''}`
         );
       }
     }

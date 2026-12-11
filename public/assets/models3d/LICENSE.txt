@@ -1,0 +1,10 @@
+All 3D prop models in this directory (`*.glb`) are created by Quaternius (https://quaternius.com)
+and redistributed under the CC0 1.0 Universal (Public Domain Dedication) license:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Source packs (verified CC0-1.0):
+- Modular Dungeons Pack (Quaternius)
+- Modular Dungeon Pack (Quaternius)
+- Medieval Village Pack (Quaternius)
+- Ultimate RPG Pack (Quaternius)
+- Ultimate Nature Pack & Simple Nature Pack (Quaternius)

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import Konva from 'konva';
 import { createUid, PIN_CATEGORY_META } from '../table/presets';
+import { computeVisibilityPolygon, distancePointToSegment } from '../table/visionMath';
 import type {
   DrawingToolKind,
   FogBrushMode,
@@ -8,11 +9,14 @@ import type {
   PlayerTablePermissions,
   TableDrawing,
   TableFogShape,
+  TableMapProp,
   TableParticipant,
   TablePin,
   TablePingEvent,
   TableRoomState,
   TableToolMode,
+  TableWallSegment,
+  WallSegmentKind,
 } from '../table/types';
 
 export interface ArcaneTableCanvasHandle {
@@ -49,19 +53,25 @@ interface ArcaneTableCanvasProps {
   localPeerName: string;
   localPeerColor: string;
   selectedTokenId: string | null;
+  selectedPropId?: string | null;
   selectedPinId: string | null;
+  wallKind?: WallSegmentKind;
   activePings: TablePingEvent[];
   participants: TableParticipant[];
   remoteCursors: Record<string, { x: number; y: number }>;
   onSelectToken: (tokenId: string | null) => void;
+  onSelectProp?: (propId: string | null) => void;
   onSelectPin: (pinId: string | null) => void;
   onPlaceTokenAt: (x: number, y: number) => void;
   onPlacePinAt: (x: number, y: number) => void;
   onMoveToken: (tokenId: string, x: number, y: number, commit: boolean) => void;
+  onUpsertProp?: (prop: TableMapProp) => void;
   onMovePin: (pin: TablePin) => void;
   onAddDrawing: (drawing: TableDrawing) => void;
   onEraseDrawings: (drawingIds: string[]) => void;
   onAddFogShape: (shape: TableFogShape) => void;
+  onUpsertWall?: (wall: TableWallSegment) => void;
+  onDeleteWall?: (wallId: string) => void;
   onEmitPing: (ping: TablePingEvent) => void;
   onEmitCursor: (x: number, y: number) => void;
   onZoomChange: (zoomPercent: number) => void;
@@ -236,19 +246,25 @@ export default function ArcaneTableCanvas({
   localPeerName,
   localPeerColor,
   selectedTokenId,
+  selectedPropId = null,
   selectedPinId,
+  wallKind = 'wall',
   activePings,
   participants,
   remoteCursors,
   onSelectToken,
+  onSelectProp,
   onSelectPin,
   onPlaceTokenAt,
   onPlacePinAt,
   onMoveToken,
+  onUpsertProp,
   onMovePin,
   onAddDrawing,
   onEraseDrawings,
   onAddFogShape,
+  onUpsertWall,
+  onDeleteWall,
   onEmitPing,
   onEmitCursor,
   onZoomChange,
@@ -260,7 +276,9 @@ export default function ArcaneTableCanvas({
   const layersRef = useRef<{
     map: Konva.Layer;
     grid: Konva.Layer;
+    props: Konva.Layer;
     drawings: Konva.Layer;
+    walls: Konva.Layer;
     tokens: Konva.Layer;
     pins: Konva.Layer;
     fog: Konva.Layer;
@@ -320,16 +338,22 @@ export default function ArcaneTableCanvas({
     localPeerName,
     localPeerColor,
     selectedTokenId,
+    selectedPropId,
     selectedPinId,
+    wallKind,
     onSelectToken,
+    onSelectProp,
     onSelectPin,
     onPlaceTokenAt,
     onPlacePinAt,
     onMoveToken,
+    onUpsertProp,
     onMovePin,
     onAddDrawing,
     onEraseDrawings,
     onAddFogShape,
+    onUpsertWall,
+    onDeleteWall,
     onEmitPing,
     onEmitCursor,
     onZoomChange,
@@ -353,16 +377,22 @@ export default function ArcaneTableCanvas({
     localPeerName,
     localPeerColor,
     selectedTokenId,
+    selectedPropId,
     selectedPinId,
+    wallKind,
     onSelectToken,
+    onSelectProp,
     onSelectPin,
     onPlaceTokenAt,
     onPlacePinAt,
     onMoveToken,
+    onUpsertProp,
     onMovePin,
     onAddDrawing,
     onEraseDrawings,
     onAddFogShape,
+    onUpsertWall,
+    onDeleteWall,
     onEmitPing,
     onEmitCursor,
     onZoomChange,
@@ -372,7 +402,7 @@ export default function ArcaneTableCanvas({
 
   const gestureRef = useRef<{
     active: boolean;
-    kind: 'draw' | 'erase' | 'fog' | 'measure' | null;
+    kind: 'draw' | 'erase' | 'fog' | 'measure' | 'wall' | null;
     startX: number;
     startY: number;
     points: number[];
@@ -563,7 +593,9 @@ export default function ArcaneTableCanvas({
 
     const mapLayer = new Konva.Layer({ listening: false });
     const gridLayer = new Konva.Layer({ listening: false });
+    const propsLayer = new Konva.Layer();
     const drawingsLayer = new Konva.Layer({ listening: false });
+    const wallsLayer = new Konva.Layer();
     const tokensLayer = new Konva.Layer();
     const pinsLayer = new Konva.Layer();
     const fogLayer = new Konva.Layer({ listening: false });
@@ -571,7 +603,9 @@ export default function ArcaneTableCanvas({
 
     stage.add(mapLayer);
     stage.add(gridLayer);
+    stage.add(propsLayer);
     stage.add(drawingsLayer);
+    stage.add(wallsLayer);
     stage.add(tokensLayer);
     stage.add(pinsLayer);
     stage.add(fogLayer);
@@ -581,7 +615,9 @@ export default function ArcaneTableCanvas({
     layersRef.current = {
       map: mapLayer,
       grid: gridLayer,
+      props: propsLayer,
       drawings: drawingsLayer,
+      walls: wallsLayer,
       tokens: tokensLayer,
       pins: pinsLayer,
       fog: fogLayer,
@@ -681,21 +717,31 @@ export default function ArcaneTableCanvas({
       if (!scenePt) return;
 
       const sweepEraseAt = (pt: { x: number; y: number }) => {
-        if (!p.permissions.draw && !p.permissions.eraseAny && !p.isGmView) return;
         const invScale = 1 / Math.max(0.2, stage.scaleX());
         const eraserRadius = ((p.eraserSize || 26) / 2) * invScale;
-        const canEraseAny = p.isGmView || p.permissions.eraseAny;
-        const hits: string[] = [];
-        for (const drw of p.roomState.drawings) {
-          if (erasedInStrokeRef.current.has(drw.id)) continue;
-          if (!canEraseAny && drw.authorId !== p.localPeerId) continue;
-          if (doesEraserHitDrawing(drw, pt.x, pt.y, eraserRadius)) {
-            erasedInStrokeRef.current.add(drw.id);
-            hits.push(drw.id);
+        if (p.permissions.draw || p.permissions.eraseAny || p.isGmView) {
+          const canEraseAny = p.isGmView || p.permissions.eraseAny;
+          const hits: string[] = [];
+          for (const drw of p.roomState.drawings) {
+            if (erasedInStrokeRef.current.has(drw.id)) continue;
+            if (!canEraseAny && drw.authorId !== p.localPeerId) continue;
+            if (doesEraserHitDrawing(drw, pt.x, pt.y, eraserRadius)) {
+              erasedInStrokeRef.current.add(drw.id);
+              hits.push(drw.id);
+            }
+          }
+          if (hits.length > 0) {
+            p.onEraseDrawings(hits);
           }
         }
-        if (hits.length > 0) {
-          p.onEraseDrawings(hits);
+        if (p.isGmView || p.permissions.fog) {
+          for (const w of p.roomState.walls) {
+            if (erasedInStrokeRef.current.has(w.id)) continue;
+            if (distancePointToSegment(pt.x, pt.y, w.x1, w.y1, w.x2, w.y2) <= eraserRadius + 6) {
+              erasedInStrokeRef.current.add(w.id);
+              p.onDeleteWall?.(w.id);
+            }
+          }
         }
       };
 
@@ -718,6 +764,7 @@ export default function ArcaneTableCanvas({
       if (p.toolMode === 'select') {
         if (clickedStageBg) {
           p.onSelectToken(null);
+          p.onSelectProp?.(null);
           p.onSelectPin(null);
         }
         return;
@@ -885,6 +932,39 @@ export default function ArcaneTableCanvas({
         overlayLayer.add(strokePreview);
         g.previewNode = strokePreview;
         overlayLayer.batchDraw();
+        return;
+      }
+
+      if (p.toolMode === 'wall') {
+        if (!p.isGmView && !p.permissions.fog) return;
+        const step = Math.max(8, (p.roomState.map.gridSizePx || 70) / 2);
+        const startX = snapActive
+          ? p.roomState.map.offsetX + Math.round((scenePt.x - p.roomState.map.offsetX) / step) * step
+          : scenePt.x;
+        const startY = snapActive
+          ? p.roomState.map.offsetY + Math.round((scenePt.y - p.roomState.map.offsetY) / step) * step
+          : scenePt.y;
+
+        const g = gestureRef.current;
+        g.active = true;
+        g.kind = 'wall';
+        g.startX = startX;
+        g.startY = startY;
+        g.points = [startX, startY, startX, startY];
+
+        const invScale = 1 / Math.max(0.2, stage.scaleX());
+        const wallColor =
+          p.wallKind === 'door' ? '#f59e0b' : p.wallKind === 'window' ? '#38bdf8' : '#dfc088';
+        const previewLine = new Konva.Line({
+          points: g.points,
+          stroke: wallColor,
+          strokeWidth: 4 * invScale,
+          dash: [8 * invScale, 4 * invScale],
+          lineCap: 'round',
+        });
+        overlayLayer.add(previewLine);
+        g.previewNode = previewLine;
+        overlayLayer.batchDraw();
       }
     });
 
@@ -972,18 +1052,29 @@ export default function ArcaneTableCanvas({
       if (g.kind === 'erase') {
         const invScale = 1 / Math.max(0.2, stage.scaleX());
         const eraserRadius = ((p.eraserSize || 26) / 2) * invScale;
-        const canEraseAny = p.isGmView || p.permissions.eraseAny;
-        const hits: string[] = [];
-        for (const drw of p.roomState.drawings) {
-          if (erasedInStrokeRef.current.has(drw.id)) continue;
-          if (!canEraseAny && drw.authorId !== p.localPeerId) continue;
-          if (doesEraserHitDrawing(drw, scenePt.x, scenePt.y, eraserRadius)) {
-            erasedInStrokeRef.current.add(drw.id);
-            hits.push(drw.id);
+        if (p.isGmView || p.permissions.draw || p.permissions.eraseAny) {
+          const canEraseAny = p.isGmView || p.permissions.eraseAny;
+          const hits: string[] = [];
+          for (const drw of p.roomState.drawings) {
+            if (erasedInStrokeRef.current.has(drw.id)) continue;
+            if (!canEraseAny && drw.authorId !== p.localPeerId) continue;
+            if (doesEraserHitDrawing(drw, scenePt.x, scenePt.y, eraserRadius)) {
+              erasedInStrokeRef.current.add(drw.id);
+              hits.push(drw.id);
+            }
+          }
+          if (hits.length > 0) {
+            p.onEraseDrawings(hits);
           }
         }
-        if (hits.length > 0) {
-          p.onEraseDrawings(hits);
+        if (p.isGmView || p.permissions.fog) {
+          for (const w of p.roomState.walls) {
+            if (erasedInStrokeRef.current.has(w.id)) continue;
+            if (distancePointToSegment(scenePt.x, scenePt.y, w.x1, w.y1, w.x2, w.y2) <= eraserRadius + 6) {
+              erasedInStrokeRef.current.add(w.id);
+              p.onDeleteWall?.(w.id);
+            }
+          }
         }
         return;
       }
@@ -1023,6 +1114,18 @@ export default function ArcaneTableCanvas({
           label.position({ x: endPt.x + 12 * invScale, y: endPt.y - 24 * invScale });
           textNode.text(`${feet} ft (${squares.toFixed(1)} sq)`);
         }
+        overlayLayer.batchDraw();
+      } else if (g.kind === 'wall') {
+        const snapActive = shouldSnapNow(p.snapOverride, p.roomState.map.snapToGrid);
+        const step = Math.max(8, (p.roomState.map.gridSizePx || 70) / 2);
+        const endX = snapActive
+          ? p.roomState.map.offsetX + Math.round((scenePt.x - p.roomState.map.offsetX) / step) * step
+          : scenePt.x;
+        const endY = snapActive
+          ? p.roomState.map.offsetY + Math.round((scenePt.y - p.roomState.map.offsetY) / step) * step
+          : scenePt.y;
+        g.points = [g.startX, g.startY, endX, endY];
+        (g.previewNode as Konva.Line).points(g.points);
         overlayLayer.batchDraw();
       } else if (g.kind === 'draw') {
         if (p.drawingKind === 'brush') {
@@ -1151,6 +1254,21 @@ export default function ArcaneTableCanvas({
             authorId: p.localPeerId,
           });
         }
+      } else if (g.kind === 'wall' && g.previewNode) {
+        g.previewNode.destroy();
+        overlayLayer.batchDraw();
+        const [x1, y1, x2, y2] = g.points;
+        if (g.points.length >= 4 && Math.hypot(x2 - x1, y2 - y1) >= 12) {
+          p.onUpsertWall?.({
+            id: createUid('wall'),
+            x1,
+            y1,
+            x2,
+            y2,
+            kind: p.wallKind || 'wall',
+            open: false,
+          });
+        }
       } else if (g.kind === 'fog' && g.previewNode) {
         g.previewNode.destroy();
         overlayLayer.batchDraw();
@@ -1239,19 +1357,24 @@ export default function ArcaneTableCanvas({
     };
   }, []);
 
-  // Dynamically toggle token/pin hit-testing and eraser reticle cleanup when tool changes
+  // Dynamically toggle token/prop/wall/pin hit-testing and eraser reticle cleanup when tool changes
   useEffect(() => {
     const layers = layersRef.current;
     if (!layers) return;
     const allowTokenClick = toolMode === 'select' || toolMode === 'token';
     const allowPinClick = toolMode === 'select' || toolMode === 'pin';
+    const allowPropClick = toolMode === 'select' && (isGmView || permissions.map || permissions.manageTokens);
+    const allowWallClick =
+      (toolMode === 'select' || toolMode === 'wall') && (isGmView || permissions.fog);
+    layers.props.listening(allowPropClick);
+    layers.walls.listening(allowWallClick);
     layers.tokens.listening(allowTokenClick);
     layers.pins.listening(allowPinClick);
     if (toolMode !== 'eraser' && eraserCursorRef.current?.visible()) {
       eraserCursorRef.current.visible(false);
       layers.overlay.batchDraw();
     }
-  }, [toolMode]);
+  }, [toolMode, isGmView, permissions.map, permissions.manageTokens, permissions.fog]);
 
   // Render Map + Tactical Grid Layers
   useEffect(() => {
@@ -1417,6 +1540,221 @@ export default function ArcaneTableCanvas({
     scheduleBackdropCapture();
   }, [roomState.drawings]);
 
+  // Render Dedicated Map Props / Tile Layer
+  useEffect(() => {
+    const layers = layersRef.current;
+    if (!layers) return;
+
+    const renderProps = () => {
+      layers.props.destroyChildren();
+      const canEditProps = isGmView || permissions.map || permissions.manageTokens;
+
+      for (const prop of roomState.props) {
+        if (prop.hiddenFromPlayers && !isGmView) continue;
+        const isSelected = prop.id === selectedPropId;
+        const group = new Konva.Group({
+          x: prop.x,
+          y: prop.y,
+          rotation: prop.rotation || 0,
+          draggable: toolMode === 'select' && !prop.locked && canEditProps,
+          opacity: prop.hiddenFromPlayers ? prop.opacity * 0.48 : prop.opacity,
+        });
+
+        const img = getCachedImage(prop.imageUrl, renderProps);
+        if (img) {
+          group.add(
+            new Konva.Image({
+              image: img,
+              x: -prop.width / 2,
+              y: -prop.height / 2,
+              width: prop.width,
+              height: prop.height,
+            })
+          );
+        } else {
+          group.add(
+            new Konva.Rect({
+              x: -prop.width / 2,
+              y: -prop.height / 2,
+              width: prop.width,
+              height: prop.height,
+              fill: 'rgba(20, 18, 30, 0.7)',
+              stroke: 'rgba(223, 192, 136, 0.4)',
+              strokeWidth: 1,
+            })
+          );
+        }
+
+        if (isSelected) {
+          group.add(
+            new Konva.Rect({
+              x: -prop.width / 2 - 4,
+              y: -prop.height / 2 - 4,
+              width: prop.width + 8,
+              height: prop.height + 8,
+              stroke: '#f7e5b7',
+              strokeWidth: 1.75,
+              dash: [7, 4],
+              listening: false,
+            })
+          );
+        }
+
+        group.on('mousedown touchstart', (evt) => {
+          const me = evt.evt as MouseEvent;
+          if (me && typeof me.button === 'number' && me.button === 2) return;
+          const p = propsRef.current;
+          if (p.toolMode !== 'select') return;
+          evt.cancelBubble = true;
+          p.onSelectProp?.(prop.id);
+        });
+
+        group.on('dragend', () => {
+          propsRef.current.onUpsertProp?.({
+            ...prop,
+            x: group.x(),
+            y: group.y(),
+          });
+          scheduleBackdropCapture();
+        });
+
+        layers.props.add(group);
+      }
+
+      layers.props.batchDraw();
+    };
+
+    renderProps();
+  }, [
+    roomState.props,
+    isGmView,
+    permissions.map,
+    permissions.manageTokens,
+    selectedPropId,
+    toolMode,
+  ]);
+
+  // Render Tactical Walls, Doors & Windows Layer
+  useEffect(() => {
+    const layers = layersRef.current;
+    if (!layers) return;
+    layers.walls.destroyChildren();
+
+    const canEditWalls = isGmView || permissions.fog;
+
+    for (const wall of roomState.walls) {
+      const group = new Konva.Group();
+
+      if (wall.kind === 'wall') {
+        group.add(
+          new Konva.Line({
+            points: [wall.x1, wall.y1, wall.x2, wall.y2],
+            stroke: '#07060d',
+            strokeWidth: 8,
+            lineCap: 'round',
+          })
+        );
+        group.add(
+          new Konva.Line({
+            points: [wall.x1, wall.y1, wall.x2, wall.y2],
+            stroke: wall.color || '#dfc088',
+            strokeWidth: 3.5,
+            lineCap: 'round',
+          })
+        );
+        [
+          [wall.x1, wall.y1],
+          [wall.x2, wall.y2],
+        ].forEach(([cx, cy]) => {
+          group.add(
+            new Konva.Circle({
+              x: cx,
+              y: cy,
+              radius: 4,
+              fill: '#dfc088',
+              stroke: '#07060d',
+              strokeWidth: 1.5,
+              listening: false,
+            })
+          );
+        });
+      } else if (wall.kind === 'window') {
+        group.add(
+          new Konva.Line({
+            points: [wall.x1, wall.y1, wall.x2, wall.y2],
+            stroke: '#0b2538',
+            strokeWidth: 6,
+            lineCap: 'round',
+          })
+        );
+        group.add(
+          new Konva.Line({
+            points: [wall.x1, wall.y1, wall.x2, wall.y2],
+            stroke: '#38bdf8',
+            strokeWidth: 2.5,
+            dash: [10, 4],
+            lineCap: 'round',
+          })
+        );
+      } else {
+        // Door: solid amber bar when closed; green dashed pass-through + knob when open
+        group.add(
+          new Konva.Line({
+            points: [wall.x1, wall.y1, wall.x2, wall.y2],
+            stroke: wall.open ? 'rgba(52, 211, 153, 0.35)' : '#1c1208',
+            strokeWidth: 10,
+            lineCap: 'round',
+          })
+        );
+        group.add(
+          new Konva.Line({
+            points: [wall.x1, wall.y1, wall.x2, wall.y2],
+            stroke: wall.open ? '#34d399' : '#f59e0b',
+            strokeWidth: wall.open ? 2.5 : 5,
+            dash: wall.open ? [6, 5] : undefined,
+            lineCap: 'round',
+          })
+        );
+        const mx = (wall.x1 + wall.x2) / 2;
+        const my = (wall.y1 + wall.y2) / 2;
+        group.add(
+          new Konva.Circle({
+            x: mx,
+            y: my,
+            radius: 5.5,
+            fill: wall.open ? '#064e3b' : '#fef3c7',
+            stroke: wall.open ? '#34d399' : '#78350f',
+            strokeWidth: 1.75,
+          })
+        );
+
+        group.on('mousedown touchstart', (evt) => {
+          const me = evt.evt as MouseEvent;
+          if (me && typeof me.button === 'number' && me.button === 2) return;
+          const p = propsRef.current;
+          if (!p.isGmView && !p.permissions.fog) return;
+          if (p.toolMode !== 'select' && p.toolMode !== 'wall') return;
+          evt.cancelBubble = true;
+          p.onUpsertWall?.({
+            ...wall,
+            open: !wall.open,
+          });
+        });
+      }
+
+      if (canEditWalls && (wall.kind === 'wall' || wall.kind === 'window')) {
+        group.on('dblclick', (evt) => {
+          evt.cancelBubble = true;
+          propsRef.current.onDeleteWall?.(wall.id);
+        });
+      }
+
+      layers.walls.add(group);
+    }
+
+    layers.walls.batchDraw();
+  }, [roomState.walls, isGmView, permissions.fog, toolMode]);
+
   // Render Tokens Layer
   useEffect(() => {
     const layers = layersRef.current;
@@ -1431,6 +1769,9 @@ export default function ArcaneTableCanvas({
       layers.tokens.destroyChildren();
       const gridPx = Math.max(24, roomState.map.gridSizePx);
       const feetPerSq = roomState.map.feetPerSquare || 5;
+      const activeTurnTokenId = roomState.combat.active
+        ? roomState.combat.entries[roomState.combat.currentTurnIndex]?.tokenId ?? null
+        : null;
 
       for (const token of roomState.tokens) {
         if (token.hiddenFromPlayers && !isGmView) continue;
@@ -1438,17 +1779,44 @@ export default function ArcaneTableCanvas({
         const diameter = Math.max(28, gridPx * token.sizeUnits * 0.92);
         const radius = diameter / 2;
         const isSelected = token.id === selectedTokenId;
+        const isActiveTurn = activeTurnTokenId === token.id;
 
         const canMoveThisToken =
           isGmView ||
           permissions.manageTokens ||
           (permissions.moveOwnTokens && token.ownerPeerId === localPeerId);
+        const blockedByTurnLock =
+          !isGmView &&
+          roomState.combat.active &&
+          roomState.combat.lockOutOfTurn &&
+          activeTurnTokenId !== token.id;
         const group = new Konva.Group({
           x: token.x,
           y: token.y,
-          draggable: toolMode === 'select' && !token.locked && canMoveThisToken,
+          draggable:
+            toolMode === 'select' && !token.locked && canMoveThisToken && !blockedByTurnLock,
           opacity: token.hiddenFromPlayers ? 0.55 : 1,
         });
+
+        if (isActiveTurn) {
+          group.add(
+            new Konva.Circle({
+              radius: radius + 11,
+              stroke: '#f59e0b',
+              strokeWidth: 2.5,
+              dash: [10, 5],
+              listening: false,
+            })
+          );
+          group.add(
+            new Konva.Circle({
+              radius: radius + 6,
+              stroke: 'rgba(254, 243, 199, 0.75)',
+              strokeWidth: 1.2,
+              listening: false,
+            })
+          );
+        }
 
         if (token.auraRadiusFt > 0) {
           const auraPx = (token.auraRadiusFt / feetPerSq) * gridPx + radius;
@@ -1893,6 +2261,7 @@ export default function ArcaneTableCanvas({
     renderTokens();
   }, [
     roomState.tokens,
+    roomState.combat,
     roomState.map.gridSizePx,
     roomState.map.feetPerSquare,
     isGmView,
@@ -2103,17 +2472,66 @@ export default function ArcaneTableCanvas({
       }
     }
 
+    // Dynamic Raycast Visibility Polygons behind walls & closed doors
+    if (roomState.dynamicVision) {
+      const gridPx = Math.max(24, roomState.map.gridSizePx || 70);
+      const feetPerSq = Math.max(1, roomState.map.feetPerSquare || 5);
+      const visibleTokens = roomState.tokens.filter((t) => !t.hiddenFromPlayers && (t.visionRangeFt ?? 60) > 0);
+      const myOwnedTokens = visibleTokens.filter((t) => t.ownerPeerId === localPeerId);
+      const sightEmitters = isGmView
+        ? visibleTokens
+        : myOwnedTokens.length > 0
+        ? myOwnedTokens
+        : visibleTokens;
+
+      for (const tok of sightEmitters) {
+        const rangeFt = Math.max(10, tok.visionRangeFt ?? 60);
+        const radiusPx = Math.max(gridPx * 1.5, (rangeFt / feetPerSq) * gridPx);
+        const poly = computeVisibilityPolygon(tok.x, tok.y, radiusPx, roomState.walls, {
+          width: roomState.map.offsetX + mapW,
+          height: roomState.map.offsetY + mapH,
+        });
+        if (poly.length >= 6) {
+          fogGroup.add(
+            new Konva.Line({
+              points: poly,
+              closed: true,
+              fillRadialGradientStartPoint: { x: tok.x, y: tok.y },
+              fillRadialGradientStartRadius: 0,
+              fillRadialGradientEndPoint: { x: tok.x, y: tok.y },
+              fillRadialGradientEndRadius: radiusPx,
+              fillRadialGradientColorStops: [
+                0,
+                '#05040b',
+                0.84,
+                '#05040b',
+                1,
+                'rgba(5, 4, 11, 0)',
+              ],
+              globalCompositeOperation: 'destination-out',
+            })
+          );
+        }
+      }
+    }
+
     layers.fog.add(fogGroup);
     layers.fog.batchDraw();
     scheduleBackdropCapture();
   }, [
     roomState.fogEnabled,
+    roomState.dynamicVision,
     roomState.fogShapes,
+    roomState.walls,
+    roomState.tokens,
     roomState.map.width,
     roomState.map.height,
     roomState.map.scale,
     roomState.map.offsetX,
     roomState.map.offsetY,
+    roomState.map.gridSizePx,
+    roomState.map.feetPerSquare,
+    localPeerId,
     isGmView,
   ]);
 

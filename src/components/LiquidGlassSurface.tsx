@@ -13,6 +13,7 @@ interface BackdropSnapshotState {
   originLeft: number;
   originTop: number;
   version: number;
+  disableWebgl?: boolean;
 }
 
 const LiquidGlassBackdropContext = createContext<BackdropSnapshotState>({
@@ -22,17 +23,20 @@ const LiquidGlassBackdropContext = createContext<BackdropSnapshotState>({
   originLeft: 0,
   originTop: 0,
   version: 0,
+  disableWebgl: false,
 });
 
 export function LiquidGlassBackdropProvider({
   snapshot,
+  disableWebgl = false,
   children,
 }: {
   snapshot: BackdropSnapshotState;
+  disableWebgl?: boolean;
   children: React.ReactNode;
 }) {
   return (
-    <LiquidGlassBackdropContext.Provider value={snapshot}>
+    <LiquidGlassBackdropContext.Provider value={{ ...snapshot, disableWebgl }}>
       {children}
     </LiquidGlassBackdropContext.Provider>
   );
@@ -101,6 +105,10 @@ export default function LiquidGlassSurface({
   };
 
   useEffect(() => {
+    if (backdrop.disableWebgl) {
+      setWebglActive(false);
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     const engine = new LiquidGlassSurfaceEngine(canvas);
@@ -175,7 +183,7 @@ export default function LiquidGlassSurface({
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [backdrop.disableWebgl]);
 
   useEffect(() => {
     const host = hostRef.current;

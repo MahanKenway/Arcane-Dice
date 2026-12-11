@@ -1,4 +1,4 @@
-import type { TableToken, VoiceCodecPreset } from './types';
+import type { TableSoundscapeMood, TableToken, VoiceCodecPreset } from './types';
 
 export interface SoundboardCueMeta {
   id: 'bell' | 'horn' | 'chime' | 'nat20' | 'thunder';
@@ -314,4 +314,346 @@ export function tuneOpusSdp(sdp: string, preset: VoiceCodecPreset): string {
   }
 
   return nextLines.join('\r\n');
+}
+
+export interface AmbientMoodMeta {
+  id: TableSoundscapeMood;
+  label: string;
+  caption: string;
+}
+
+export const AMBIENT_MOOD_PRESETS: AmbientMoodMeta[] = [
+  { id: 'silence', label: 'Silence', caption: 'No ambient loop' },
+  { id: 'tavern', label: 'Tavern Hearth', caption: 'Warm embers & lute drone' },
+  { id: 'rain', label: 'Storm Rain', caption: 'Steady rainfall & distant wind' },
+  { id: 'dungeon', label: 'Crypt Hollow', caption: 'Deep cavern resonance & drips' },
+  { id: 'combat', label: 'War Drums', caption: 'Low pulse & tense brass' },
+  { id: 'arcane', label: 'Arcane Sanctum', caption: 'Ethereal crystal harmonics' },
+];
+
+/**
+ * Procedural Web Audio ambient soundscape generator for tabletop sessions.
+ * Synthesizes looping atmosphere locally from synced `TableSoundscapeState` without external MP3 dependencies.
+ */
+export class SyncedAmbientEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private activeNodes: AudioNode[] = [];
+  private timers: ReturnType<typeof setInterval>[] = [];
+  private currentMood: TableSoundscapeMood = 'silence';
+  private isPlaying = false;
+  private targetGain = 0;
+
+  private ensureContext(): AudioContext | null {
+    if (this.ctx && this.ctx.state !== 'closed') return this.ctx;
+    this.ctx = createAudioContext();
+    if (!this.ctx) return null;
+    this.masterGain = this.ctx.createGain();
+    this.masterGain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+    this.masterGain.connect(this.ctx.destination);
+    return this.ctx;
+  }
+
+  private clearActiveNodes() {
+    for (const timer of this.timers) clearInterval(timer);
+    this.timers = [];
+    for (const node of this.activeNodes) {
+      try {
+        if ('stop' in node && typeof (node as AudioScheduledSourceNode).stop === 'function') {
+          (node as AudioScheduledSourceNode).stop();
+        }
+      } catch {
+        // Ignore already stopped source
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore already disconnected node
+      }
+    }
+    this.activeNodes = [];
+  }
+
+  private createNoiseBuffer(ctx: AudioContext, seconds = 3): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    // Soft pink-ish filtered noise approximation
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.950 * b2 + white * 0.048;
+      data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2) * 0.8));
+    }
+    return buf;
+  }
+
+  private startMoodGraph(mood: TableSoundscapeMood) {
+    this.clearActiveNodes();
+    if (mood === 'silence') return;
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    const bus = this.masterGain;
+
+    if (mood === 'tavern') {
+      // Warm crackle noise + soft fifth chord drone
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.createNoiseBuffer(ctx, 4);
+      noise.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 650;
+      bp.Q.value = 0.8;
+      const nGain = ctx.createGain();
+      nGain.gain.value = 0.18;
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(bus);
+      noise.start();
+      this.activeNodes.push(noise, bp, nGain);
+
+      [130.81, 196.0, 261.63].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const lp = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.value = freq;
+        lp.type = 'lowpass';
+        lp.frequency.value = 420;
+        g.gain.value = idx === 0 ? 0.09 : 0.045;
+        osc.connect(lp);
+        lp.connect(g);
+        g.connect(bus);
+        osc.start();
+        this.activeNodes.push(osc, lp, g);
+      });
+
+      const crackleTimer = setInterval(() => {
+        if (!this.isPlaying || ctx.state !== 'running' || !this.masterGain) return;
+        const now = ctx.currentTime;
+        const pop = ctx.createOscillator();
+        const pg = ctx.createGain();
+        pop.type = 'triangle';
+        pop.frequency.setValueAtTime(900 + Math.random() * 1400, now);
+        pg.gain.setValueAtTime(0.0005, now);
+        pg.gain.exponentialRampToValueAtTime(0.05, now + 0.008);
+        pg.gain.exponentialRampToValueAtTime(0.0005, now + 0.045);
+        pop.connect(pg);
+        pg.connect(this.masterGain);
+        pop.start(now);
+        pop.stop(now + 0.05);
+      }, 650);
+      this.timers.push(crackleTimer);
+      return;
+    }
+
+    if (mood === 'rain') {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.createNoiseBuffer(ctx, 4);
+      noise.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1850;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 260;
+      const g = ctx.createGain();
+      g.gain.value = 0.42;
+      noise.connect(hp);
+      hp.connect(lp);
+      lp.connect(g);
+      g.connect(bus);
+      noise.start();
+      this.activeNodes.push(noise, hp, lp, g);
+
+      // Slow LFO modulating wind sweep
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.frequency.value = 0.14;
+      lfoGain.gain.value = 550;
+      lfo.connect(lfoGain);
+      lfoGain.connect(lp.frequency);
+      lfo.start();
+      this.activeNodes.push(lfo, lfoGain);
+      return;
+    }
+
+    if (mood === 'dungeon') {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.createNoiseBuffer(ctx, 4);
+      noise.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 240;
+      const ng = ctx.createGain();
+      ng.gain.value = 0.28;
+      noise.connect(lp);
+      lp.connect(ng);
+      ng.connect(bus);
+      noise.start();
+      this.activeNodes.push(noise, lp, ng);
+
+      [55, 82.41].forEach((freq) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        g.gain.value = 0.09;
+        osc.connect(g);
+        g.connect(bus);
+        osc.start();
+        this.activeNodes.push(osc, g);
+      });
+
+      const dripTimer = setInterval(() => {
+        if (!this.isPlaying || ctx.state !== 'running' || !this.masterGain) return;
+        if (Math.random() > 0.55) return;
+        const now = ctx.currentTime;
+        const drip = ctx.createOscillator();
+        const dg = ctx.createGain();
+        const baseF = 820 + Math.random() * 520;
+        drip.type = 'sine';
+        drip.frequency.setValueAtTime(baseF, now);
+        drip.frequency.exponentialRampToValueAtTime(baseF * 1.45, now + 0.09);
+        dg.gain.setValueAtTime(0.001, now);
+        dg.gain.exponentialRampToValueAtTime(0.06, now + 0.012);
+        dg.gain.exponentialRampToValueAtTime(0.0005, now + 0.24);
+        drip.connect(dg);
+        dg.connect(this.masterGain);
+        drip.start(now);
+        drip.stop(now + 0.26);
+      }, 1900);
+      this.timers.push(dripTimer);
+      return;
+    }
+
+    if (mood === 'combat') {
+      // Deep string tension drone + rhythmic war drum pulse
+      [73.42, 110, 146.83].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const lp = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        osc.type = i === 0 ? 'sawtooth' : 'triangle';
+        osc.frequency.value = freq;
+        lp.type = 'lowpass';
+        lp.frequency.value = 260;
+        g.gain.value = i === 0 ? 0.08 : 0.05;
+        osc.connect(lp);
+        lp.connect(g);
+        g.connect(bus);
+        osc.start();
+        this.activeNodes.push(osc, lp, g);
+      });
+
+      let beat = 0;
+      const drumTimer = setInterval(() => {
+        if (!this.isPlaying || ctx.state !== 'running' || !this.masterGain) return;
+        const now = ctx.currentTime;
+        const accent = beat % 4 === 0;
+        beat += 1;
+        const drum = ctx.createOscillator();
+        const dg = ctx.createGain();
+        drum.type = 'sine';
+        drum.frequency.setValueAtTime(accent ? 98 : 78, now);
+        drum.frequency.exponentialRampToValueAtTime(36, now + 0.22);
+        dg.gain.setValueAtTime(0.001, now);
+        dg.gain.linearRampToValueAtTime(accent ? 0.28 : 0.16, now + 0.015);
+        dg.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
+        drum.connect(dg);
+        dg.connect(this.masterGain);
+        drum.start(now);
+        drum.stop(now + 0.36);
+      }, 480);
+      this.timers.push(drumTimer);
+      return;
+    }
+
+    if (mood === 'arcane') {
+      [220, 329.63, 440, 659.25].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        g.gain.value = 0.04 / (idx + 0.7);
+        osc.connect(g);
+        g.connect(bus);
+        osc.start();
+        this.activeNodes.push(osc, g);
+      });
+
+      const chimeTimer = setInterval(() => {
+        if (!this.isPlaying || ctx.state !== 'running' || !this.masterGain) return;
+        const notes = [880, 987.77, 1174.66, 1318.51, 1760];
+        const freq = notes[Math.floor(Math.random() * notes.length)];
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+        g.gain.setValueAtTime(0.0008, now);
+        g.gain.exponentialRampToValueAtTime(0.045, now + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.0005, now + 1.4);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + 1.45);
+      }, 2100);
+      this.timers.push(chimeTimer);
+    }
+  }
+
+  public sync(opts: { mood: TableSoundscapeMood; playing: boolean; volume: number; localMuted: boolean }) {
+    const shouldPlay = opts.playing && opts.mood !== 'silence' && !opts.localMuted && opts.volume > 0.01;
+    this.targetGain = shouldPlay ? Math.max(0.0001, Math.min(1, opts.volume)) * 0.45 : 0.0001;
+
+    if (!shouldPlay) {
+      this.isPlaying = false;
+      if (this.ctx && this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.2);
+      }
+      if (!opts.playing || opts.mood === 'silence') {
+        this.clearActiveNodes();
+        this.currentMood = 'silence';
+      }
+      return;
+    }
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    if (this.currentMood !== opts.mood || this.activeNodes.length === 0) {
+      this.currentMood = opts.mood;
+      this.isPlaying = true;
+      this.startMoodGraph(opts.mood);
+    } else {
+      this.isPlaying = true;
+    }
+    this.masterGain.gain.setTargetAtTime(this.targetGain, ctx.currentTime, 0.25);
+  }
+
+  public unlock() {
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
+  public dispose() {
+    this.isPlaying = false;
+    this.clearActiveNodes();
+    if (this.ctx && this.ctx.state !== 'closed') {
+      this.ctx.close().catch(() => {});
+    }
+    this.ctx = null;
+    this.masterGain = null;
+  }
 }
