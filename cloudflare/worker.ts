@@ -7,6 +7,7 @@ import {
   setEdgeCachedSnapshot,
   type EdgeAiBinding,
 } from './ikolEdge';
+import { handleMcpRequest } from './mcp';
 import {
   generateCoturnIceServer,
   mintLiveKitAccessToken,
@@ -65,6 +66,7 @@ export interface Env {
   IKOL_AI?: Fetcher;
   IKOL_AI_SHARED_SECRET?: string;
   ARCANE_AI_SHARED_SECRET?: string;
+  MCP_SHARED_SECRET?: string;
 }
 
 const MAX_TOKENS_PER_ROOM = 250;
@@ -1515,14 +1517,15 @@ export default {
       request.method === 'OPTIONS' &&
       (url.pathname.startsWith('/api/') ||
         url.pathname.startsWith('/.well-known/') ||
-        url.pathname === '/a2a')
+        url.pathname === '/a2a' ||
+        url.pathname === '/mcp')
     ) {
       return new Response(null, {
         status: 204,
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization, A2A-Version, X-A2A-Extensions',
+          'Access-Control-Allow-Headers': 'Content-Type, Accept, Authorization, A2A-Version, X-A2A-Extensions, Mcp-Session-Id',
         },
       });
     }
@@ -1602,6 +1605,11 @@ export default {
         }
       }
       return handleEdgeA2ARequest(request, env, currentSnapshot);
+    }
+
+    // 2b. MCP Streamable HTTP adapter over the shared deterministic Command Kernel.
+    if (url.pathname === '/mcp') {
+      return handleMcpRequest(request, env, getEdgeCachedSnapshot());
     }
 
     if (url.pathname.startsWith('/api/a2a/equol/')) {

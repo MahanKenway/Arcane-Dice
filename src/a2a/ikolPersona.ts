@@ -531,7 +531,7 @@ export function parseIkolModelOutput(rawText: string): IkolStructuredCoDmRespons
             gmOnly: parseBooleanLike(h.gmOnly) ?? false,
           };
         })
-        .filter((h): h is IkolMapHookSuggestion => Boolean(h))
+        .filter((h) => h !== null)
         .slice(0, 2)
     : [];
 
