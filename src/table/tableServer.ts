@@ -22,12 +22,15 @@ import type {
 } from './types';
 import {
   ALLOWED_IMAGE_MIMES,
+  ALLOWED_MODEL_MIMES,
   clampNum,
   createDefaultRoomState,
   DEFAULT_PLAYER_PERMISSIONS,
   formatPartyCode,
   generateUnambiguousPartyCode,
+  isGlbBinaryMagic,
   MAX_IMAGE_ASSET_BYTES,
+  MAX_MODEL_ASSET_BYTES,
   normalizePartyCode,
   normalizeRoomState,
   resolveEffectivePermissions,
@@ -498,25 +501,40 @@ export function createTableApiRouter(): Router {
 
   router.post(
     '/api/table/assets',
-    express.raw({ type: 'image/*', limit: MAX_IMAGE_ASSET_BYTES }),
+    express.raw({
+      type: ['image/*', 'model/gltf-binary', 'application/octet-stream'],
+      limit: MAX_IMAGE_ASSET_BYTES,
+    }),
     (req, res) => {
       const contentType = String(req.headers['content-type'] || '')
         .split(';')[0]
         .trim()
         .toLowerCase();
 
-      if (!ALLOWED_IMAGE_MIMES.has(contentType)) {
-        return res.status(415).json({ error: 'Unsupported image MIME type' });
+      const isImage = ALLOWED_IMAGE_MIMES.has(contentType);
+      const isModel = ALLOWED_MODEL_MIMES.has(contentType);
+      if (!isImage && !isModel) {
+        return res.status(415).json({ error: 'Unsupported asset MIME type' });
       }
 
       const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_ASSET_BYTES) {
-        return res.status(413).json({ error: 'Asset must be between 1 byte and 6 MB' });
+      const maxBytes = isModel ? MAX_MODEL_ASSET_BYTES : MAX_IMAGE_ASSET_BYTES;
+      if (buf.byteLength === 0 || buf.byteLength > maxBytes) {
+        return res.status(413).json({
+          error: isModel
+            ? '3D model must be between 1 byte and 5 MB'
+            : 'Asset must be between 1 byte and 6 MB',
+        });
       }
 
+      if (isModel && !isGlbBinaryMagic(buf)) {
+        return res.status(415).json({ error: 'Uploaded file is not a valid binary .glb model' });
+      }
+
+      const storedMime = isModel ? 'model/gltf-binary' : contentType;
       const assetId = crypto.createHash('sha256').update(buf).digest('hex');
       rememberAsset(assetId, {
-        mime: contentType,
+        mime: storedMime,
         data: buf,
         createdAt: Date.now(),
       });
@@ -525,7 +543,7 @@ export function createTableApiRouter(): Router {
         assetId,
         url: `/api/table/assets/${assetId}`,
         bytes: buf.byteLength,
-        mime: contentType,
+        mime: storedMime,
         storage: 'node-lru',
       });
     }
@@ -1133,6 +1151,8 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
                   shape: cleanTok.shape,
                   borderColor: cleanTok.borderColor,
                   imageUrl: cleanTok.imageUrl || existing.imageUrl,
+                  model3dId: cleanTok.model3dId,
+                  model3dUrl: cleanTok.model3dUrl,
                   crop: cleanTok.imageUrl ? cleanTok.crop : existing.crop,
                   hpCurrent: cleanTok.hpCurrent,
                   hpMax: cleanTok.hpMax,

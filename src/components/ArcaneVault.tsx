@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { X, Play, Copy, Check, Terminal, Code, Cpu, Gem, Binary, CheckCircle2, Monitor } from 'lucide-react';
 import { EASTER_EGG_LANGUAGES, EasterEggLanguage } from '../data/easterEggs';
 import { DiceMaterial } from './DiceIcons';
+import { L, useAppLanguage } from '../i18n';
 
 interface ArcaneVaultProps {
   isOpen: boolean;
@@ -12,6 +13,7 @@ interface ArcaneVaultProps {
 }
 
 export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMaterial }: ArcaneVaultProps) {
+  const { lang, isFa } = useAppLanguage();
   const [selectedLang, setSelectedLang] = useState<EasterEggLanguage>(EASTER_EGG_LANGUAGES[0]);
   const [copied, setCopied] = useState(false);
   const [viewMode, setViewMode] = useState<'editor' | 'terminal'>('terminal');
@@ -176,6 +178,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
 
           {/* Modal Card */}
           <motion.div
+            dir={isFa ? 'rtl' : 'ltr'}
             initial={{ scale: 0.95, y: 20, opacity: 0 }}
             animate={{ scale: 1, y: 0, opacity: 1 }}
             exit={{ scale: 0.95, y: 20, opacity: 0 }}
@@ -188,17 +191,17 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                 <Binary className="w-5 h-5 text-[#dfc088] shrink-0" aria-hidden="true" />
                 <div>
                   <h2 id="arcane-sanctum-title" className="text-lg sm:text-xl font-semibold font-serif text-[#f4efe6] tracking-wide">
-                    Arcane Code Sanctum
+                    {L(lang, 'Arcane Code Sanctum', 'تالار کدهای باستانی')}
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Simulated esoteric compilers and arcane dice shader definitions
+                    {L(lang, 'Simulated esoteric compilers and arcane dice shader definitions', 'کامپایلرهای باحال قدیمی و باز کردن ظاهرهای مخفی برای تاس')}
                   </p>
                 </div>
               </div>
               <button
                 onClick={onClose}
                 className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
-                aria-label="Close Sanctum"
+                aria-label={L(lang, 'Close Sanctum', 'بستن تالار')}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -209,7 +212,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
               {/* Left Sidebar: Language Tabs */}
               <div className="w-full md:w-64 bg-black/35 border-r border-[#c9a461]/15 p-4 overflow-y-auto flex md:flex-col gap-2 shrink-0 border-b md:border-b-0 hide-scrollbar">
                 <div className="text-[11px] font-serif font-semibold text-[#dfc088]/75 uppercase tracking-[0.18em] px-2 mb-1 hidden md:block">
-                  Ancient Multiverse
+                  {L(lang, 'Ancient Multiverse', 'زبان‌های قدیمی')}
                 </div>
                 {EASTER_EGG_LANGUAGES.map((lang) => {
                   const isActive = selectedLang.id === lang.id;
@@ -283,7 +286,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                       }`}
                     >
                       <Terminal className="w-3.5 h-3.5" />
-                      Terminal
+                      {L(lang, 'Terminal', 'ترمینال')}
                     </button>
                     <button
                       onClick={() => setViewMode('editor')}
@@ -294,7 +297,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                       }`}
                     >
                       <Code className="w-3.5 h-3.5" />
-                      Source
+                      {L(lang, 'Source', 'کد منبع')}
                     </button>
                   </div>
                 </div>
@@ -315,17 +318,17 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                           {copied ? (
                             <>
                               <Check className="w-3 h-3 text-emerald-400" />
-                              <span className="text-emerald-300">Copied</span>
+                              <span className="text-emerald-300">{L(lang, 'Copied', 'کپی شد')}</span>
                             </>
                           ) : (
                             <>
                               <Copy className="w-3 h-3 text-[#dfc088]" />
-                              <span>Copy Source</span>
+                              <span>{L(lang, 'Copy Source', 'کپی کد')}</span>
                             </>
                           )}
                         </button>
                       </div>
-                      <div className="flex-1 overflow-auto bg-[#07060e] border border-[#c9a461]/20 rounded-b-xl p-4 font-mono text-xs leading-relaxed text-slate-300 select-text selection:bg-[#c9a461]/30">
+                      <div dir="ltr" className="flex-1 overflow-auto bg-[#07060e] border border-[#c9a461]/20 rounded-b-xl p-4 font-mono text-xs leading-relaxed text-slate-300 select-text selection:bg-[#c9a461]/30">
                         <pre className="whitespace-pre">{selectedLang.code}</pre>
                       </div>
                     </div>
@@ -336,7 +339,9 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                         <div className="flex items-center gap-2 text-xs font-mono text-slate-300">
                           <Cpu className="w-4 h-4 text-[#dfc088]" />
                           <span className="uppercase tracking-wider">
-                            {isCompiling ? 'Compiling Target' : 'Compiler Ready'}
+                            {isCompiling
+                              ? L(lang, 'Compiling Target', 'در حال اجرا...')
+                              : L(lang, 'Compiler Ready', 'آماده اجرا')}
                           </span>
                         </div>
 
@@ -350,7 +355,7 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                           }`}
                         >
                           <Play className="w-3.5 h-3.5 fill-current" />
-                          Compile & Execute
+                          {L(lang, 'Compile & Execute', 'بزن اجرا شه')}
                         </button>
                       </div>
 
@@ -432,10 +437,10 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                       <Gem className="w-4 h-4 text-[#dfc088] shrink-0" aria-hidden="true" />
                       <div>
                         <span className="text-sm font-medium text-slate-300">
-                          Dice Skin Unlockable:
+                          {L(lang, 'Dice Skin Unlockable:', 'طرح اختصاصی این زبان:')}
                         </span>
-                        <span className="text-sm font-serif font-semibold text-[#f3dfb6] ml-1.5">
-                          {selectedLang.name} Style
+                        <span className="text-sm font-serif font-semibold text-[#f3dfb6] ms-1.5">
+                          {selectedLang.name}
                         </span>
                       </div>
                     </div>
@@ -453,12 +458,12 @@ export default function ArcaneVault({ isOpen, onClose, onApplySkin, currentMater
                       {currentMaterial === associatedSkin ? (
                         <>
                           <CheckCircle2 className="w-4 h-4" />
-                          Linked & Active
+                          {L(lang, 'Linked & Active', 'الان فعاله!')}
                         </>
                       ) : (
                         <>
                           <Monitor className="w-4 h-4" />
-                          Apply Skin to Dice
+                          {L(lang, 'Apply Skin to Dice', 'بنداز رو تاس‌هام')}
                         </>
                       )}
                     </button>

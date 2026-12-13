@@ -1,6 +1,7 @@
 import {
   IKOL_CO_PLAYER_PEER_ID,
   type PlayerTablePermissions,
+  type TableAtmospherePreset,
   type TableCombatEntry,
   type TableCombatState,
   type TableDrawing,
@@ -95,6 +96,32 @@ export const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
   'image/webp',
   'image/gif',
+]);
+export const MAX_MODEL_ASSET_BYTES = 5 * 1024 * 1024; // 5 MB
+export const ALLOWED_MODEL_MIMES = new Set([
+  'model/gltf-binary',
+  'application/octet-stream',
+]);
+
+export function isGlbBinaryMagic(data: ArrayBuffer | Uint8Array): boolean {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  if (bytes.byteLength < 12) return false;
+  return (
+    bytes[0] === 0x67 &&
+    bytes[1] === 0x6c &&
+    bytes[2] === 0x54 &&
+    bytes[3] === 0x46
+  );
+}
+
+const VALID_ATMOSPHERE_PRESETS = new Set<TableAtmospherePreset>([
+  'obsidian',
+  'daylight',
+  'sunset',
+  'night',
+  'rain',
+  'snow',
+  'ember',
 ]);
 
 export function sanitizeRoomId(raw: unknown): string {
@@ -371,6 +398,8 @@ export function createDefaultRoomState(roomId: string): TableRoomState {
       gridColor: '#d9b878',
       gridOpacity: 0.24,
       snapToGrid: true,
+      atmospherePreset: 'obsidian',
+      customBackdropUrl: '',
     },
     tokens: [],
     props: [],
@@ -408,6 +437,15 @@ export function sanitizeMapPatch(patch: unknown): Partial<TableMapConfig> {
   if (typeof p.gridColor === 'string') out.gridColor = p.gridColor.slice(0, 32);
   if (p.gridOpacity !== undefined) out.gridOpacity = clampNum(p.gridOpacity, 0, 1, 0.24);
   if (typeof p.snapToGrid === 'boolean') out.snapToGrid = p.snapToGrid;
+  if (
+    typeof p.atmospherePreset === 'string' &&
+    VALID_ATMOSPHERE_PRESETS.has(p.atmospherePreset as TableAtmospherePreset)
+  ) {
+    out.atmospherePreset = p.atmospherePreset as TableAtmospherePreset;
+  }
+  if (p.customBackdropUrl !== undefined) {
+    out.customBackdropUrl = sanitizeSafeMediaUrl(p.customBackdropUrl);
+  }
 
   return out;
 }
@@ -486,6 +524,12 @@ export function sanitizeToken(raw: unknown): TableToken | null {
         }
       : undefined;
 
+  const model3dUrl = sanitizeSafeModelUrl(t.model3dUrl);
+  const model3dId =
+    typeof t.model3dId === 'string'
+      ? t.model3dId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
+      : '';
+
   return {
     id,
     name: String(t.name || 'Hero').slice(0, 48),
@@ -495,6 +539,8 @@ export function sanitizeToken(raw: unknown): TableToken | null {
     rotation: clampNum(t.rotation, -360, 360, 0),
     shape,
     imageUrl: sanitizeSafeMediaUrl(t.imageUrl),
+    model3dId: model3dId || undefined,
+    model3dUrl: model3dUrl || undefined,
     crop,
     borderColor: String(t.borderColor || '#e5c17b').slice(0, 32),
     hpCurrent: clampNum(t.hpCurrent, 0, 99999, 10),
@@ -521,12 +567,22 @@ export function sanitizeToken(raw: unknown): TableToken | null {
 export function sanitizeSafeModelUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 512) return '';
+  if (!trimmed || trimmed.length > 3_500_000) return '';
   if (
     (trimmed.startsWith('/assets/models3d/') || trimmed.startsWith('./assets/models3d/')) &&
     /^[a-zA-Z0-9_./-]+\.glb$/i.test(trimmed)
   ) {
     return trimmed.startsWith('./') ? trimmed.slice(1) : trimmed;
+  }
+  if (/^\/api\/table\/assets\/[a-f0-9]{16,64}$/i.test(trimmed)) {
+    return trimmed;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('data:model/gltf-binary;base64,') ||
+    lower.startsWith('data:application/octet-stream;base64,')
+  ) {
+    return trimmed;
   }
   return '';
 }

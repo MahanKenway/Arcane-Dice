@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { cn } from '../utils';
+import { L, useAppLanguage } from '../i18n';
 
 export interface Track {
   id: string;
@@ -339,6 +340,7 @@ interface BardicSoundscapesProps {
 }
 
 export default function BardicSoundscapes({ player: externalPlayer }: BardicSoundscapesProps) {
+  const { lang, isFa } = useAppLanguage();
   const internalPlayer = useBardicAudio();
   const {
     tracks,
@@ -379,10 +381,10 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
           </div>
           <div className="min-w-0">
             <h3 className="text-xs font-serif tracking-[0.18em] text-[#f3dfb6] uppercase font-semibold">
-              Bardic Soundscapes
+              {L(lang, 'Bardic Soundscapes', 'آهنگ و صدای محیط')}
             </h3>
             <p className="text-xs text-slate-400 italic truncate max-w-[180px] sm:max-w-[240px]">
-              {currentTrack ? currentTrack.name : 'No track selected'}
+              {currentTrack ? currentTrack.name : L(lang, 'No track selected', 'هنوز آهنگی نذاشتی')}
             </p>
           </div>
         </div>
@@ -390,7 +392,7 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
         {/* Upload Button */}
         <label className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/45 hover:bg-black/65 border border-[#c9a461]/30 hover:border-[#dfc088]/70 text-xs text-[#f3dfb6] font-serif cursor-pointer transition-all whitespace-nowrap shrink-0">
           <Upload className="w-3.5 h-3.5 text-[#dfc088]" />
-          <span>Upload Audio</span>
+          <span>{L(lang, 'Upload Audio', 'آهنگ بذار')}</span>
           <input
             type="file"
             accept="audio/*"
@@ -413,17 +415,17 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
         <div className="bg-black/45 p-3 rounded-xl border border-white/10 flex flex-col min-h-[112px] max-h-[172px]">
           <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-[#c9a461]/15">
             <span className="text-[11px] text-[#dfc088]/80 font-serif uppercase tracking-[0.16em] font-semibold">
-              Bardic Codex
+              {L(lang, 'Bardic Codex', 'لیست پخش')}
             </span>
             <span className="text-[11px] text-slate-400 font-mono">
-              Session Ambiance
+              {L(lang, 'Session Ambiance', 'فضاسازی بازی')}
             </span>
           </div>
 
           {tracks.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center p-4">
               <p className="text-xs text-slate-400 font-serif italic">
-                Codex is empty. Upload audio files to score your campaign.
+                {L(lang, 'Codex is empty. Upload audio files to score your campaign.', 'فعلاً خالیه؛ یه فایل صوتی یا موسیقی متن اضافه کن تا حال‌وهوای بازی بسازه.')}
               </p>
             </div>
           ) : (
@@ -433,7 +435,8 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
                   key={track.id}
                   onClick={() => selectTrack(track)}
                   className={cn(
-                    'w-full text-left py-2 px-3 rounded-xl text-xs font-serif transition-all duration-200 border flex items-center justify-between gap-2 group cursor-pointer',
+                    'w-full py-2 px-3 rounded-xl text-xs font-serif transition-all duration-200 border flex items-center justify-between gap-2 group cursor-pointer',
+                    isFa ? 'text-right' : 'text-left',
                     currentTrack?.id === track.id
                       ? 'bg-[#c9a461]/18 text-[#f6e2b7] border-[#dfc088]/55 font-semibold'
                       : 'text-slate-300 hover:text-white border-transparent hover:bg-white/5'
@@ -448,8 +451,8 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
                       type="button"
                       onClick={(e) => removeTrack(track.id, e)}
                       className="opacity-70 sm:opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-300 rounded-md hover:bg-rose-500/15 transition-all duration-200 cursor-pointer"
-                      title="Remove track"
-                      aria-label="Remove track"
+                      title={L(lang, 'Remove track', 'حذف آهنگ')}
+                      aria-label={L(lang, 'Remove track', 'حذف آهنگ')}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -464,7 +467,7 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
         <div className="bg-black/40 p-4 rounded-xl border border-white/10 space-y-3">
           {/* Progress Slider */}
           <div className="space-y-1.5">
-            <div className="flex justify-between items-center text-[11px] font-mono text-slate-400 tabular-nums">
+            <div dir="ltr" className="flex justify-between items-center text-[11px] font-mono text-slate-400 tabular-nums">
               <span>{formatTime(progress)}</span>
               <span>{formatTime(duration)}</span>
             </div>
@@ -482,14 +485,14 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
 
           {/* Controls Bar */}
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div dir="ltr" className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handlePrev}
                 disabled={tracks.length <= 1}
                 className="p-2 rounded-xl bg-black/50 hover:bg-black/70 border border-[#c9a461]/20 hover:border-[#dfc088]/60 text-slate-300 hover:text-[#f6e2b7] transition-colors disabled:opacity-35 cursor-pointer"
-                title="Previous track"
-                aria-label="Previous track"
+                title={L(lang, 'Previous track', 'آهنگ قبلی')}
+                aria-label={L(lang, 'Previous track', 'آهنگ قبلی')}
               >
                 <SkipBack className="w-4 h-4" />
               </button>
@@ -499,8 +502,8 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
                 onClick={handlePlayPause}
                 disabled={!currentTrack}
                 className="p-2.5 rounded-full bg-gradient-to-b from-[#e8cb92] to-[#b58d46] hover:from-[#f6e2b7] hover:to-[#c9a461] text-[#110e1b] font-bold transition-all shadow-[0_0_16px_rgba(223,192,136,0.3)] flex items-center justify-center disabled:opacity-40 cursor-pointer"
-                title={isPlaying ? 'Pause' : 'Play'}
-                aria-label={isPlaying ? 'Pause' : 'Play'}
+                title={isPlaying ? L(lang, 'Pause', 'توقف') : L(lang, 'Play', 'پخش')}
+                aria-label={isPlaying ? L(lang, 'Pause', 'توقف') : L(lang, 'Play', 'پخش')}
               >
                 {isPlaying ? (
                   <Pause className="w-4 h-4 fill-[#110e1b]" />
@@ -514,21 +517,21 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
                 onClick={handleNext}
                 disabled={tracks.length <= 1}
                 className="p-2 rounded-xl bg-black/50 hover:bg-black/70 border border-[#c9a461]/20 hover:border-[#dfc088]/60 text-slate-300 hover:text-[#f6e2b7] transition-colors disabled:opacity-35 cursor-pointer"
-                title="Next track"
-                aria-label="Next track"
+                title={L(lang, 'Next track', 'آهنگ بعدی')}
+                aria-label={L(lang, 'Next track', 'آهنگ بعدی')}
               >
                 <SkipForward className="w-4 h-4" />
               </button>
             </div>
 
             {/* Volume control */}
-            <div className="flex items-center gap-2">
+            <div dir="ltr" className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={toggleMute}
                 className="p-1.5 rounded-lg bg-black/50 border border-[#c9a461]/20 text-slate-300 hover:text-[#f6e2b7] transition-colors cursor-pointer"
-                title={isMuted ? 'Unmute' : 'Mute'}
-                aria-label={isMuted ? 'Unmute' : 'Mute'}
+                title={isMuted ? L(lang, 'Unmute', 'وصل صدا') : L(lang, 'Mute', 'بی‌صدا')}
+                aria-label={isMuted ? L(lang, 'Unmute', 'وصل صدا') : L(lang, 'Mute', 'بی‌صدا')}
               >
                 {isMuted ? (
                   <VolumeX className="w-3.5 h-3.5 text-rose-300" />
@@ -543,7 +546,7 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
                 step="0.01"
                 value={volume}
                 onChange={(e) => setVolume(parseFloat(e.target.value))}
-                aria-label="Audio volume"
+                aria-label={L(lang, 'Audio volume', 'بلندی صدا')}
                 className="w-20 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-[#dfc088]"
               />
             </div>
@@ -552,9 +555,9 @@ export default function BardicSoundscapes({ player: externalPlayer }: BardicSoun
           {/* Playback speed selector */}
           <div className="flex items-center justify-between pt-2.5 border-t border-[#c9a461]/15 text-xs">
             <span className="font-serif uppercase tracking-wider text-slate-400">
-              Tempo
+              {L(lang, 'Tempo', 'سرعت پخش')}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div dir="ltr" className="flex items-center gap-1.5">
               {[0.75, 1.0, 1.25, 1.5].map((rate) => (
                 <button
                   type="button"

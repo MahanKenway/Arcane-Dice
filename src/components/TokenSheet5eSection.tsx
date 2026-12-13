@@ -12,6 +12,7 @@ import {
 } from '@phosphor-icons/react';
 import { cn } from '../utils';
 import { soundFx } from '../utils/soundFx';
+import { L, useAppLanguage } from '../i18n';
 import { createUid } from '../table/presets';
 import { createDefaultTokenStats5e } from '../table/validation';
 import type {
@@ -34,13 +35,17 @@ interface TokenSheet5eSectionProps {
   onBroadcastRoll: (roll: TableSharedRoll) => void;
 }
 
-const ABILITY_KEYS: Array<{ key: 'str' | 'dex' | 'con' | 'int' | 'wis' | 'cha'; label: string }> = [
-  { key: 'str', label: 'STR' },
-  { key: 'dex', label: 'DEX' },
-  { key: 'con', label: 'CON' },
-  { key: 'int', label: 'INT' },
-  { key: 'wis', label: 'WIS' },
-  { key: 'cha', label: 'CHA' },
+const ABILITY_KEYS: Array<{
+  key: 'str' | 'dex' | 'con' | 'int' | 'wis' | 'cha';
+  label: string;
+  faLabel: string;
+}> = [
+  { key: 'str', label: 'STR', faLabel: 'قدرت' },
+  { key: 'dex', label: 'DEX', faLabel: 'چابکی' },
+  { key: 'con', label: 'CON', faLabel: 'بنیه' },
+  { key: 'int', label: 'INT', faLabel: 'هوش' },
+  { key: 'wis', label: 'WIS', faLabel: 'بینش' },
+  { key: 'cha', label: 'CHA', faLabel: 'کاریزما' },
 ];
 
 function formatMod(score: number): { mod: number; text: string } {
@@ -86,6 +91,7 @@ export default function TokenSheet5eSection({
   onUpdateCombat,
   onBroadcastRoll,
 }: TokenSheet5eSectionProps) {
+  const { lang, isFa } = useAppLanguage();
   const stats: TableTokenStats5e = token.stats5e || createDefaultTokenStats5e();
   const [newAtkName, setNewAtkName] = useState('');
   const [newAtkBonus, setNewAtkBonus] = useState('5');
@@ -238,10 +244,10 @@ export default function TokenSheet5eSection({
   };
 
   return (
-    <div className="space-y-3 text-xs">
+    <div dir={isFa ? 'rtl' : 'ltr'} className="space-y-3 text-xs">
       {/* 6 Ability Scores with 1-Click Check Rollers */}
       <div className="grid grid-cols-3 gap-1.5">
-        {ABILITY_KEYS.map(({ key, label }) => {
+        {ABILITY_KEYS.map(({ key, label, faLabel }) => {
           const score = stats[key];
           const { text } = formatMod(score);
           return (
@@ -250,12 +256,19 @@ export default function TokenSheet5eSection({
               className="rounded border border-white/10 bg-[#14121e] px-2 py-1.5 flex flex-col items-center gap-0.5"
             >
               <div className="flex items-center justify-between w-full">
-                <span className="text-[10px] font-mono text-slate-400">{label}</span>
+                <span className={cn('text-[10px] text-slate-400', !isFa && 'font-mono')}>
+                  {isFa ? faLabel : label}
+                </span>
                 <button
                   type="button"
                   onClick={() => handleRollAbility(label, score)}
                   className="text-[11px] font-mono font-semibold text-[#dfc088] hover:text-white cursor-pointer tabular-nums"
-                  title={`Roll ${label} Check (1d20${text})`}
+                  dir="ltr"
+                  title={L(
+                    lang,
+                    `Roll ${label} Check (1d20${text})`,
+                    `تاس ${faLabel} بنداز (1d20${text})`
+                  )}
                 >
                   {text}
                 </button>
@@ -265,7 +278,7 @@ export default function TokenSheet5eSection({
                   type="number"
                   min={1}
                   max={30}
-                  aria-label={`${label} score`}
+                  aria-label={L(lang, `${label} score`, `امتیاز ${faLabel}`)}
                   value={score}
                   onChange={(e) => {
                     const parsed = parseInt(e.target.value, 10);
@@ -286,7 +299,7 @@ export default function TokenSheet5eSection({
       <div className="grid grid-cols-3 gap-1.5 border-t border-white/10 pt-2.5">
         <label className="space-y-1">
           <span className="text-[10px] text-slate-400 flex items-center gap-1">
-            <Lightning className="w-3 h-3 text-sky-300" /> Speed
+            <Lightning className="w-3 h-3 text-sky-300" /> {L(lang, 'Speed', 'سرعت')}
           </span>
           {canEdit ? (
             <input
@@ -301,22 +314,22 @@ export default function TokenSheet5eSection({
               className="w-full bg-[#14121e] border border-white/12 rounded px-1.5 py-1 font-mono text-slate-100 text-center tabular-nums"
             />
           ) : (
-            <div className="font-mono text-slate-200 text-center py-1 tabular-nums">
+            <div className="font-mono text-slate-200 text-center py-1 tabular-nums" dir="ltr">
               {stats.speedFt}ft
             </div>
           )}
         </label>
 
         <div className="space-y-1">
-          <span className="text-[10px] text-slate-400 block">Initiative</span>
+          <span className="text-[10px] text-slate-400 block">{L(lang, 'Initiative', 'نوبت‌گیری')}</span>
           <button
             type="button"
             onClick={handleRollInitiative}
             className="w-full py-1 px-1.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/30 border border-[#dfc088]/50 text-[#faf0d7] font-mono flex items-center justify-center gap-1 cursor-pointer transition-colors tabular-nums"
-            title="Roll Initiative and sync turn tracker"
+            title={L(lang, 'Roll Initiative and sync turn tracker', 'تاس نوبت بنداز و توی ترتیب نوبت ثبت کن')}
           >
             <DiceFive weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span>
+            <span dir="ltr">
               {getSigned(formatMod(stats.dex).mod + (stats.initBonus || 0))}
             </span>
           </button>
@@ -324,7 +337,7 @@ export default function TokenSheet5eSection({
 
         <label className="space-y-1">
           <span className="text-[10px] text-slate-400 flex items-center gap-1">
-            <Eye className="w-3 h-3 text-amber-300" /> Sight ft
+            <Eye className="w-3 h-3 text-amber-300" /> {L(lang, 'Sight ft', 'دید (فوت)')}
           </span>
           {canManage ? (
             <input
@@ -342,7 +355,7 @@ export default function TokenSheet5eSection({
               className="w-full bg-[#14121e] border border-white/12 rounded px-1.5 py-1 font-mono text-slate-100 text-center tabular-nums"
             />
           ) : (
-            <div className="font-mono text-slate-200 text-center py-1 tabular-nums">
+            <div className="font-mono text-slate-200 text-center py-1 tabular-nums" dir="ltr">
               {token.visionRangeFt ?? 60}ft
             </div>
           )}
@@ -364,7 +377,7 @@ export default function TokenSheet5eSection({
           <div className="flex items-center justify-between text-[11px]">
             <span className="flex items-center gap-1 text-rose-200 font-medium">
               <Skull weight="duotone" className="w-3.5 h-3.5 text-rose-300" />
-              <span>Death Saves</span>
+              <span>{L(lang, 'Death Saves', 'تاس مرگ و زندگی')}</span>
             </span>
             {canEdit && (
               <button
@@ -372,13 +385,13 @@ export default function TokenSheet5eSection({
                 onClick={() => patchStats({ deathSaves: { successes: 0, failures: 0 } })}
                 className="text-[10px] text-slate-400 hover:text-white cursor-pointer"
               >
-                Reset
+                {L(lang, 'Reset', 'ریست')}
               </button>
             )}
           </div>
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-1">
-              <span className="text-emerald-300 text-[10px] w-8">Pass</span>
+              <span className="text-emerald-300 text-[10px] min-w-8">{L(lang, 'Pass', 'نجات')}</span>
               {[1, 2, 3].map((pip) => {
                 const filled = stats.deathSaves.successes >= pip;
                 return (
@@ -401,13 +414,13 @@ export default function TokenSheet5eSection({
                         ? 'bg-emerald-400 border-emerald-200'
                         : 'bg-[#0c0b13] border-white/25'
                     )}
-                    aria-label={`Death save success ${pip}`}
+                    aria-label={L(lang, `Death save success ${pip}`, `نجات موفق ${pip}`)}
                   />
                 );
               })}
             </div>
             <div className="flex items-center gap-1">
-              <span className="text-rose-300 text-[10px] w-7">Fail</span>
+              <span className="text-rose-300 text-[10px] min-w-7">{L(lang, 'Fail', 'شکست')}</span>
               {[1, 2, 3].map((pip) => {
                 const filled = stats.deathSaves.failures >= pip;
                 return (
@@ -428,7 +441,7 @@ export default function TokenSheet5eSection({
                       canEdit && 'cursor-pointer',
                       filled ? 'bg-rose-500 border-rose-300' : 'bg-[#0c0b13] border-white/25'
                     )}
-                    aria-label={`Death save failure ${pip}`}
+                    aria-label={L(lang, `Death save failure ${pip}`, `شکست مرگ ${pip}`)}
                   />
                 );
               })}
@@ -443,7 +456,7 @@ export default function TokenSheet5eSection({
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-medium text-slate-300 flex items-center gap-1">
               <Sparkle weight="duotone" className="w-3.5 h-3.5 text-purple-300" />
-              <span>Spell Slots</span>
+              <span>{L(lang, 'Spell Slots', 'اسلات‌های جادو')}</span>
             </span>
             {canEdit && (
               <button
@@ -452,12 +465,14 @@ export default function TokenSheet5eSection({
                 className="text-[10px] text-[#dfc088] hover:text-white flex items-center gap-0.5 cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
-                <span>Add Lvl</span>
+                <span>{L(lang, 'Add Lvl', 'اضافه کردن سطح')}</span>
               </button>
             )}
           </div>
           {stats.spellSlots.length === 0 ? (
-            <div className="text-[10px] text-slate-500">No spell slots configured.</div>
+            <div className="text-[10px] text-slate-500">
+              {L(lang, 'No spell slots configured.', 'هنوز اسلات جادویی نذاشتی.')}
+            </div>
           ) : (
             <div className="space-y-1">
               {stats.spellSlots.map((slot) => (
@@ -466,7 +481,7 @@ export default function TokenSheet5eSection({
                   className="flex items-center justify-between gap-2 bg-[#14121e] border border-white/10 rounded px-2 py-1"
                 >
                   <span className="font-mono text-[11px] text-purple-200 tabular-nums">
-                    Lvl {slot.level}
+                    {L(lang, `Lvl ${slot.level}`, `سطح ${slot.level}`)}
                   </span>
                   <div className="flex items-center gap-1">
                     {Array.from({ length: slot.max }).map((_, idx) => {
@@ -491,7 +506,11 @@ export default function TokenSheet5eSection({
                               ? 'bg-purple-400 border-purple-200'
                               : 'bg-[#0c0b13] border-white/20'
                           )}
-                          title={`Toggle spell slot (${slot.current}/${slot.max})`}
+                          title={L(
+                            lang,
+                            `Toggle spell slot (${slot.current}/${slot.max})`,
+                            `پر/خالی کردن اسلات (${slot.current}/${slot.max})`
+                          )}
                         />
                       );
                     })}
@@ -552,7 +571,7 @@ export default function TokenSheet5eSection({
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-medium text-slate-300 flex items-center gap-1">
             <Sword weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span>Attacks &amp; Actions</span>
+            <span>{L(lang, 'Attacks & Actions', 'حمله‌ها و اکشن‌ها')}</span>
           </span>
           {canEdit && (
             <button
@@ -561,7 +580,7 @@ export default function TokenSheet5eSection({
               className="text-[10px] text-[#dfc088] hover:text-white flex items-center gap-0.5 cursor-pointer"
             >
               <Plus className="w-3 h-3" />
-              <span>Add Attack</span>
+              <span>{L(lang, 'Add Attack', 'حمله جدید')}</span>
             </button>
           )}
         </div>
@@ -573,7 +592,7 @@ export default function TokenSheet5eSection({
           >
             <input
               type="text"
-              placeholder="Longsword"
+              placeholder={L(lang, 'Longsword', 'شمشیر بلند')}
               value={newAtkName}
               onChange={(e) => setNewAtkName(e.target.value)}
               className="bg-[#0d0c15] border border-white/12 rounded px-1.5 py-0.5 text-[11px] text-white min-w-0"
@@ -584,21 +603,22 @@ export default function TokenSheet5eSection({
               value={newAtkBonus}
               onChange={(e) => setNewAtkBonus(e.target.value)}
               className="bg-[#0d0c15] border border-white/12 rounded px-1 py-0.5 text-[11px] font-mono text-center text-white"
-              title="Hit bonus"
+              title={L(lang, 'Hit bonus', 'ضریب خوردن ضربه')}
             />
             <input
               type="text"
               placeholder="1d8+3"
+              dir="ltr"
               value={newAtkDamage}
               onChange={(e) => setNewAtkDamage(e.target.value)}
               className="bg-[#0d0c15] border border-white/12 rounded px-1 py-0.5 text-[11px] font-mono text-center text-white"
-              title="Damage dice"
+              title={L(lang, 'Damage dice', 'تاس دمیج')}
             />
             <button
               type="submit"
               className="px-2 py-0.5 rounded bg-[#dfc088] text-[#090810] font-semibold text-[11px] cursor-pointer"
             >
-              Add
+              {L(lang, 'Add', 'ثبت')}
             </button>
           </form>
         )}
@@ -616,15 +636,21 @@ export default function TokenSheet5eSection({
                 type="button"
                 onClick={() => handleRollAttack(atk.name, atk.bonus)}
                 className="px-1.5 py-0.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/30 border border-[#dfc088]/45 text-[#faf0d7] font-mono text-[10px] cursor-pointer tabular-nums whitespace-nowrap"
-                title={`Roll To Hit (1d20${getSigned(atk.bonus)})`}
+                dir="ltr"
+                title={L(
+                  lang,
+                  `Roll To Hit (1d20${getSigned(atk.bonus)})`,
+                  `تاس ضربه (1d20${getSigned(atk.bonus)})`
+                )}
               >
-                {getSigned(atk.bonus)} Hit
+                {getSigned(atk.bonus)} {L(lang, 'Hit', 'ضربه')}
               </button>
               <button
                 type="button"
                 onClick={() => handleRollDamage(atk.name, atk.damage)}
                 className="px-1.5 py-0.5 rounded bg-rose-950/45 hover:bg-rose-900/60 border border-rose-400/40 text-rose-200 font-mono text-[10px] cursor-pointer tabular-nums whitespace-nowrap flex items-center gap-0.5"
-                title={`Roll Damage (${atk.damage})`}
+                dir="ltr"
+                title={L(lang, `Roll Damage (${atk.damage})`, `تاس دمیج (${atk.damage})`)}
               >
                 <HeartBreak className="w-2.5 h-2.5" />
                 <span>{atk.damage}</span>
@@ -638,7 +664,7 @@ export default function TokenSheet5eSection({
                     })
                   }
                   className="p-0.5 text-slate-500 hover:text-rose-300 cursor-pointer"
-                  aria-label={`Remove ${atk.name}`}
+                  aria-label={L(lang, `Remove ${atk.name}`, `حذف ${atk.name}`)}
                 >
                   <Trash className="w-3 h-3" />
                 </button>

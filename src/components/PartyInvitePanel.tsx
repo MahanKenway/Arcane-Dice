@@ -19,6 +19,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { cn } from '../utils';
+import { L, useAppLanguage } from '../i18n';
 import type {
   PartySummary,
   PlayerTablePermissions,
@@ -51,22 +52,23 @@ interface PartyInvitePanelProps {
   onDismissError: () => void;
 }
 
-const PERMISSION_ITEMS: { key: keyof PlayerTablePermissions; label: string }[] = [
-  { key: 'measure', label: 'Ruler / Measure' },
-  { key: 'ping', label: 'Map Ping' },
-  { key: 'moveOwnTokens', label: 'Own Token' },
-  { key: 'manageTokens', label: 'All Tokens' },
-  { key: 'draw', label: 'Draw & Eraser' },
-  { key: 'eraseAny', label: 'Erase Any' },
-  { key: 'pins', label: 'Map Pins' },
-  { key: 'fog', label: 'Fog of War' },
-  { key: 'map', label: 'Map & Grid' },
+const PERMISSION_ITEMS: { key: keyof PlayerTablePermissions; label: string; faLabel: string }[] = [
+  { key: 'measure', label: 'Ruler / Measure', faLabel: 'خط‌کش / متراژ' },
+  { key: 'ping', label: 'Map Ping', faLabel: 'پینگ روی نقشه' },
+  { key: 'moveOwnTokens', label: 'Own Token', faLabel: 'مهره خودش' },
+  { key: 'manageTokens', label: 'All Tokens', faLabel: 'همه مهره‌ها' },
+  { key: 'draw', label: 'Draw & Eraser', faLabel: 'نقاشی و پاک‌کن' },
+  { key: 'eraseAny', label: 'Erase Any', faLabel: 'پاک کردن همه' },
+  { key: 'pins', label: 'Map Pins', faLabel: 'سنجاق نقشه' },
+  { key: 'fog', label: 'Fog of War', faLabel: 'مه نبرد' },
+  { key: 'map', label: 'Map & Grid', faLabel: 'نقشه و گرید' },
 ];
 
-const PERMISSION_PRESETS: { id: string; label: string; perms: PlayerTablePermissions }[] = [
+const PERMISSION_PRESETS: { id: string; label: string; faLabel: string; perms: PlayerTablePermissions }[] = [
   {
     id: 'spectator',
     label: 'View Only',
+    faLabel: 'فقط تماشا',
     perms: {
       measure: false,
       ping: false,
@@ -82,11 +84,13 @@ const PERMISSION_PRESETS: { id: string; label: string; perms: PlayerTablePermiss
   {
     id: 'standard',
     label: 'Standard',
+    faLabel: 'معمولی',
     perms: { ...DEFAULT_PLAYER_PERMISSIONS },
   },
   {
     id: 'builder',
     label: 'Co-Builder',
+    faLabel: 'همکار نقشه',
     perms: {
       measure: true,
       ping: true,
@@ -121,6 +125,7 @@ export default function PartyInvitePanel({
   onCopyInviteLink,
   onDismissError,
 }: PartyInvitePanelProps) {
+  const { lang, isFa } = useAppLanguage();
   const idPrefix = useId();
   const [titleInput, setTitleInput] = useState('Midnight Sanctum');
   const [joinCodeInput, setJoinCodeInput] = useState(initialJoinCode);
@@ -148,7 +153,7 @@ export default function PartyInvitePanel({
       <div className="px-2.5 pb-2.5 pt-2 bg-[#08070e] border-t border-white/[0.06] space-y-2">
         <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
-            Tools for {targetLabel}
+            {L(lang, `Tools for ${targetLabel}`, `دسترسی‌های ${targetLabel}`)}
           </span>
           <div className="flex items-center gap-1">
             {PERMISSION_PRESETS.map((preset) => (
@@ -158,7 +163,7 @@ export default function PartyInvitePanel({
                 onClick={() => onSetPlayerPermissions(targetPeerId, preset.perms)}
                 className="px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-[#dfc088]/22 border border-white/10 hover:border-[#dfc088]/45 text-[10px] text-slate-200 hover:text-[#f5e3be] cursor-pointer transition-colors"
               >
-                {preset.label}
+                {L(lang, preset.label, preset.faLabel)}
               </button>
             ))}
           </div>
@@ -178,14 +183,14 @@ export default function PartyInvitePanel({
                   })
                 }
                 className={cn(
-                  'px-1.5 py-1 rounded text-[10px] font-medium border text-left truncate cursor-pointer transition-colors',
+                  'px-1.5 py-1 rounded text-[10px] font-medium border text-start truncate cursor-pointer transition-colors',
                   enabled
                     ? 'bg-[#dfc088]/18 border-[#dfc088]/55 text-[#f5e3be]'
                     : 'bg-white/[0.02] border-white/10 text-slate-400 hover:text-slate-200'
                 )}
               >
                 {enabled ? '✓ ' : ''}
-                {item.label}
+                {L(lang, item.label, item.faLabel)}
               </button>
             );
           })}
@@ -230,20 +235,29 @@ export default function PartyInvitePanel({
 
   return (
     <section
-      aria-label="DM Party Lobby"
+      dir={isFa ? 'rtl' : 'ltr'}
+      aria-label={L(lang, 'DM Party Lobby', 'لابی گروه و کد دی‌ام')}
       className="space-y-3 pb-4 border-b border-white/[0.08]"
     >
       <div className="flex items-baseline justify-between gap-2">
         <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6] flex items-center gap-1.5">
           <Key weight="duotone" className="w-4 h-4 text-[#dfc088]" />
-          <span>Party &amp; DM Code</span>
+          <span>{L(lang, 'Party & DM Code', 'گروه و کد دی‌ام')}</span>
         </h3>
         {party ? (
           <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-            {party.locked ? 'Locked' : `Open · ${party.memberCount}/${party.maxPlayers}`}
+            {party.locked
+              ? L(lang, 'Locked', 'قفله')
+              : L(
+                  lang,
+                  `Open · ${party.memberCount}/${party.maxPlayers}`,
+                  `باز · ${party.memberCount} از ${party.maxPlayers}`
+                )}
           </span>
         ) : (
-          <span className="font-mono text-[11px] text-slate-500">Unregistered Room</span>
+          <span className="font-mono text-[11px] text-slate-500">
+            {L(lang, 'Unregistered Room', 'اتاق هنوز ثبت نشده')}
+          </span>
         )}
       </div>
 
@@ -259,7 +273,7 @@ export default function PartyInvitePanel({
           <button
             type="button"
             onClick={onDismissError}
-            aria-label="Dismiss party error"
+            aria-label={L(lang, 'Dismiss party error', 'بستن پیام خطا')}
             className="text-rose-200 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
@@ -277,7 +291,7 @@ export default function PartyInvitePanel({
                   {party.title}
                 </div>
                 <div className="text-[11px] text-slate-400 truncate">
-                  Host DM: {party.hostName}
+                  {L(lang, `Host DM: ${party.hostName}`, `میزبان (دی‌ام): ${party.hostName}`)}
                 </div>
               </div>
               <span
@@ -288,18 +302,19 @@ export default function PartyInvitePanel({
                     : 'bg-emerald-950/40 border-emerald-400/40 text-emerald-200'
                 )}
               >
-                {party.locked ? 'Locked' : 'Open'}
+                {party.locked ? L(lang, 'Locked', 'قفل') : L(lang, 'Open', 'باز')}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2 bg-[#090810] border border-white/10 rounded px-3 py-2">
               <div className="min-w-0">
                 <span className="block text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                  DM Invite Code
+                  {L(lang, 'DM Invite Code', 'کد دعوت دی‌ام')}
                 </span>
                 <span
                   data-testid="party-dm-code"
-                  className="font-mono text-lg font-semibold tracking-[0.14em] text-[#f5e3be] tabular-nums"
+                  dir="ltr"
+                  className="font-mono text-lg font-semibold tracking-[0.14em] text-[#f5e3be] tabular-nums inline-block"
                 >
                   {party.formattedCode || party.code}
                 </span>
@@ -308,22 +323,22 @@ export default function PartyInvitePanel({
                 <button
                   type="button"
                   onClick={handleCopyCode}
-                  aria-label="Copy DM invite code"
-                  title="Copy DM Code"
+                  aria-label={L(lang, 'Copy DM invite code', 'کپی کد دعوت دی‌ام')}
+                  title={L(lang, 'Copy DM Code', 'کپی کد')}
                   className="px-2.5 py-1.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 border border-[#dfc088]/45 text-[11px] font-medium text-[#f5e3be] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                 >
                   {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedCode ? 'Copied' : 'Code'}</span>
+                  <span>{copiedCode ? L(lang, 'Copied', 'کپی شد!') : L(lang, 'Code', 'کد')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleCopyLink}
-                  aria-label="Copy party invite link"
-                  title="Copy Direct Join URL"
+                  aria-label={L(lang, 'Copy party invite link', 'کپی لینک دعوت گروه')}
+                  title={L(lang, 'Copy Direct Join URL', 'کپی لینک ورود مستقیم')}
                   className="px-2.5 py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/12 text-[11px] font-medium text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                 >
                   {copiedLink ? <Check className="w-3.5 h-3.5" /> : <LinkSimple className="w-3.5 h-3.5" />}
-                  <span>{copiedLink ? 'Copied' : 'Link'}</span>
+                  <span>{copiedLink ? L(lang, 'Copied', 'کپی شد!') : L(lang, 'Link', 'لینک')}</span>
                 </button>
               </div>
             </div>
@@ -347,7 +362,9 @@ export default function PartyInvitePanel({
                   ) : (
                     <Lock className="w-3.5 h-3.5" />
                   )}
-                  <span>{party.locked ? 'Unlock Party' : 'Lock Party'}</span>
+                  <span>
+                    {party.locked ? L(lang, 'Unlock Party', 'باز کردن گروه') : L(lang, 'Lock Party', 'قفل کردن گروه')}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -356,7 +373,7 @@ export default function PartyInvitePanel({
                   className="py-1.5 px-2 rounded border border-white/12 bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50"
                 >
                   <ArrowsClockwise className="w-3.5 h-3.5" />
-                  <span>New Code</span>
+                  <span>{L(lang, 'New Code', 'کد جدید بساز')}</span>
                 </button>
               </div>
             )}
@@ -367,14 +384,18 @@ export default function PartyInvitePanel({
             <div className="flex items-center justify-between text-[11px] text-slate-400">
               <span className="flex items-center gap-1">
                 <UsersThree weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                <span>Party Roster ({party.members.length})</span>
+                <span>
+                  {L(lang, `Party Roster (${party.members.length})`, `اعضای گروه (${party.members.length})`)}
+                </span>
               </span>
               <button
                 type="button"
                 onClick={() => setShowAltJoin((v) => !v)}
                 className="text-[#dfc088] hover:text-[#f5e3be] cursor-pointer whitespace-nowrap"
               >
-                {showAltJoin ? 'Hide Switch' : 'Join Other Code'}
+                {showAltJoin
+                  ? L(lang, 'Hide Switch', 'بستن')
+                  : L(lang, 'Join Other Code', 'رفتن به گروه دیگه')}
               </button>
             </div>
 
@@ -401,11 +422,17 @@ export default function PartyInvitePanel({
                         <div className="min-w-0">
                           <div className="text-slate-100 font-medium truncate">
                             {member.name}
-                            {isSelf ? ' (You)' : ''}
+                            {isSelf ? L(lang, ' (You)', ' (خودت)') : ''}
                           </div>
                           <div className="text-[10px] font-mono text-slate-400">
-                            {isHost ? 'Dungeon Master' : `Player · ${activeCount}/9 tools`}
-                            {livePeer?.voiceJoined ? ' · In Voice' : livePeer ? ' · At Table' : ''}
+                            {isHost
+                              ? L(lang, 'Dungeon Master', 'دانجن مستر')
+                              : L(lang, `Player · ${activeCount}/9 tools`, `بازیکن · ${activeCount} از ۹ ابزار`)}
+                            {livePeer?.voiceJoined
+                              ? L(lang, ' · In Voice', ' · توی ویس')
+                              : livePeer
+                              ? L(lang, ' · At Table', ' · پای میز')
+                              : ''}
                           </div>
                         </div>
                       </div>
@@ -420,7 +447,7 @@ export default function PartyInvitePanel({
                               )
                             }
                             aria-expanded={permOpen}
-                            aria-label={`Permissions for ${member.name}`}
+                            aria-label={L(lang, `Permissions for ${member.name}`, `دسترسی‌های ${member.name}`)}
                             className={cn(
                               'px-2 py-1 rounded border text-[11px] flex items-center gap-1 cursor-pointer transition-colors',
                               permOpen
@@ -429,7 +456,7 @@ export default function PartyInvitePanel({
                             )}
                           >
                             <ShieldCheck className="w-3 h-3" />
-                            <span>Access</span>
+                            <span>{L(lang, 'Access', 'دسترسی')}</span>
                             {permOpen ? (
                               <CaretUp className="w-3 h-3" />
                             ) : (
@@ -440,8 +467,8 @@ export default function PartyInvitePanel({
                             type="button"
                             disabled={partyBusy}
                             onClick={() => onKickMember(member.peerId)}
-                            title={`Kick ${member.name}`}
-                            aria-label={`Kick ${member.name}`}
+                            title={L(lang, `Kick ${member.name}`, `اخراج ${member.name}`)}
+                            aria-label={L(lang, `Kick ${member.name}`, `اخراج ${member.name}`)}
                             className="p-1.5 rounded bg-rose-950/40 hover:bg-rose-900/60 border border-rose-400/35 text-rose-200 cursor-pointer transition-colors disabled:opacity-50"
                           >
                             <UserMinus className="w-3 h-3" />
@@ -457,7 +484,9 @@ export default function PartyInvitePanel({
               {canManagePerms && (
                 <div>
                   <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] bg-white/[0.02]">
-                    <span className="text-slate-400">Default for New Joiners</span>
+                    <span className="text-slate-400">
+                      {L(lang, 'Default for New Joiners', 'پیش‌فرض برای تازه‌واردها')}
+                    </span>
                     <button
                       type="button"
                       onClick={() =>
@@ -468,11 +497,15 @@ export default function PartyInvitePanel({
                       className="text-[#dfc088] hover:text-[#f5e3be] flex items-center gap-1 cursor-pointer"
                     >
                       <ShieldCheck className="w-3 h-3" />
-                      <span>{expandedPermPeerId === '__default__' ? 'Done' : 'Edit Defaults'}</span>
+                      <span>
+                        {expandedPermPeerId === '__default__'
+                          ? L(lang, 'Done', 'تموم')
+                          : L(lang, 'Edit Defaults', 'تنظیم پیش‌فرض')}
+                      </span>
                     </button>
                   </div>
                   {expandedPermPeerId === '__default__' &&
-                    renderPermissionEditor('__default__', 'New Players')}
+                    renderPermissionEditor('__default__', L(lang, 'New Players', 'بازیکن‌های جدید'))}
                 </div>
               )}
             </div>
@@ -487,7 +520,7 @@ export default function PartyInvitePanel({
           >
             <div className="text-xs font-medium text-[#f4efe6] flex items-center gap-1.5">
               <SignIn weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span>Join a DM&apos;s Party</span>
+              <span>{L(lang, "Join a DM's Party", 'ورود به گروه با کد دی‌ام')}</span>
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               <div>
@@ -495,12 +528,13 @@ export default function PartyInvitePanel({
                   htmlFor={`${idPrefix}-join-code`}
                   className="block text-[10px] font-mono uppercase text-slate-400 mb-1"
                 >
-                  DM Code
+                  {L(lang, 'DM Code', 'کد دی‌ام')}
                 </label>
                 <input
                   id={`${idPrefix}-join-code`}
-                  aria-label="DM Party Code"
+                  aria-label={L(lang, 'DM Party Code', 'کد گروه دی‌ام')}
                   type="text"
+                  dir="ltr"
                   maxLength={9}
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
@@ -513,16 +547,16 @@ export default function PartyInvitePanel({
                   htmlFor={`${idPrefix}-join-name`}
                   className="block text-[10px] font-mono uppercase text-slate-400 mb-1"
                 >
-                  Hero Name
+                  {L(lang, 'Hero Name', 'اسم قهرمانت')}
                 </label>
                 <input
                   id={`${idPrefix}-join-name`}
-                  aria-label="Player Hero Name"
+                  aria-label={L(lang, 'Player Hero Name', 'اسم شخصیت بازیکن')}
                   type="text"
                   maxLength={32}
                   value={joinNameInput}
                   onChange={(e) => setJoinNameInput(e.target.value)}
-                  placeholder="Aelar"
+                  placeholder={L(lang, 'Aelar', 'آرشام')}
                   className="w-full bg-[#090810] border border-white/15 rounded px-2.5 py-1.5 text-xs text-slate-100 focus:border-[#dfc088]"
                 />
               </div>
@@ -533,7 +567,11 @@ export default function PartyInvitePanel({
               className="w-full py-1.5 rounded bg-[#dfc088] hover:bg-[#ebd19f] text-[#090810] font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
             >
               <SignIn className="w-3.5 h-3.5" />
-              <span>{partyBusy ? 'Joining...' : 'Join with DM Code'}</span>
+              <span>
+                {partyBusy
+                  ? L(lang, 'Joining...', 'داریم وصل می‌شیم...')
+                  : L(lang, 'Join with DM Code', 'بزن بریم داخل!')}
+              </span>
             </button>
           </form>
 
@@ -544,24 +582,24 @@ export default function PartyInvitePanel({
           >
             <div className="text-xs font-medium text-[#f4efe6] flex items-center gap-1.5">
               <CrownSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span>Host as Dungeon Master</span>
+              <span>{L(lang, 'Host as Dungeon Master', 'میزبانی به عنوان دی‌ام')}</span>
             </div>
             <div>
               <label
                 htmlFor={`${idPrefix}-create-title`}
                 className="block text-[10px] font-mono uppercase text-slate-400 mb-1"
               >
-                Campaign Name
+                {L(lang, 'Campaign Name', 'اسم کمپین یا بازی')}
               </label>
               <div className="flex gap-1.5">
                 <input
                   id={`${idPrefix}-create-title`}
-                  aria-label="Campaign Title"
+                  aria-label={L(lang, 'Campaign Title', 'نام کمپین')}
                   type="text"
                   maxLength={48}
                   value={titleInput}
                   onChange={(e) => setTitleInput(e.target.value)}
-                  placeholder="Midnight Sanctum"
+                  placeholder={L(lang, 'Midnight Sanctum', 'قصر نیمه‌شب')}
                   className="flex-1 bg-[#090810] border border-white/15 rounded px-2.5 py-1.5 text-xs text-slate-100 focus:border-[#dfc088]"
                 />
                 <button
@@ -570,7 +608,11 @@ export default function PartyInvitePanel({
                   className="px-3 py-1.5 rounded bg-[#dfc088]/20 hover:bg-[#dfc088]/30 border border-[#dfc088]/50 text-[#f5e3be] text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{partyBusy ? 'Creating...' : 'Host'}</span>
+                  <span>
+                    {partyBusy
+                      ? L(lang, 'Creating...', 'در حال ساخت...')
+                      : L(lang, 'Host', 'بساز')}
+                  </span>
                 </button>
               </div>
             </div>
@@ -582,7 +624,7 @@ export default function PartyInvitePanel({
               <div className="px-2.5 py-1.5 flex items-center justify-between text-[11px] text-slate-400">
                 <span className="flex items-center gap-1">
                   <ShieldCheck weight="duotone" className="w-3 h-3 text-[#dfc088]" />
-                  <span>Room Player Permissions</span>
+                  <span>{L(lang, 'Room Player Permissions', 'دسترسی بازیکن‌های اتاق')}</span>
                 </span>
                 <button
                   type="button"
@@ -593,11 +635,13 @@ export default function PartyInvitePanel({
                   }
                   className="text-[#dfc088] hover:text-[#f5e3be] cursor-pointer"
                 >
-                  {expandedPermPeerId === '__default__' ? 'Done' : 'New Player Defaults'}
+                  {expandedPermPeerId === '__default__'
+                    ? L(lang, 'Done', 'تموم')
+                    : L(lang, 'New Player Defaults', 'پیش‌فرض تازه‌واردها')}
                 </button>
               </div>
               {expandedPermPeerId === '__default__' &&
-                renderPermissionEditor('__default__', 'New Players')}
+                renderPermissionEditor('__default__', L(lang, 'New Players', 'بازیکن‌های جدید'))}
 
               {participants
                 .filter((p) => p.role !== 'gm' && p.peerId !== localPeerId)
@@ -616,7 +660,7 @@ export default function PartyInvitePanel({
                           <div className="min-w-0">
                             <div className="text-slate-100 font-medium truncate">{peer.name}</div>
                             <div className="text-[10px] font-mono text-slate-400">
-                              Player · {activeCount}/9 tools
+                              {L(lang, `Player · ${activeCount}/9 tools`, `بازیکن · ${activeCount} از ۹ ابزار`)}
                             </div>
                           </div>
                         </div>
@@ -635,7 +679,7 @@ export default function PartyInvitePanel({
                           )}
                         >
                           <ShieldCheck className="w-3 h-3" />
-                          <span>Access</span>
+                          <span>{L(lang, 'Access', 'دسترسی')}</span>
                         </button>
                       </div>
                       {permOpen && renderPermissionEditor(peer.peerId, peer.name)}
@@ -654,21 +698,22 @@ export default function PartyInvitePanel({
         >
           <div className="grid grid-cols-2 gap-1.5">
             <input
-              aria-label="Other DM Party Code"
+              aria-label={L(lang, 'Other DM Party Code', 'کد یک گروه دیگه')}
               type="text"
+              dir="ltr"
               maxLength={9}
               value={joinCodeInput}
               onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-              placeholder="DM Code"
+              placeholder={L(lang, 'DM Code', 'کد دی‌ام')}
               className="bg-[#090810] border border-white/15 rounded px-2 py-1.5 text-xs font-mono text-[#f5e3be] uppercase"
             />
             <input
-              aria-label="Player Display Name"
+              aria-label={L(lang, 'Player Display Name', 'اسم بازیکن')}
               type="text"
               maxLength={32}
               value={joinNameInput}
               onChange={(e) => setJoinNameInput(e.target.value)}
-              placeholder="Player Name"
+              placeholder={L(lang, 'Player Name', 'اسم تو')}
               className="bg-[#090810] border border-white/15 rounded px-2 py-1.5 text-xs text-slate-100"
             />
           </div>
@@ -677,7 +722,7 @@ export default function PartyInvitePanel({
             disabled={partyBusy || normalizePartyCode(joinCodeInput).length < 4}
             className="w-full py-1.5 rounded bg-white/12 hover:bg-white/20 text-white text-xs font-medium cursor-pointer transition-colors disabled:opacity-50"
           >
-            Switch to DM Party
+            {L(lang, 'Switch to DM Party', 'برو به این گروه')}
           </button>
         </form>
       )}

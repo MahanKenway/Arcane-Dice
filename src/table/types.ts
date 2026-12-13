@@ -34,6 +34,15 @@ export type DrawingToolKind = 'brush' | 'line' | 'rect' | 'circle' | 'cone';
 
 export type FogBrushMode = 'reveal' | 'cover';
 
+export type TableAtmospherePreset =
+  | 'obsidian'
+  | 'daylight'
+  | 'sunset'
+  | 'night'
+  | 'rain'
+  | 'snow'
+  | 'ember';
+
 export interface TableMapConfig {
   id: string;
   name: string;
@@ -50,6 +59,8 @@ export interface TableMapConfig {
   gridColor: string;
   gridOpacity: number;
   snapToGrid: boolean;
+  atmospherePreset?: TableAtmospherePreset;
+  customBackdropUrl?: string;
 }
 
 export interface TokenCrop {
@@ -101,6 +112,8 @@ export interface TableToken {
   rotation: number;
   shape: TokenShape;
   imageUrl: string;
+  model3dId?: string;
+  model3dUrl?: string;
   crop?: TokenCrop;
   borderColor: string;
   hpCurrent: number;

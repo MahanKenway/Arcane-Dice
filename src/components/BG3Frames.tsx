@@ -1,6 +1,7 @@
 import React, { useId, useRef } from 'react';
 import { motion, useMotionValue, useSpring, useTransform } from 'motion/react';
 import { cn } from '../utils';
+import { L, useAppLanguage } from '../i18n';
 
 interface BG3CartoucheShellProps {
   children: React.ReactNode;
@@ -383,6 +384,7 @@ export function SigilPool({
 }
 
 export function BG3FateDiamond({ mode }: { mode: 'advantage' | 'disadvantage' | 'none' }) {
+  const { lang } = useAppLanguage();
   if (mode === 'none') return null;
   const isAdv = mode === 'advantage';
   return (
@@ -411,12 +413,13 @@ export function BG3FateDiamond({ mode }: { mode: 'advantage' | 'disadvantage' | 
         </span>
       </div>
       <span
+        dir={lang === 'fa' ? 'rtl' : 'ltr'}
         className={cn(
           'font-serif text-sm font-medium tracking-wide drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]',
           isAdv ? 'text-emerald-300' : 'text-rose-300'
         )}
       >
-        {isAdv ? 'Advantage' : 'Disadvantage'}
+        {isAdv ? L(lang, 'Advantage', 'تاس برتری') : L(lang, 'Disadvantage', 'تاس ضعف')}
       </span>
     </motion.div>
   );

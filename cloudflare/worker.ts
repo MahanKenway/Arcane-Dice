@@ -24,12 +24,15 @@ import type {
 } from '../src/table/types';
 import {
   ALLOWED_IMAGE_MIMES,
+  ALLOWED_MODEL_MIMES,
   clampNum,
   createDefaultRoomState,
   DEFAULT_PLAYER_PERMISSIONS,
   formatPartyCode,
   generateUnambiguousPartyCode,
+  isGlbBinaryMagic,
   MAX_IMAGE_ASSET_BYTES,
+  MAX_MODEL_ASSET_BYTES,
   normalizePartyCode,
   normalizeRoomState,
   resolveEffectivePermissions,
@@ -222,20 +225,28 @@ export class ArcaneAssetDO extends Actor<Env> {
 
     if (request.method === 'POST' && id === 'upload') {
       const contentType = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      if (!ALLOWED_IMAGE_MIMES.has(contentType)) {
-        return jsonResponse({ error: 'Unsupported image MIME type' }, 415);
+      const isImage = ALLOWED_IMAGE_MIMES.has(contentType);
+      const isModel = ALLOWED_MODEL_MIMES.has(contentType);
+      if (!isImage && !isModel) {
+        return jsonResponse({ error: 'Unsupported asset MIME type' }, 415);
       }
 
       const buf = await request.arrayBuffer();
-      if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_ASSET_BYTES) {
-        return jsonResponse({ error: 'Asset exceeds 6 MB size cap' }, 413);
+      const maxBytes = isModel ? MAX_MODEL_ASSET_BYTES : MAX_IMAGE_ASSET_BYTES;
+      if (buf.byteLength === 0 || buf.byteLength > maxBytes) {
+        return jsonResponse({ error: isModel ? '3D model exceeds 5 MB size cap' : 'Asset exceeds 6 MB size cap' }, 413);
       }
 
+      if (isModel && !isGlbBinaryMagic(buf)) {
+        return jsonResponse({ error: 'Uploaded file is not a valid binary .glb model' }, 415);
+      }
+
+      const storedMime = isModel ? 'model/gltf-binary' : contentType;
       const assetId = await sha256Hex(buf);
       this.ctx.storage.sql.exec(
         `INSERT OR IGNORE INTO table_assets (id, mime, bytes, created_at) VALUES (?, ?, ?, ?)`,
         assetId,
-        contentType,
+        storedMime,
         new Uint8Array(buf),
         Date.now()
       );
@@ -244,7 +255,7 @@ export class ArcaneAssetDO extends Actor<Env> {
         assetId,
         url: `/api/table/assets/${assetId}`,
         bytes: buf.byteLength,
-        mime: contentType,
+        mime: storedMime,
         storage: 'actors-sqlite',
       });
     }
@@ -1106,6 +1117,8 @@ export class ArcaneTableRoomDO extends Actor<Env> {
                 shape: cleanTok.shape,
                 borderColor: cleanTok.borderColor,
                 imageUrl: cleanTok.imageUrl || existing.imageUrl,
+                model3dId: cleanTok.model3dId,
+                model3dUrl: cleanTok.model3dUrl,
                 crop: cleanTok.imageUrl ? cleanTok.crop : existing.crop,
                 hpCurrent: cleanTok.hpCurrent,
                 hpMax: cleanTok.hpMax,
@@ -1968,25 +1981,32 @@ export default {
     if (url.pathname === '/api/table/assets' && request.method === 'POST') {
       if (env.ARCANE_ASSETS) {
         const contentType = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-        if (!ALLOWED_IMAGE_MIMES.has(contentType)) {
-          return jsonResponse({ error: 'Unsupported image MIME type' }, 415);
+        const isImage = ALLOWED_IMAGE_MIMES.has(contentType);
+        const isModel = ALLOWED_MODEL_MIMES.has(contentType);
+        if (!isImage && !isModel) {
+          return jsonResponse({ error: 'Unsupported asset MIME type' }, 415);
         }
         const buf = await request.arrayBuffer();
-        if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_ASSET_BYTES) {
-          return jsonResponse({ error: 'Asset exceeds 6 MB size cap' }, 413);
+        const maxBytes = isModel ? MAX_MODEL_ASSET_BYTES : MAX_IMAGE_ASSET_BYTES;
+        if (buf.byteLength === 0 || buf.byteLength > maxBytes) {
+          return jsonResponse({ error: isModel ? '3D model exceeds 5 MB size cap' : 'Asset exceeds 6 MB size cap' }, 413);
         }
+        if (isModel && !isGlbBinaryMagic(buf)) {
+          return jsonResponse({ error: 'Uploaded file is not a valid binary .glb model' }, 415);
+        }
+        const storedMime = isModel ? 'model/gltf-binary' : contentType;
         const assetId = await sha256Hex(buf);
         const existing = await env.ARCANE_ASSETS.head(assetId);
         if (!existing) {
           await env.ARCANE_ASSETS.put(assetId, buf, {
-            httpMetadata: { contentType, cacheControl: 'public, max-age=31536000, immutable' },
+            httpMetadata: { contentType: storedMime, cacheControl: 'public, max-age=31536000, immutable' },
           });
         }
         return jsonResponse({
           assetId,
           url: `/api/table/assets/${assetId}`,
           bytes: buf.byteLength,
-          mime: contentType,
+          mime: storedMime,
           storage: 'r2',
         });
       }

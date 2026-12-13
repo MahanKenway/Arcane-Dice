@@ -23,6 +23,7 @@ import {
 } from '@phosphor-icons/react';
 import { cn } from '../utils';
 import { soundFx } from '../utils/soundFx';
+import { L, useAppLanguage } from '../i18n';
 import { createUid } from '../table/presets';
 import {
   IKOL_CO_PLAYER_PEER_ID,
@@ -93,6 +94,7 @@ export default function InitiativeTrackerBar({
   onBroadcastRoll,
   onAskIkolTurn,
 }: InitiativeTrackerBarProps) {
+  const { lang, isFa } = useAppLanguage();
   const [rosterOpen, setRosterOpen] = useState(false);
 
   const tokenById = useMemo(() => {
@@ -103,12 +105,12 @@ export default function InitiativeTrackerBar({
 
   const ownerNameById = useMemo(() => {
     const map = new Map<string, string>();
-    map.set(IKOL_CO_PLAYER_PEER_ID, 'Ikol AI');
+    map.set(IKOL_CO_PLAYER_PEER_ID, isFa ? 'هوش ایکول' : 'Ikol AI');
     for (const p of assignablePlayers) {
       map.set(p.peerId, p.name);
     }
     return map;
-  }, [assignablePlayers]);
+  }, [assignablePlayers, isFa]);
 
   const validEntries = useMemo(
     () =>
@@ -136,9 +138,9 @@ export default function InitiativeTrackerBar({
   const activeIsIkol = activeToken?.ownerPeerId === IKOL_CO_PLAYER_PEER_ID;
 
   const resolveOwnerLabel = (ownerPeerId?: string) => {
-    if (!ownerPeerId) return 'DM';
-    if (ownerPeerId === IKOL_CO_PLAYER_PEER_ID) return 'Ikol AI';
-    return ownerNameById.get(ownerPeerId) || 'Player';
+    if (!ownerPeerId) return L(lang, 'DM', 'دی‌ام');
+    if (ownerPeerId === IKOL_CO_PLAYER_PEER_ID) return L(lang, 'Ikol AI', 'ایکول');
+    return ownerNameById.get(ownerPeerId) || L(lang, 'Player', 'بازیکن');
   };
 
   const buildEntriesForAllBoardTokens = (): TableCombatEntry[] => {
@@ -383,12 +385,15 @@ export default function InitiativeTrackerBar({
       )}
     >
       {/* Compact Top Pill/Toolbar Container */}
-      <div className="pointer-events-auto max-w-full bg-[#0c0b13]/92 backdrop-blur-md border border-white/15 rounded-lg shadow-[0_16px_42px_rgba(0,0,0,0.75)]">
+      <div
+        dir={isFa ? 'rtl' : 'ltr'}
+        className="pointer-events-auto max-w-full bg-[#0c0b13]/92 backdrop-blur-md border border-white/15 rounded-lg shadow-[0_16px_42px_rgba(0,0,0,0.75)]"
+      >
         {!combat.active ? (
           <div className="px-2.5 py-1.5 flex items-center gap-2 text-xs">
             <Sword weight="duotone" className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
             <span className="font-sans text-slate-300 whitespace-nowrap hidden sm:inline">
-              Free Exploration
+              {L(lang, 'Free Exploration', 'گشت‌وگذار آزاد')}
             </span>
             <button
               type="button"
@@ -396,7 +401,7 @@ export default function InitiativeTrackerBar({
               className="px-2.5 py-1 rounded bg-[#dfc088]/20 hover:bg-[#dfc088]/32 border border-[#dfc088]/55 text-[#faf0d7] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
             >
               <Play weight="fill" className="w-3 h-3 text-[#dfc088]" />
-              <span>Turn Mode: Start</span>
+              <span>{L(lang, 'Turn Mode: Start', 'شروع نوبت‌بندی')}</span>
             </button>
             <button
               type="button"
@@ -407,10 +412,16 @@ export default function InitiativeTrackerBar({
                   ? 'bg-white/14 border-[#dfc088]/50 text-[#f5e3be]'
                   : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/12 text-slate-300'
               )}
-              title="Prepare turn order & assign party/Ikol owners"
+              title={L(
+                lang,
+                'Prepare turn order & assign party/Ikol owners',
+                'چیدن ترتیب نوبت و سپردن مهره‌ها به بازیکن‌ها یا ایکول'
+              )}
             >
               <ListChecks weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span className="hidden md:inline">Order ({combat.entries.length})</span>
+              <span className="hidden md:inline">
+                {L(lang, `Order (${combat.entries.length})`, `ترتیب نوبت (${combat.entries.length})`)}
+              </span>
             </button>
           </div>
         ) : (
@@ -419,7 +430,7 @@ export default function InitiativeTrackerBar({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#151320] border border-[#dfc088]/35 font-mono text-[11px] text-[#f5e3be] tabular-nums whitespace-nowrap">
                 <Sword weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                <span>ROUND {combat.round}</span>
+                <span>{L(lang, `ROUND ${combat.round}`, `راند ${combat.round}`)}</span>
               </div>
 
               {activeToken ? (
@@ -427,14 +438,23 @@ export default function InitiativeTrackerBar({
                   type="button"
                   onClick={() => onSelectAndFocusToken(activeToken)}
                   className="flex items-center gap-2 min-w-0 max-w-[230px] px-1.5 py-0.5 rounded hover:bg-white/[0.06] cursor-pointer transition-colors"
-                  title="Focus active character"
+                  title={L(lang, 'Focus active character', 'زوم روی شخصیت نوبت فعلی')}
                 >
-                  <img
-                    src={activeToken.imageUrl}
-                    alt={activeToken.name}
-                    className="w-5 h-5 rounded-full object-cover border shrink-0"
-                    style={{ borderColor: activeToken.borderColor }}
-                  />
+                  {activeToken.imageUrl ? (
+                    <img
+                      src={activeToken.imageUrl}
+                      alt={activeToken.name}
+                      className="w-5 h-5 rounded-full object-cover border shrink-0"
+                      style={{ borderColor: activeToken.borderColor }}
+                    />
+                  ) : (
+                    <span
+                      className="w-5 h-5 rounded-full border shrink-0 bg-[#141122] flex items-center justify-center text-[9px] font-serif text-[#dfc088]"
+                      style={{ borderColor: activeToken.borderColor }}
+                    >
+                      {(activeToken.name || '?').slice(0, 2).toUpperCase()}
+                    </span>
+                  )}
                   <span className="font-serif text-sm font-semibold text-[#faf6ee] truncate">
                     {activeToken.name}
                   </span>
@@ -453,7 +473,7 @@ export default function InitiativeTrackerBar({
                 </button>
               ) : (
                 <span className="text-slate-400 text-xs px-1 whitespace-nowrap">
-                  No combatants
+                  {L(lang, 'No combatants', 'کسی توی نوبت نیست')}
                 </span>
               )}
 
@@ -462,11 +482,12 @@ export default function InitiativeTrackerBar({
                 <div className="flex items-center gap-1">
                   {(
                     [
-                      ['actionUsed', 'Act'],
-                      ['bonusUsed', 'Bonus'],
-                      ['reactionUsed', 'React'],
+                      ['actionUsed', 'Act', 'اکشن'],
+                      ['bonusUsed', 'Bonus', 'بونس'],
+                      ['reactionUsed', 'React', 'ری‌اکشن'],
                     ] as const
-                  ).map(([field, label]) => {
+                  ).map(([field, enLabel, faLabel]) => {
+                    const label = L(lang, enLabel, faLabel);
                     const spent = activeEntry[field];
                     return (
                       <button
@@ -475,7 +496,9 @@ export default function InitiativeTrackerBar({
                         disabled={!canUseTurnActions}
                         onClick={() => handleToggleEconomy(field)}
                         title={
-                          spent ? `${label} used (click to reset)` : `${label} available`
+                          spent
+                            ? L(lang, `${enLabel} used (click to reset)`, `${faLabel} مصرف شد (بزن تا برگرده)`)
+                            : L(lang, `${enLabel} available`, `${faLabel} هنوز داری`)
                         }
                         className={cn(
                           'px-1.5 py-0.5 rounded border text-[10px] font-mono whitespace-nowrap transition-colors',
@@ -508,20 +531,20 @@ export default function InitiativeTrackerBar({
                   className="px-2.5 py-1 rounded bg-[#dfc088] hover:bg-[#ebd19f] text-[#090810] text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors shadow-[0_0_14px_rgba(223,192,136,0.28)]"
                 >
                   <Feather weight="duotone" className="w-3.5 h-3.5" />
-                  <span>Ask Ikol to Act</span>
+                  <span>{L(lang, 'Ask Ikol to Act', 'بگو ایکول بازی کنه')}</span>
                 </button>
               )}
 
               {/* Turn Stepping Controls */}
-              <div className="flex items-center gap-1 ms-auto">
+              <div className="flex items-center gap-1 ms-auto" dir="ltr">
                 {isGm && (
                   <button
                     type="button"
                     disabled={validEntries.length === 0}
                     onClick={() => handleStepTurn(-1)}
                     className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.14] border border-white/12 text-slate-200 disabled:opacity-35 cursor-pointer transition-colors"
-                    title="Previous Turn"
-                    aria-label="Previous Turn"
+                    title={L(lang, 'Previous Turn', 'نوبت قبلی')}
+                    aria-label={L(lang, 'Previous Turn', 'نوبت قبلی')}
                   >
                     <CaretLeft className="w-3.5 h-3.5" />
                   </button>
@@ -532,7 +555,9 @@ export default function InitiativeTrackerBar({
                     onClick={() => handleStepTurn(1)}
                     className="px-2.5 py-1 rounded bg-[#dfc088]/20 hover:bg-[#dfc088]/32 border border-[#dfc088]/55 text-[#faf0d7] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    <span>{isGm ? 'Next' : 'End My Turn'}</span>
+                    <span>
+                      {isGm ? L(lang, 'Next', 'نوبت بعدی') : L(lang, 'End My Turn', 'تموم کردن نوبتم')}
+                    </span>
                     <CaretRight className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -547,7 +572,7 @@ export default function InitiativeTrackerBar({
                           ? 'bg-white/14 border-[#dfc088]/55 text-[#f5e3be]'
                           : 'bg-white/[0.05] hover:bg-white/[0.12] border-white/12 text-slate-300'
                       )}
-                      title="Edit Turn Order & Character Assignments"
+                      title={L(lang, 'Edit Turn Order & Character Assignments', 'ویرایش ترتیب نوبت و صاحبان مهره‌ها')}
                     >
                       <ListChecks weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
                       <span>{rosterOpen ? <CaretUp className="w-3 h-3" /> : <CaretDown className="w-3 h-3" />}</span>
@@ -556,8 +581,8 @@ export default function InitiativeTrackerBar({
                       type="button"
                       onClick={handleEndTurnMode}
                       className="p-1 rounded bg-rose-950/50 hover:bg-rose-900/65 border border-rose-400/40 text-rose-200 cursor-pointer transition-colors"
-                      title="End Turn-Based Mode"
-                      aria-label="End Turn-Based Mode"
+                      title={L(lang, 'End Turn-Based Mode', 'بستن حالت نوبتی')}
+                      aria-label={L(lang, 'End Turn-Based Mode', 'بستن حالت نوبتی')}
                     >
                       <Stop weight="fill" className="w-3.5 h-3.5" />
                     </button>
@@ -585,9 +610,11 @@ export default function InitiativeTrackerBar({
                           ? 'bg-[#dfc088]/20 border-[#dfc088]/75 text-[#faf0d7]'
                           : 'bg-[#14121e] border-white/10 text-slate-300 hover:border-white/25'
                       )}
-                      title={`${tok.name} · Init ${entry.initiative} · Owner: ${resolveOwnerLabel(
-                        tok.ownerPeerId
-                      )}`}
+                      title={L(
+                        lang,
+                        `${tok.name} · Init ${entry.initiative} · Owner: ${resolveOwnerLabel(tok.ownerPeerId)}`,
+                        `${tok.name} · نوبت ${entry.initiative} · دست: ${resolveOwnerLabel(tok.ownerPeerId)}`
+                      )}
                     >
                       <span className="font-mono text-[10px] text-[#dfc088] tabular-nums">
                         {entry.initiative}
@@ -596,7 +623,7 @@ export default function InitiativeTrackerBar({
                       {isIkol && (
                         <Feather weight="fill" className="w-2.5 h-2.5 text-[#dfc088] shrink-0" />
                       )}
-                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                      <span className="font-mono text-[10px] text-slate-400 tabular-nums" dir="ltr">
                         {tok.hpCurrent}/{tok.hpMax}
                       </span>
                     </button>
@@ -614,7 +641,7 @@ export default function InitiativeTrackerBar({
               <div className="flex items-center gap-1.5">
                 <CrownSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
                 <span className="font-serif text-sm font-semibold text-[#f4efe6]">
-                  Turn Order &amp; Assignments
+                  {L(lang, 'Turn Order & Assignments', 'ترتیب نوبت و واگذاری مهره‌ها')}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1">
@@ -632,14 +659,22 @@ export default function InitiativeTrackerBar({
                       ? 'bg-amber-950/55 border-amber-400/50 text-amber-200'
                       : 'bg-white/[0.04] border-white/12 text-slate-300 hover:text-white'
                   )}
-                  title="When locked, players can only drag their character on their active turn"
+                  title={L(
+                    lang,
+                    'When locked, players can only drag their character on their active turn',
+                    'اگه قفل باشه، بازیکن‌ها فقط تو نوبت خودشون می‌تونن مهره رو تکون بدن'
+                  )}
                 >
                   {combat.lockOutOfTurn ? (
                     <Lock className="w-3 h-3" />
                   ) : (
                     <LockOpen className="w-3 h-3" />
                   )}
-                  <span>{combat.lockOutOfTurn ? 'Turn Lock On' : 'Free Drag'}</span>
+                  <span>
+                    {combat.lockOutOfTurn
+                      ? L(lang, 'Turn Lock On', 'قفل نوبت روشن')
+                      : L(lang, 'Free Drag', 'حرکت آزاد')}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -648,7 +683,7 @@ export default function InitiativeTrackerBar({
                   className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.14] border border-white/12 text-[#f5e3be] text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
                 >
                   <DiceFive weight="duotone" className="w-3 h-3 text-[#dfc088]" />
-                  <span>Roll All</span>
+                  <span>{L(lang, 'Roll All', 'تاس برای همه')}</span>
                 </button>
                 <button
                   type="button"
@@ -657,7 +692,7 @@ export default function InitiativeTrackerBar({
                   className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.14] border border-white/12 text-slate-200 text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
                 >
                   <SortDescending className="w-3 h-3 text-[#dfc088]" />
-                  <span>Sort</span>
+                  <span>{L(lang, 'Sort', 'مرتب‌سازی')}</span>
                 </button>
               </div>
             </div>
@@ -669,7 +704,7 @@ export default function InitiativeTrackerBar({
                 className="px-2 py-1 rounded bg-[#dfc088]/16 hover:bg-[#dfc088]/26 border border-[#dfc088]/45 text-[#f5e3be] text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <ArrowsClockwise className="w-3 h-3" />
-                <span>Add All Board Tokens</span>
+                <span>{L(lang, 'Add All Board Tokens', 'اضافه کردن همه مهره‌های میز')}</span>
               </button>
               {selectedTokenId && !combat.entries.some((e) => e.tokenId === selectedTokenId) && (
                 <button
@@ -678,7 +713,7 @@ export default function InitiativeTrackerBar({
                   className="px-2 py-1 rounded bg-emerald-900/35 hover:bg-emerald-800/50 border border-emerald-400/45 text-emerald-100 text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3 h-3" />
-                  <span>Add Selected</span>
+                  <span>{L(lang, 'Add Selected', 'اضافه کردن انتخاب‌شده')}</span>
                 </button>
               )}
               {combat.entries.length > 0 && (
@@ -693,15 +728,18 @@ export default function InitiativeTrackerBar({
                   }
                   className="ms-auto px-2 py-1 rounded bg-rose-950/40 hover:bg-rose-900/60 text-rose-200 text-[11px] cursor-pointer whitespace-nowrap"
                 >
-                  Clear List
+                  {L(lang, 'Clear List', 'پاک کردن لیست')}
                 </button>
               )}
             </div>
 
             {combat.entries.length === 0 ? (
               <div className="py-4 text-center text-slate-400 border border-dashed border-white/12 rounded">
-                No characters in turn order yet. Click &ldquo;Add All Board Tokens&rdquo; above or
-                start Turn Mode.
+                {L(
+                  lang,
+                  'No characters in turn order yet. Click “Add All Board Tokens” above or start Turn Mode.',
+                  'هنوز کسی توی لیست نوبت نیست. دکمه «اضافه کردن همه مهره‌های میز» رو بزن یا نوبت‌بندی رو شروع کن.'
+                )}
               </div>
             ) : (
               <div className="max-h-60 overflow-y-auto divide-y divide-white/[0.06] border border-white/10 rounded bg-[#12101c]">
@@ -724,8 +762,8 @@ export default function InitiativeTrackerBar({
                           disabled={idx === 0}
                           onClick={() => handleMoveEntry(idx, -1)}
                           className="p-0.5 rounded hover:bg-white/12 text-slate-300 disabled:opacity-25 cursor-pointer"
-                          title="Move earlier in turn order"
-                          aria-label={`Move ${tok.name} up`}
+                          title={L(lang, 'Move earlier in turn order', 'بیار بالاتر توی نوبت')}
+                          aria-label={L(lang, `Move ${tok.name} up`, `بالا بردن ${tok.name}`)}
                         >
                           <ArrowUp className="w-3 h-3" />
                         </button>
@@ -734,8 +772,8 @@ export default function InitiativeTrackerBar({
                           disabled={idx === combat.entries.length - 1}
                           onClick={() => handleMoveEntry(idx, 1)}
                           className="p-0.5 rounded hover:bg-white/12 text-slate-300 disabled:opacity-25 cursor-pointer"
-                          title="Move later in turn order"
-                          aria-label={`Move ${tok.name} down`}
+                          title={L(lang, 'Move later in turn order', 'ببر پایین‌تر توی نوبت')}
+                          aria-label={L(lang, `Move ${tok.name} down`, `پایین بردن ${tok.name}`)}
                         >
                           <ArrowDown className="w-3 h-3" />
                         </button>
@@ -759,7 +797,7 @@ export default function InitiativeTrackerBar({
                             ? 'bg-[#dfc088] border-[#dfc088] text-[#090810] font-bold'
                             : 'bg-white/[0.04] border-white/12 text-slate-400 hover:text-white'
                         )}
-                        title="Set as active turn"
+                        title={L(lang, 'Set as active turn', 'بذار نوبت الان این باشه')}
                       >
                         {idx + 1}
                       </button>
@@ -768,14 +806,23 @@ export default function InitiativeTrackerBar({
                       <button
                         type="button"
                         onClick={() => onSelectAndFocusToken(tok)}
-                        className="flex items-center gap-1.5 min-w-0 w-28 sm:w-32 text-left cursor-pointer hover:text-white"
+                        className="flex items-center gap-1.5 min-w-0 w-28 sm:w-32 text-start cursor-pointer hover:text-white"
                       >
-                        <img
-                          src={tok.imageUrl}
-                          alt={tok.name}
-                          className="w-5 h-5 rounded-full object-cover border shrink-0"
-                          style={{ borderColor: tok.borderColor }}
-                        />
+                        {tok.imageUrl ? (
+                          <img
+                            src={tok.imageUrl}
+                            alt={tok.name}
+                            className="w-5 h-5 rounded-full object-cover border shrink-0"
+                            style={{ borderColor: tok.borderColor }}
+                          />
+                        ) : (
+                          <span
+                            className="w-5 h-5 rounded-full border shrink-0 bg-[#141122] flex items-center justify-center text-[9px] font-serif text-[#dfc088]"
+                            style={{ borderColor: tok.borderColor }}
+                          >
+                            {(tok.name || '?').slice(0, 2).toUpperCase()}
+                          </span>
+                        )}
                         <span className="truncate font-medium text-slate-100">{tok.name}</span>
                       </button>
 
@@ -783,30 +830,32 @@ export default function InitiativeTrackerBar({
                       <div className="flex items-center gap-1 flex-1 min-w-0">
                         <UserCircleGear className="w-3.5 h-3.5 text-slate-400 shrink-0 hidden sm:block" />
                         <select
-                          aria-label={`Assign owner for ${tok.name}`}
+                          aria-label={L(lang, `Assign owner for ${tok.name}`, `تعیین صاحب ${tok.name}`)}
                           value={tok.ownerPeerId || ''}
                           onChange={(e) =>
                             onUpdateTokenOwner(tok.id, e.target.value || undefined)
                           }
                           className="w-full min-w-0 bg-[#171524] border border-white/15 rounded px-1.5 py-0.5 text-[11px] text-slate-200 cursor-pointer"
                         >
-                          <option value="">DM Only</option>
-                          <option value={IKOL_CO_PLAYER_PEER_ID}>Ikol AI (Co-Player)</option>
+                          <option value="">{L(lang, 'DM Only', 'فقط دست دی‌ام')}</option>
+                          <option value={IKOL_CO_PLAYER_PEER_ID}>
+                            {L(lang, 'Ikol AI (Co-Player)', 'هوش ایکول (هم‌بازی)')}
+                          </option>
                           {assignablePlayers.map((p) => (
                             <option key={p.peerId} value={p.peerId}>
-                              {p.name} {p.role === 'gm' ? '(DM)' : ''}
+                              {p.name} {p.role === 'gm' ? L(lang, '(DM)', '(دی‌ام)') : ''}
                             </option>
                           ))}
                         </select>
                       </div>
 
                       {/* Initiative Score Input + d20 Roll */}
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0" dir="ltr">
                         <input
                           type="number"
                           min={-10}
                           max={60}
-                          aria-label={`Initiative for ${tok.name}`}
+                          aria-label={L(lang, `Initiative for ${tok.name}`, `نوبت ${tok.name}`)}
                           value={entry.initiative}
                           onChange={(e) => {
                             const val = parseInt(e.target.value, 10);
@@ -824,8 +873,8 @@ export default function InitiativeTrackerBar({
                           type="button"
                           onClick={() => handleRollSingleInitiative(entry)}
                           className="p-1 rounded bg-white/[0.06] hover:bg-[#dfc088]/22 text-[#dfc088] cursor-pointer"
-                          title="Roll Initiative (1d20 + DEX)"
-                          aria-label={`Roll initiative for ${tok.name}`}
+                          title={L(lang, 'Roll Initiative (1d20 + DEX)', 'تاس نوبت بنداز (1d20 + چابکی)')}
+                          aria-label={L(lang, `Roll initiative for ${tok.name}`, `تاس نوبت ${tok.name}`)}
                         >
                           <DiceFive weight="duotone" className="w-3.5 h-3.5" />
                         </button>
@@ -847,8 +896,8 @@ export default function InitiativeTrackerBar({
                           });
                         }}
                         className="p-1 rounded text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 cursor-pointer shrink-0"
-                        title="Remove from Turn Order"
-                        aria-label={`Remove ${tok.name} from turn order`}
+                        title={L(lang, 'Remove from Turn Order', 'حذف از ترتیب نوبت')}
+                        aria-label={L(lang, `Remove ${tok.name} from turn order`, `حذف ${tok.name} از لیست`)}
                       >
                         <Trash className="w-3 h-3" />
                       </button>

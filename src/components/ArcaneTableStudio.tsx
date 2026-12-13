@@ -7,6 +7,7 @@ import {
   Broadcast,
   Camera,
   Check,
+  CloudRain,
   Compass,
   Copy,
   CrownSimple,
@@ -19,6 +20,7 @@ import {
   Eye,
   EyeSlash,
   Feather,
+  Flame,
   HandGrabbing,
   Heart,
   Images,
@@ -32,6 +34,7 @@ import {
   MapTrifold,
   Microphone,
   MicrophoneSlash,
+  Moon,
   MusicNotes,
   Pause,
   PencilSimple,
@@ -42,8 +45,11 @@ import {
   ShieldCheck,
   SidebarSimple,
   SignIn,
+  Snowflake,
+  Sparkle,
   SpeakerSimpleHigh,
   SpeakerSimpleSlash,
+  Sun,
   Trash,
   UploadSimple,
   UserPlus,
@@ -64,8 +70,12 @@ import InitiativeTrackerBar from './InitiativeTrackerBar';
 import TokenSheet5eSection from './TokenSheet5eSection';
 import LiquidGlassSurface, { LiquidGlassBackdropProvider } from './LiquidGlassSurface';
 import {
+  ATMOSPHERE_PRESET_LIST,
+  CHARACTER_3D_CATALOG,
   getPropBlueprintImageUrl,
   MODEL_3D_CATALOG,
+  type Character3DCatalogItem,
+  type Character3DCategory,
   type Model3DCatalogItem,
   type Model3DCategory,
 } from '../table/models3dCatalog';
@@ -74,6 +84,7 @@ import {
   createUid,
   DND_CONDITIONS,
   PIN_CATEGORY_META,
+  prepareAndUploadGlbModel,
   prepareAndUploadTableImage,
   STARTER_MAP_PRESETS,
   STARTER_TOKEN_PRESETS,
@@ -84,6 +95,7 @@ import {
   type DrawingToolKind,
   type FogBrushMode,
   type PinCategory,
+  type TableAtmospherePreset,
   type TableCombatState,
   type TableMapProp,
   type TablePin,
@@ -120,12 +132,30 @@ import type {
   IkolCoDmMode,
   IkolMapHookSuggestion,
 } from '../a2a/dndSchema';
+import {
+  L,
+  translateAmbientMood,
+  translateAtmosphere,
+  translateCharCategory,
+  translateCheckLabel,
+  translateCondition,
+  translateModelCategory,
+  translatePinCategory,
+  translateRollNotation,
+  translateSoundboardCue,
+  translateStarterMapName,
+  translateStarterTokenName,
+  translate3DCharacterName,
+  translate3DModelName,
+  useAppLanguage,
+} from '../i18n';
 
 interface ArcaneTableStudioProps {
   isActive: boolean;
   soundEnabled: boolean;
   latestDiceRoll: RollResult | null;
   onOpenDiceMode: () => void;
+  onTableRollReceived?: (roll: TableSharedRoll) => void;
   onCanvasContextChange?: (ctx: IkolCanvasContextSummary) => void;
   pendingIkolPin?: IkolMapHookSuggestion | null;
   onConsumePendingIkolPin?: () => void;
@@ -172,11 +202,15 @@ export default function ArcaneTableStudio({
   soundEnabled,
   latestDiceRoll,
   onOpenDiceMode,
+  onTableRollReceived,
   onCanvasContextChange,
   pendingIkolPin,
   onConsumePendingIkolPin,
   onAskIkolTurn,
 }: ArcaneTableStudioProps) {
+  const { lang, isFa } = useAppLanguage();
+  const langRef = useRef(lang);
+  langRef.current = lang;
   const canvasRef = useRef<ArcaneTableCanvasHandle | null>(null);
   const fieldPrefix = useId();
 
@@ -198,6 +232,8 @@ export default function ArcaneTableStudio({
 
   const [viewDimension, setViewDimension] = useState<'2d' | '3d'>('2d');
   const [model3dCategory, setModel3dCategory] = useState<'all' | Model3DCategory>('all');
+  const [char3dCategory, setChar3dCategory] = useState<'all' | Character3DCategory>('all');
+  const [custom3dBusy, setCustom3dBusy] = useState<boolean>(false);
   const [toolMode, setToolMode] = useState<TableToolMode>('select');
   const [snapOverride, setSnapOverride] = useState<CanvasSnapOverride>('room');
   const [drawingKind, setDrawingKind] = useState<DrawingToolKind>('brush');
@@ -324,7 +360,8 @@ export default function ArcaneTableStudio({
     },
     onSoundboardCue: (evt) => {
       const cueMeta = VOICE_SOUNDBOARD_CUES.find((c) => c.id === evt.cueId);
-      showSoundboardBanner(`${evt.senderName}: ${cueMeta?.label || evt.cueId}`);
+      const cueLabel = translateSoundboardCue(evt.cueId, cueMeta?.label || evt.cueId, langRef.current);
+      showSoundboardBanner(`${evt.senderName}: ${cueLabel}`);
     },
     onServerEnforcedRole: (serverRole) => {
       setProfile((prev) => {
@@ -396,7 +433,8 @@ export default function ArcaneTableStudio({
     sendSignal: sync.sendWebRtcSignal,
     onSoundboardTrigger: (channel, cueId) => {
       const cueMeta = VOICE_SOUNDBOARD_CUES.find((c) => c.id === cueId);
-      showSoundboardBanner(`${profile.name}: ${cueMeta?.label || cueId}`);
+      const cueLabel = translateSoundboardCue(cueId, cueMeta?.label || cueId, langRef.current);
+      showSoundboardBanner(`${profile.name}: ${cueLabel}`);
       sync.emitSoundboardCue(channel, cueId, profile.name);
     },
   });
@@ -423,9 +461,14 @@ export default function ArcaneTableStudio({
   }, []);
 
   const lastForwardedRollIdRef = useRef<string | null>(null);
+  const emittedAppRollIdsRef = useRef<Set<string>>(new Set());
+  const lastObservedTableRollIdRef = useRef<string | null>(null);
+  const mountTimeRef = useRef<number>(Date.now());
+
   useEffect(() => {
     if (!latestDiceRoll || latestDiceRoll.id === lastForwardedRollIdRef.current) return;
     lastForwardedRollIdRef.current = latestDiceRoll.id;
+    emittedAppRollIdsRef.current.add(latestDiceRoll.id);
     const shared: TableSharedRoll = {
       id: latestDiceRoll.id,
       senderName: profile.name,
@@ -442,6 +485,21 @@ export default function ArcaneTableStudio({
     };
     sync.broadcastRoll(shared);
   }, [latestDiceRoll, profile.name, profile.color, sync.broadcastRoll]);
+
+  // Reverse sync: every Quick Roll, 5e Sheet roll, Initiative roll, or remote Party roll flows into Arcane Dice
+  useEffect(() => {
+    if (!onTableRollReceived) return;
+    const latest = sync.roomState.recentRolls[0];
+    if (!latest || latest.id === lastObservedTableRollIdRef.current) return;
+    lastObservedTableRollIdRef.current = latest.id;
+    if (emittedAppRollIdsRef.current.has(latest.id)) return;
+    if (latest.timestamp < mountTimeRef.current - 5000 || Date.now() - latest.timestamp > 25000) {
+      return;
+    }
+    lastForwardedRollIdRef.current = latest.id;
+    emittedAppRollIdsRef.current.add(latest.id);
+    onTableRollReceived(latest);
+  }, [sync.roomState.recentRolls, onTableRollReceived]);
 
   // Synchronize ambient party soundscape locally across all clients
   useEffect(() => {
@@ -561,7 +619,13 @@ export default function ArcaneTableStudio({
     sync.upsertPin(newPin);
     setSelectedPinId(newPin.id);
     setSelectedTokenId(null);
-    showSoundboardBanner(`Ikol pinned "${pendingIkolPin.title}"`);
+    showSoundboardBanner(
+      L(
+        langRef.current,
+        `Ikol pinned "${pendingIkolPin.title}"`,
+        `ایکول «${pendingIkolPin.title}» رو روی نقشه سنجاق کرد`
+      )
+    );
     onConsumePendingIkolPin?.();
   }, [
     pendingIkolPin,
@@ -879,7 +943,7 @@ export default function ArcaneTableStudio({
         id: createUid('pin'),
         x,
         y,
-        title: 'New Map Pin',
+        title: L(langRef.current, 'New Map Pin', 'سنجاق جدید'),
         notes: '',
         category: 'lore',
         color: PIN_CATEGORY_META.lore.color,
@@ -920,7 +984,11 @@ export default function ArcaneTableStudio({
       });
       setTimeout(() => canvasRef.current?.fitToMap(), 60);
     } catch (err) {
-      setUploadNotice(err instanceof Error ? err.message : 'Failed to upload battlemap.');
+      setUploadNotice(
+        err instanceof Error
+          ? err.message
+          : L(langRef.current, 'Failed to upload battlemap.', 'آپلود نقشه انجام نشد.')
+      );
     }
   };
 
@@ -952,7 +1020,11 @@ export default function ArcaneTableStudio({
         cropOffsetY: 0,
       });
     } catch (err) {
-      setUploadNotice(err instanceof Error ? err.message : 'Failed to process token image.');
+      setUploadNotice(
+        err instanceof Error
+          ? err.message
+          : L(langRef.current, 'Failed to process token image.', 'عکس مهره آماده نشد.')
+      );
     }
   };
 
@@ -982,7 +1054,11 @@ export default function ArcaneTableStudio({
       });
       soundFx.click(soundEnabled);
     } catch (err) {
-      setTableNotice(err instanceof Error ? err.message : 'Failed to upload custom icon photo.');
+      setTableNotice(
+        err instanceof Error
+          ? err.message
+          : L(langRef.current, 'Failed to upload custom icon photo.', 'عکس مهره عوض نشد.')
+      );
     }
   };
 
@@ -1025,7 +1101,11 @@ export default function ArcaneTableStudio({
       canvasRef.current?.focusPoint(prop.x, prop.y);
       soundFx.click(soundEnabled);
     } catch (err) {
-      setUploadNotice(err instanceof Error ? err.message : 'Failed to place map prop image.');
+      setUploadNotice(
+        err instanceof Error
+          ? err.message
+          : L(langRef.current, 'Failed to place map prop image.', 'عکس روی نقشه قرار نگرفت.')
+      );
     }
   };
 
@@ -1057,9 +1137,148 @@ export default function ArcaneTableStudio({
     setSelectedPropId(prop.id);
     setSelectedTokenId(null);
     setSelectedPinId(null);
-    setViewDimension('3d');
     setTimeout(() => canvasRef.current?.focusPoint(prop.x, prop.y), 90);
     soundFx.click(soundEnabled);
+  };
+
+  const handleUploadCustomPropGlb = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadNotice(null);
+    setCustom3dBusy(true);
+    try {
+      const uploaded = await prepareAndUploadGlbModel(file, sync.apiHttpOrigin);
+      const grid = Math.max(24, sync.roomState.map.gridSizePx || 70);
+      const cx = Math.round((sync.roomState.map.width || 1200) / 2);
+      const cy = Math.round((sync.roomState.map.height || 800) / 2);
+      const placeholderItem: Model3DCatalogItem = {
+        id: 'custom_glb',
+        name: uploaded.name,
+        category: 'arcane',
+        modelUrl: uploaded.modelUrl,
+        squaresW: 1.4,
+        squaresH: 1.4,
+        fitFactor: 0.9,
+        blueprintColor: '#dfc088',
+        blueprintCode: '3D',
+      };
+      const prop: TableMapProp = {
+        id: createUid('prop'),
+        name: uploaded.name,
+        imageUrl: getPropBlueprintImageUrl(placeholderItem),
+        model3dUrl: uploaded.modelUrl,
+        elevationFt: 0,
+        x: cx,
+        y: cy,
+        width: Math.max(36, Math.round(grid * 1.4)),
+        height: Math.max(36, Math.round(grid * 1.4)),
+        rotation: 0,
+        opacity: 1,
+        locked: false,
+        hiddenFromPlayers: false,
+      };
+      sync.upsertProp(prop);
+      setSelectedPropId(prop.id);
+      setSelectedTokenId(null);
+      setSelectedPinId(null);
+      showSoundboardBanner(
+        L(
+          langRef.current,
+          `Added custom 3D prop "${uploaded.name}"`,
+          `مدل سه‌بعدی «${uploaded.name}» اضافه شد`
+        )
+      );
+      soundFx.click(soundEnabled);
+    } catch (err) {
+      setUploadNotice(
+        err instanceof Error
+          ? err.message
+          : L(langRef.current, 'Failed to upload .glb 3D prop.', 'آپلود مدل .glb انجام نشد.')
+      );
+    } finally {
+      setCustom3dBusy(false);
+    }
+  };
+
+  const handleSelectTokenCharacter3D = (item: Character3DCatalogItem | null) => {
+    if (!selectedToken) return;
+    if (!item) {
+      sync.upsertToken({
+        ...selectedToken,
+        model3dId: undefined,
+        model3dUrl: undefined,
+      });
+    } else {
+      sync.upsertToken({
+        ...selectedToken,
+        model3dId: item.id,
+        model3dUrl: item.modelUrl,
+      });
+    }
+    soundFx.click(soundEnabled);
+  };
+
+  const handleUploadCustomTokenGlb = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedToken) return;
+    setTableNotice(null);
+    setCustom3dBusy(true);
+    try {
+      const uploaded = await prepareAndUploadGlbModel(file, sync.apiHttpOrigin);
+      sync.upsertToken({
+        ...selectedToken,
+        model3dId: undefined,
+        model3dUrl: uploaded.modelUrl,
+      });
+      showSoundboardBanner(
+        L(
+          langRef.current,
+          `Bound "${uploaded.name}" 3D miniature to ${selectedToken.name}`,
+          `فیگور «${uploaded.name}» برای ${selectedToken.name} تنظیم شد`
+        )
+      );
+      soundFx.click(soundEnabled);
+    } catch (err) {
+      setTableNotice(
+        err instanceof Error
+          ? err.message
+          : L(langRef.current, 'Failed to upload .glb miniature.', 'آپلود فیگور .glb انجام نشد.')
+      );
+    } finally {
+      setCustom3dBusy(false);
+    }
+  };
+
+  const handleUploadBackdropImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadNotice(null);
+    try {
+      const processed = await prepareAndUploadTableImage(
+        file,
+        1920,
+        0.86,
+        sync.apiHttpOrigin
+      );
+      sync.updateMap({ customBackdropUrl: processed.imageUrl });
+      showSoundboardBanner(
+        L(
+          langRef.current,
+          'Custom sky & void backdrop synced (2D & 3D)',
+          'آسمون و پس‌زمینه جدید برای ۲D و ۳D ست شد'
+        )
+      );
+      soundFx.click(soundEnabled);
+    } catch (err) {
+      setUploadNotice(
+        err instanceof Error
+          ? err.message
+          : L(langRef.current, 'Failed to upload sky backdrop.', 'آپلود آسمون انجام نشد.')
+      );
+    }
   };
 
   const handleAskIkolTurnFromBar = useCallback(
@@ -1099,7 +1318,9 @@ export default function ArcaneTableStudio({
       document.body.removeChild(anchor);
       URL.revokeObjectURL(url);
     } catch {
-      setUploadNotice('Could not export room snapshot.');
+      setUploadNotice(
+        L(langRef.current, 'Could not export room snapshot.', 'خروجی گرفتن از میز انجام نشد.')
+      );
     }
   };
 
@@ -1111,13 +1332,17 @@ export default function ArcaneTableStudio({
       const text = await file.text();
       const parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== 'object' || !parsed.map) {
-        setUploadNotice('Invalid Arcane Table snapshot file.');
+        setUploadNotice(
+          L(langRef.current, 'Invalid Arcane Table snapshot file.', 'فایل میز معتبر نیست.')
+        );
         return;
       }
       sync.importRoomSnapshot(parsed);
       setTimeout(() => canvasRef.current?.fitToMap(), 80);
     } catch {
-      setUploadNotice('Could not parse selected snapshot JSON.');
+      setUploadNotice(
+        L(langRef.current, 'Could not parse selected snapshot JSON.', 'فایل انتخاب‌شده خونده نشد.')
+      );
     }
   };
 
@@ -1226,70 +1451,70 @@ export default function ArcaneTableStudio({
   }[] = [
     {
       id: 'select',
-      label: 'Select',
+      label: L(lang, 'Select', 'ابزار انتخاب'),
       shortcut: 'S',
       icon: <Cursor weight="duotone" className="w-4 h-4" />,
       allowed: true,
     },
     {
       id: 'pan',
-      label: 'Pan Map',
+      label: L(lang, 'Pan Map', 'جابه‌جایی نقشه'),
       shortcut: 'W',
       icon: <HandGrabbing weight="duotone" className="w-4 h-4" />,
       allowed: true,
     },
     {
       id: 'token',
-      label: 'Place Token',
+      label: L(lang, 'Place Token', 'گذاشتن مهره'),
       shortcut: 'T',
       icon: <UserPlus weight="duotone" className="w-4 h-4" />,
       allowed: effectivePermissions.manageTokens,
     },
     {
       id: 'pin',
-      label: 'Drop Pin',
+      label: L(lang, 'Drop Pin', 'سنجاق نقشه'),
       shortcut: 'P',
       icon: <MapPin weight="duotone" className="w-4 h-4" />,
       allowed: effectivePermissions.pins,
     },
     {
       id: 'measure',
-      label: 'Measure',
+      label: L(lang, 'Measure', 'خط‌کش'),
       shortcut: 'M',
       icon: <Ruler weight="duotone" className="w-4 h-4" />,
       allowed: effectivePermissions.measure,
     },
     {
       id: 'draw',
-      label: 'Draw / AoE',
+      label: L(lang, 'Draw / AoE', 'نقاشی / محدوده'),
       shortcut: 'D',
       icon: <PencilSimple weight="duotone" className="w-4 h-4" />,
       allowed: effectivePermissions.draw,
     },
     {
       id: 'eraser',
-      label: 'Eraser',
+      label: L(lang, 'Eraser', 'پاک‌کن'),
       shortcut: 'E',
       icon: <Eraser weight="duotone" className="w-4 h-4" />,
       allowed: effectivePermissions.draw || effectivePermissions.eraseAny || isGm,
     },
     {
       id: 'fog',
-      label: 'Fog of War',
+      label: L(lang, 'Fog of War', 'مه نبرد'),
       shortcut: 'F',
       icon: <EyeSlash weight="duotone" className="w-4 h-4" />,
       allowed: effectivePermissions.fog,
     },
     {
       id: 'wall',
-      label: 'Walls & Doors',
+      label: L(lang, 'Walls & Doors', 'دیوار و در'),
       shortcut: 'L',
       icon: <Wall weight="duotone" className="w-4 h-4" />,
       allowed: effectivePermissions.fog,
     },
     {
       id: 'ping',
-      label: 'Ping',
+      label: L(lang, 'Ping', 'پینگ روی نقشه'),
       shortcut: 'Q',
       icon: <Broadcast weight="duotone" className="w-4 h-4" />,
       allowed: effectivePermissions.ping,
@@ -1419,15 +1644,19 @@ export default function ArcaneTableStudio({
             className="hidden sm:flex absolute bottom-14 end-4 z-20 px-3 py-1.5 items-center gap-2.5 text-xs"
           >
             <span className="font-mono text-[11px] text-emerald-300 whitespace-nowrap">
-              {voice.isSpeaking ? 'Speaking' : voice.rawMuted ? 'Muted' : 'Voice Live'}
+              {voice.isSpeaking
+                ? L(lang, 'Speaking', 'در حال صحبت')
+                : voice.rawMuted
+                ? L(lang, 'Muted', 'بی‌صدا')
+                : L(lang, 'Voice Live', 'ویس وصله')}
             </span>
             <span aria-hidden="true" className="w-px h-3.5 bg-white/15" />
             <span className="font-sans text-slate-200 whitespace-nowrap">
               {voice.voiceChannel === 'whisper-sanctum'
-                ? 'Whisper'
+                ? L(lang, 'Whisper', 'پچ‌پچ مخفی')
                 : voice.voiceChannel === 'tavern-lounge'
-                ? 'Tavern'
-                : 'Main Hall'}
+                ? L(lang, 'Tavern', 'گوشه میخانه')
+                : L(lang, 'Main Hall', 'سالن اصلی')}
             </span>
             <button
               type="button"
@@ -1438,10 +1667,10 @@ export default function ArcaneTableStudio({
                   ? 'bg-rose-900/45 border-rose-400/50 text-rose-100'
                   : 'bg-white/[0.08] border-white/15 text-slate-100'
               )}
-              title="Toggle Microphone"
+              title={L(lang, 'Toggle Microphone', 'قطع و وصل میکروفون')}
             >
               {voice.rawMuted ? <MicrophoneSlash className="w-3 h-3" /> : <Microphone className="w-3 h-3" />}
-              <span>{voice.rawMuted ? 'Muted' : 'Mic'}</span>
+              <span>{voice.rawMuted ? L(lang, 'Muted', 'بی‌صدا') : L(lang, 'Mic', 'میکروفون')}</span>
             </button>
             <button
               type="button"
@@ -1451,14 +1680,14 @@ export default function ArcaneTableStudio({
               }}
               className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] border border-white/12 text-[#f5e3be] cursor-pointer whitespace-nowrap transition-colors"
             >
-              Studio
+              {L(lang, 'Studio', 'استودیو')}
             </button>
             <button
               type="button"
               onClick={() => voice.leaveVoice()}
               className="p-1 rounded bg-rose-900/40 hover:bg-rose-800/60 border border-rose-400/45 text-rose-200 cursor-pointer transition-colors"
-              title="Leave Voice"
-              aria-label="Leave Voice"
+              title={L(lang, 'Leave Voice', 'خروج از ویس')}
+              aria-label={L(lang, 'Leave Voice', 'خروج از ویس')}
             >
               <PhoneDisconnect className="w-3 h-3" />
             </button>
@@ -1469,6 +1698,7 @@ export default function ArcaneTableStudio({
         {(sync.partyError || tableNotice) && !joinModalOpen && (
           <div
             role="alert"
+            dir={isFa ? 'rtl' : 'ltr'}
             className="absolute top-3 start-1/2 -translate-x-1/2 z-30 max-w-md bg-[#160d14]/95 border border-rose-400/50 rounded-md px-3.5 py-2 text-xs text-rose-100 shadow-lg flex items-center gap-2.5"
           >
             <span className="flex-1">{sync.partyError || tableNotice}</span>
@@ -1478,7 +1708,7 @@ export default function ArcaneTableStudio({
                 sync.setPartyError(null);
                 setTableNotice(null);
               }}
-              aria-label="Dismiss party alert"
+              aria-label={L(lang, 'Dismiss party alert', 'بستن پیام')}
               className="text-rose-200 hover:text-white cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -1491,10 +1721,11 @@ export default function ArcaneTableStudio({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Join DM Party"
+            aria-label={L(lang, 'Join DM Party', 'ورود با کد دی‌ام')}
             className="fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4"
           >
             <form
+              dir={isFa ? 'rtl' : 'ltr'}
               onSubmit={handleJoinModalSubmit}
               className="w-full max-w-sm rounded-lg bg-[#0e0c16] border border-[#dfc088]/40 p-5 space-y-4 shadow-[0_24px_70px_rgba(0,0,0,0.85)]"
             >
@@ -1502,16 +1733,20 @@ export default function ArcaneTableStudio({
                 <div>
                   <h2 className="font-serif text-lg font-semibold text-[#f4efe6] flex items-center gap-2">
                     <Key weight="duotone" className="w-4 h-4 text-[#dfc088]" />
-                    <span>Join DM Party</span>
+                    <span>{L(lang, 'Join DM Party', 'ورود به میز دی‌ام')}</span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Enter your Dungeon Master&apos;s invite code and your character name.
+                    {L(
+                      lang,
+                      "Enter your Dungeon Master's invite code and your character name.",
+                      'کد دعوت دی‌ام و اسم کاراکترت رو بنویس تا بریم سر میز.'
+                    )}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setJoinModalOpen(false)}
-                  aria-label="Close join dialog"
+                  aria-label={L(lang, 'Close join dialog', 'بستن پنجره')}
                   className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -1533,9 +1768,10 @@ export default function ArcaneTableStudio({
                     htmlFor={`${fieldPrefix}-modal-dm-code`}
                     className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1"
                   >
-                    DM Party Code
+                    {L(lang, 'DM Party Code', 'کد دعوت دی‌ام')}
                   </label>
                   <input
+                    dir="ltr"
                     id={`${fieldPrefix}-modal-dm-code`}
                     aria-label="Modal DM Party Code"
                     type="text"
@@ -1551,16 +1787,17 @@ export default function ArcaneTableStudio({
                     htmlFor={`${fieldPrefix}-modal-player-name`}
                     className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1"
                   >
-                    Your Hero Name
+                    {L(lang, 'Your Hero Name', 'اسم کاراکترت')}
                   </label>
                   <input
+                    dir="auto"
                     id={`${fieldPrefix}-modal-player-name`}
                     aria-label="Modal Hero Name"
                     type="text"
                     maxLength={32}
                     value={joinModalName}
                     onChange={(e) => setJoinModalName(e.target.value)}
-                    placeholder="Aelar the Ranger"
+                    placeholder={L(lang, 'Aelar the Ranger', 'آرتور کماندار')}
                     className="w-full bg-[#151320] border border-white/15 rounded px-3 py-2 text-sm text-slate-100 focus:border-[#dfc088]"
                   />
                 </div>
@@ -1572,7 +1809,7 @@ export default function ArcaneTableStudio({
                   onClick={() => setJoinModalOpen(false)}
                   className="px-3 py-1.5 rounded border border-white/15 text-xs text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
                 >
-                  Cancel
+                  {L(lang, 'Cancel', 'بی‌خیال')}
                 </button>
                 <button
                   type="submit"
@@ -1580,7 +1817,11 @@ export default function ArcaneTableStudio({
                   className="px-4 py-1.5 rounded bg-[#dfc088] hover:bg-[#ebd19f] text-[#090810] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <SignIn className="w-3.5 h-3.5" />
-                  <span>{sync.partyBusy ? 'Joining...' : 'Join Party'}</span>
+                  <span>
+                    {sync.partyBusy
+                      ? L(lang, 'Joining...', 'داره وصل میشه...')
+                      : L(lang, 'Join Party', 'بزن بریم تو!')}
+                  </span>
                 </button>
               </div>
             </form>
@@ -1640,8 +1881,8 @@ export default function ArcaneTableStudio({
               soundFx.click(soundEnabled);
               canvasRef.current?.fitToMap();
             }}
-            title="Fit Map to Screen"
-            aria-label="Fit Map to Screen"
+            title={L(lang, 'Fit Map to Screen', 'جا دادن نقشه توی صفحه')}
+            aria-label={L(lang, 'Fit Map to Screen', 'جا دادن نقشه توی صفحه')}
             className="w-9 h-9 rounded-md flex items-center justify-center text-slate-300 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
           >
             <ArrowsOutSimple className="w-4 h-4" />
@@ -1659,8 +1900,8 @@ export default function ArcaneTableStudio({
                   ? sync.roomState.drawings.length === 0
                   : !sync.roomState.drawings.some((d) => d.authorId === profile.peerId)
               }
-              title="Undo Last Drawing (Ctrl+Z)"
-              aria-label="Undo Last Drawing"
+              title={L(lang, 'Undo Last Drawing (Ctrl+Z)', 'برگشت خط آخر (Ctrl+Z)')}
+              aria-label={L(lang, 'Undo Last Drawing', 'برگشت خط آخر')}
               className="w-9 h-9 rounded-md flex items-center justify-center text-slate-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <ArrowCounterClockwise className="w-4 h-4" />
@@ -1691,19 +1932,27 @@ export default function ArcaneTableStudio({
           >
             {toolMode === 'draw' && (
               <>
-                {(['brush', 'line', 'rect', 'circle', 'cone'] as DrawingToolKind[]).map((kind) => (
+                {(
+                  [
+                    ['brush', L(lang, 'Brush', 'قلم‌مو')],
+                    ['line', L(lang, 'Line', 'خط')],
+                    ['rect', L(lang, 'Rect', 'مربع')],
+                    ['circle', L(lang, 'Circle', 'دایره')],
+                    ['cone', L(lang, '5e Cone', 'مخروط ۵e')],
+                  ] as const
+                ).map(([kind, label]) => (
                   <button
                     key={kind}
                     type="button"
                     onClick={() => setDrawingKind(kind)}
                     className={cn(
-                      'px-2.5 py-1 rounded text-xs font-sans font-medium capitalize cursor-pointer transition-colors whitespace-nowrap border',
+                      'px-2.5 py-1 rounded text-xs font-sans font-medium cursor-pointer transition-colors whitespace-nowrap border',
                       drawingKind === kind
                         ? 'bg-[#dfc088]/22 text-[#faf0d7] border-[#dfc088]/60'
                         : 'text-slate-300 hover:bg-white/[0.08] border-transparent'
                     )}
                   >
-                    {kind === 'cone' ? '5e Cone' : kind}
+                    {label}
                   </button>
                 ))}
                 <span aria-hidden="true" className="w-px h-4 bg-white/15" />
@@ -1740,7 +1989,7 @@ export default function ArcaneTableStudio({
                     onClick={() => sync.clearDrawings()}
                     className="px-2 py-1 rounded text-xs text-rose-300 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    Clear All
+                    {L(lang, 'Clear All', 'پاک کردن همه')}
                   </button>
                 )}
               </>
@@ -1748,12 +1997,12 @@ export default function ArcaneTableStudio({
 
             {toolMode === 'eraser' && (
               <>
-                <div className="flex items-center gap-1.5 text-xs text-[#f5e3be]">
+                <div dir={isFa ? 'rtl' : 'ltr'} className="flex items-center gap-1.5 text-xs text-[#f5e3be]">
                   <Eraser className="w-3.5 h-3.5 text-rose-300 shrink-0" />
                   <span>
                     {isGm || effectivePermissions.eraseAny
-                      ? 'Click or drag across any stroke to erase'
-                      : 'Click or drag across your strokes to erase'}
+                      ? L(lang, 'Click or drag across any stroke to erase', 'روی هر خطی بکشی پاک میشه')
+                      : L(lang, 'Click or drag across your strokes to erase', 'روی خط‌های خودت بکشی پاک میشن')}
                   </span>
                 </div>
                 <span aria-hidden="true" className="w-px h-4 bg-white/15" />
@@ -1776,7 +2025,7 @@ export default function ArcaneTableStudio({
                     onClick={() => sync.clearDrawings()}
                     className="px-2 py-1 rounded text-xs text-rose-300 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    Clear All
+                    {L(lang, 'Clear All', 'پاک کردن همه')}
                   </button>
                 )}
               </>
@@ -1794,7 +2043,7 @@ export default function ArcaneTableStudio({
                       : 'text-slate-300 hover:bg-white/[0.08] border-transparent'
                   )}
                 >
-                  Reveal Brush
+                  {L(lang, 'Reveal Brush', 'برش مه (باز کردن)')}
                 </button>
                 <button
                   type="button"
@@ -1806,7 +2055,7 @@ export default function ArcaneTableStudio({
                       : 'text-slate-300 hover:bg-white/[0.08] border-transparent'
                   )}
                 >
-                  Cover Brush
+                  {L(lang, 'Cover Brush', 'پوشاندن مه')}
                 </button>
                 <label className="flex items-center gap-1.5 text-xs text-slate-300 font-mono tabular-nums">
                   <span>{fogBrushSize}px</span>
@@ -1831,9 +2080,15 @@ export default function ArcaneTableStudio({
                         ? 'bg-[#dfc088]/22 border-[#dfc088]/65 text-[#faf0d7]'
                         : 'bg-white/[0.06] border-white/12 text-slate-300'
                     )}
-                    title="Auto-reveal raycast line of sight from party tokens"
+                    title={L(
+                      lang,
+                      'Auto-reveal raycast line of sight from party tokens',
+                      'باز شدن خودکار دید اطراف مهره‌های گروه'
+                    )}
                   >
-                    Dynamic Sight: {sync.roomState.dynamicVision ? 'On' : 'Off'}
+                    {sync.roomState.dynamicVision
+                      ? L(lang, 'Dynamic Sight: On', 'دید خودکار: روشن')
+                      : L(lang, 'Dynamic Sight: Off', 'دید خودکار: خاموش')}
                   </button>
                 )}
                 {isGm && (
@@ -1842,7 +2097,9 @@ export default function ArcaneTableStudio({
                     onClick={() => setIsGmView((v) => !v)}
                     className="px-2.5 py-1 rounded text-xs bg-white/[0.08] hover:bg-white/[0.14] text-slate-200 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    {effectiveIsGmView ? 'GM View' : 'Player View'}
+                    {effectiveIsGmView
+                      ? L(lang, 'GM View', 'نمای دی‌ام')
+                      : L(lang, 'Player View', 'نمای بازیکن')}
                   </button>
                 )}
               </>
@@ -1852,9 +2109,9 @@ export default function ArcaneTableStudio({
               <>
                 {(
                   [
-                    ['wall', 'Stone Wall', <Wall key="w" className="w-3.5 h-3.5" />],
-                    ['door', 'Toggle Door', <DoorOpen key="d" className="w-3.5 h-3.5" />],
-                    ['window', 'Glass Window', <Eye key="v" className="w-3.5 h-3.5" />],
+                    ['wall', L(lang, 'Stone Wall', 'دیوار سنگی'), <Wall key="w" className="w-3.5 h-3.5" />],
+                    ['door', L(lang, 'Toggle Door', 'درِ بازشو'), <DoorOpen key="d" className="w-3.5 h-3.5" />],
+                    ['window', L(lang, 'Glass Window', 'پنجره شیشه‌ای'), <Eye key="v" className="w-3.5 h-3.5" />],
                   ] as const
                 ).map(([kind, label, icon]) => (
                   <button
@@ -1883,10 +2140,16 @@ export default function ArcaneTableStudio({
                       : 'bg-white/[0.06] border-white/12 text-slate-300'
                   )}
                 >
-                  Sight: {sync.roomState.dynamicVision ? 'On' : 'Off'}
+                  {sync.roomState.dynamicVision
+                    ? L(lang, 'Sight: On', 'دید خطی: روشن')
+                    : L(lang, 'Sight: Off', 'دید خطی: خاموش')}
                 </button>
                 <span className="text-[11px] text-slate-400 hidden md:inline">
-                  Click door to open/close · Double-click wall to remove
+                  {L(
+                    lang,
+                    'Click door to open/close · Double-click wall to remove',
+                    'روی در بزن تا باز و بسته بشه · دبل‌کلیک روی دیوار برای حذف'
+                  )}
                 </span>
                 {isGm && sync.roomState.walls.length > 0 && (
                   <button
@@ -1894,27 +2157,45 @@ export default function ArcaneTableStudio({
                     onClick={() => sync.clearWalls()}
                     className="px-2 py-1 rounded text-xs text-rose-300 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    Clear Walls ({sync.roomState.walls.length})
+                    {L(
+                      lang,
+                      `Clear Walls (${sync.roomState.walls.length})`,
+                      `حذف دیوارها (${sync.roomState.walls.length})`
+                    )}
                   </button>
                 )}
               </>
             )}
 
             {toolMode === 'token' && (
-              <div className="flex items-center gap-2.5 text-xs text-[#f5e3be]">
+              <div dir={isFa ? 'rtl' : 'ltr'} className="flex items-center gap-2.5 text-xs text-[#f5e3be]">
                 <UserPlus className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
                 <span>
-                  Click map to drop{' '}
-                  <strong className="font-semibold">
-                    {customTokenDraft ? customTokenDraft.name : armedPreset.name}
-                  </strong>
+                  {isFa ? (
+                    <>
+                      روی نقشه کلیک کن تا{' '}
+                      <strong className="font-semibold">
+                        {customTokenDraft
+                          ? customTokenDraft.name
+                          : translateStarterTokenName(armedPreset.id, armedPreset.name, lang)}
+                      </strong>{' '}
+                      بذاری
+                    </>
+                  ) : (
+                    <>
+                      Click map to drop{' '}
+                      <strong className="font-semibold">
+                        {customTokenDraft ? customTokenDraft.name : armedPreset.name}
+                      </strong>
+                    </>
+                  )}
                 </span>
                 <button
                   type="button"
                   onClick={() => setToolMode('select')}
                   className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer transition-colors"
                 >
-                  Done
+                  {L(lang, 'Done', 'تموم شد')}
                 </button>
               </div>
             )}
@@ -1966,6 +2247,7 @@ export default function ArcaneTableStudio({
           return (
             <div
               role="region"
+              dir={isFa ? 'rtl' : 'ltr'}
               aria-label="Selected token inspector"
               className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[308px] sm:w-[354px] max-h-[calc(100dvh-160px)] overflow-y-auto hide-scrollbar bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
             >
@@ -1973,10 +2255,10 @@ export default function ArcaneTableStudio({
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   {canEditOwnToken ? (
                     <label
-                      title="Upload custom photo for this token"
+                      title={L(lang, 'Upload custom photo for this token', 'عوض کردن عکس این مهره')}
                       className="relative group w-10 h-10 shrink-0 cursor-pointer"
                     >
-                      {!brokenImages[selectedToken.id] ? (
+                      {selectedToken.imageUrl && !brokenImages[selectedToken.id] ? (
                         <img
                           src={selectedToken.imageUrl}
                           alt={selectedToken.name}
@@ -2005,7 +2287,7 @@ export default function ArcaneTableStudio({
                         className="hidden"
                       />
                     </label>
-                  ) : !brokenImages[selectedToken.id] ? (
+                  ) : selectedToken.imageUrl && !brokenImages[selectedToken.id] ? (
                     <img
                       src={selectedToken.imageUrl}
                       alt={selectedToken.name}
@@ -2025,6 +2307,7 @@ export default function ArcaneTableStudio({
                   )}
                   {canEditOwnToken ? (
                     <input
+                      dir="auto"
                       id={`${fieldPrefix}-sel-tok-name`}
                       aria-label="Selected token name"
                       type="text"
@@ -2041,7 +2324,7 @@ export default function ArcaneTableStudio({
                       </div>
                       {assignedOwnerName && (
                         <div className="text-[10px] font-mono text-slate-400 truncate">
-                          Owner: {assignedOwnerName}
+                          {L(lang, 'Owner:', 'دست:')} {assignedOwnerName}
                         </div>
                       )}
                     </div>
@@ -2049,11 +2332,11 @@ export default function ArcaneTableStudio({
                 </div>
                 {canEditOwnToken && (
                   <label
-                    title="Swap token portrait photo"
+                    title={L(lang, 'Swap token portrait photo', 'تغییر عکس مهره')}
                     className="px-2 py-1 rounded bg-white/[0.06] hover:bg-[#dfc088]/20 border border-white/12 hover:border-[#dfc088]/50 text-[11px] text-[#f5e3be] flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
                   >
                     <Camera weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                    <span>Photo</span>
+                    <span>{L(lang, 'Photo', 'عکس')}</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -2085,7 +2368,7 @@ export default function ArcaneTableStudio({
                       : 'border-transparent text-slate-400 hover:text-white'
                   )}
                 >
-                  Vitals &amp; Board
+                  {L(lang, 'Vitals & Board', 'وضعیت و تخته')}
                 </button>
                 <button
                   type="button"
@@ -2097,7 +2380,7 @@ export default function ArcaneTableStudio({
                       : 'border-transparent text-slate-400 hover:text-white'
                   )}
                 >
-                  5e Sheet &amp; Rolls
+                  {L(lang, '5e Sheet & Rolls', 'برگه ۵e و تاس')}
                 </button>
               </div>
 
@@ -2117,7 +2400,7 @@ export default function ArcaneTableStudio({
               ) : (
                 <>
                   {/* Customizable HP / AC / Elevation Columns (Hairline dividers) */}
-                  <div className="grid grid-cols-[1.45fr_0.65fr_0.9fr] divide-x divide-white/10 border-b border-white/10 pb-2.5 text-xs">
+                  <div dir="ltr" className="grid grid-cols-[1.45fr_0.65fr_0.9fr] divide-x divide-white/10 border-b border-white/10 pb-2.5 text-xs">
                 <div className="pe-2.5 space-y-1.5">
                   <div className="flex items-center justify-between text-slate-400">
                     <span className="flex items-center gap-1">
@@ -2139,9 +2422,9 @@ export default function ArcaneTableStudio({
                           });
                         }}
                         className="text-[10px] font-mono text-emerald-300 hover:text-emerald-200 cursor-pointer"
-                        title="Restore to Max HP"
+                        title={L(lang, 'Restore to Max HP', 'پر کردن کامل جان')}
                       >
-                        Full
+                        {L(lang, 'Full', 'فول')}
                       </button>
                     ) : (
                       <span className="font-mono text-slate-100 tabular-nums">
@@ -2199,7 +2482,7 @@ export default function ArcaneTableStudio({
                               hpCurrent: Math.max(0, selectedToken.hpCurrent - parsedStep),
                             })
                           }
-                          title={`Subtract ${parsedStep} HP`}
+                          title={`-${parsedStep} HP`}
                           className="px-1.5 py-0.5 rounded bg-rose-900/40 hover:bg-rose-800/55 text-rose-200 font-mono cursor-pointer transition-colors"
                         >
                           -{parsedStep}
@@ -2212,7 +2495,7 @@ export default function ArcaneTableStudio({
                           value={hpStepInput}
                           onChange={(e) => setHpStepInput(e.target.value)}
                           className="w-9 bg-[#14121e] border border-white/12 rounded px-0.5 py-0.5 text-[10px] font-mono text-slate-300 text-center tabular-nums"
-                          title="Custom damage/heal amount"
+                          title={L(lang, 'Custom damage/heal amount', 'مقدار تغییر جان')}
                         />
                         <button
                           type="button"
@@ -2222,7 +2505,7 @@ export default function ArcaneTableStudio({
                               hpCurrent: Math.min(9999, selectedToken.hpCurrent + parsedStep),
                             })
                           }
-                          title={`Add ${parsedStep} HP`}
+                          title={`+${parsedStep} HP`}
                           className="px-1.5 py-0.5 rounded bg-emerald-900/40 hover:bg-emerald-800/55 text-emerald-200 font-mono cursor-pointer transition-colors"
                         >
                           +{parsedStep}
@@ -2263,7 +2546,7 @@ export default function ArcaneTableStudio({
 
                 <div className="ps-2 space-y-1">
                   <div className="flex items-center justify-between text-slate-400">
-                    <span>Elev</span>
+                    <span>{L(lang, 'Elev', 'ارتفاع')}</span>
                     <span className="font-mono text-sky-300 tabular-nums">
                       {selectedToken.elevationFt}ft
                     </span>
@@ -2304,19 +2587,25 @@ export default function ArcaneTableStudio({
                 <div className="space-y-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1">
-                      {(['circle', 'square', 'hex'] as TokenShape[]).map((sh) => (
+                      {(
+                        [
+                          ['circle', L(lang, 'Circle', 'دایره')],
+                          ['square', L(lang, 'Square', 'مربع')],
+                          ['hex', L(lang, 'Hex', 'شش‌ضلعی')],
+                        ] as const
+                      ).map(([sh, label]) => (
                         <button
                           key={sh}
                           type="button"
                           onClick={() => sync.upsertToken({ ...selectedToken, shape: sh })}
                           className={cn(
-                            'px-2 py-1 rounded capitalize cursor-pointer border transition-colors',
+                            'px-2 py-1 rounded cursor-pointer border transition-colors',
                             selectedToken.shape === sh
                               ? 'bg-[#dfc088]/20 text-[#f5e3be] border-[#dfc088]/60'
                               : 'bg-transparent border-white/10 text-slate-400 hover:text-white'
                           )}
                         >
-                          {sh}
+                          {label}
                         </button>
                       ))}
                     </div>
@@ -2330,7 +2619,7 @@ export default function ArcaneTableStudio({
                           })
                         }
                         className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
-                        title="Rotate counter-clockwise 45°"
+                        title={L(lang, 'Rotate counter-clockwise 45°', 'چرخش ۴۵ درجه به چپ')}
                         aria-label="Rotate token counter-clockwise"
                       >
                         <ArrowCounterClockwise className="w-3.5 h-3.5" />
@@ -2344,7 +2633,7 @@ export default function ArcaneTableStudio({
                           })
                         }
                         className="p-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
-                        title="Rotate clockwise 45°"
+                        title={L(lang, 'Rotate clockwise 45°', 'چرخش ۴۵ درجه به راست')}
                         aria-label="Rotate token clockwise"
                       >
                         <ArrowClockwise className="w-3.5 h-3.5" />
@@ -2353,7 +2642,9 @@ export default function ArcaneTableStudio({
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-400">Ring Color</span>
+                    <span className="text-[11px] text-slate-400">
+                      {L(lang, 'Ring Color', 'رنگ حلقه')}
+                    </span>
                     <div className="flex items-center gap-1.5">
                       {ACCENT_COLORS.map((col) => (
                         <button
@@ -2386,10 +2677,10 @@ export default function ArcaneTableStudio({
                         }
                         className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-slate-200 cursor-pointer"
                       >
-                        <option value={0}>No Aura</option>
-                        <option value={10}>10ft Aura</option>
-                        <option value={15}>15ft Aura</option>
-                        <option value={30}>30ft Aura</option>
+                        <option value={0}>{L(lang, 'No Aura', 'بدون هاله')}</option>
+                        <option value={10}>{L(lang, '10ft Aura', 'هاله ۱۰ فوت')}</option>
+                        <option value={15}>{L(lang, '15ft Aura', 'هاله ۱۵ فوت')}</option>
+                        <option value={30}>{L(lang, '30ft Aura', 'هاله ۳۰ فوت')}</option>
                       </select>
                       <select
                         aria-label="Creature size"
@@ -2402,17 +2693,17 @@ export default function ArcaneTableStudio({
                         }
                         className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-slate-200 cursor-pointer"
                       >
-                        <option value={0.5}>Tiny (0.5 sq)</option>
-                        <option value={1}>Medium (1 sq)</option>
-                        <option value={2}>Large (2 sq)</option>
-                        <option value={3}>Huge (3 sq)</option>
+                        <option value={0.5}>{L(lang, 'Tiny (0.5 sq)', 'کوچیک (۰.۵ خونه)')}</option>
+                        <option value={1}>{L(lang, 'Medium (1 sq)', 'متوسط (۱ خونه)')}</option>
+                        <option value={2}>{L(lang, 'Large (2 sq)', 'بزرگ (۲ خونه)')}</option>
+                        <option value={3}>{L(lang, 'Huge (3 sq)', 'عظیم (۳ خونه)')}</option>
                       </select>
                     </div>
                   )}
 
                   {isGm && (
                     <label className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-400">
-                      <span className="shrink-0">Assigned To</span>
+                      <span className="shrink-0">{L(lang, 'Assigned To', 'دست کی باشه')}</span>
                       <select
                         aria-label="Assigned player"
                         value={selectedToken.ownerPeerId || ''}
@@ -2424,16 +2715,112 @@ export default function ArcaneTableStudio({
                         }
                         className="flex-1 min-w-0 bg-[#14121e] border border-white/15 rounded px-2 py-1 text-xs text-slate-200 cursor-pointer"
                       >
-                        <option value="">Unassigned (DM Only)</option>
-                        <option value={IKOL_CO_PLAYER_PEER_ID}>Ikol AI (Co-Player)</option>
+                        <option value="">{L(lang, 'Unassigned (DM Only)', 'فقط دست دی‌ام')}</option>
+                        <option value={IKOL_CO_PLAYER_PEER_ID}>
+                          {L(lang, 'Ikol AI (Co-Player)', 'هوش ایکول (هم‌بازی)')}
+                        </option>
                         {assignablePlayers.map((p) => (
                           <option key={p.peerId} value={p.peerId}>
-                            {p.name} {p.role === 'gm' ? '(DM)' : ''}
+                            {p.name} {p.role === 'gm' ? L(lang, '(DM)', '(دی‌ام)') : ''}
                           </option>
                         ))}
                       </select>
                     </label>
                   )}
+
+                  {/* 3D Character & Creature Miniature Selector (renders in 3D & top-down 2D!) */}
+                  <div className="pt-2 border-t border-white/10 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[#f5e3be] flex items-center gap-1">
+                        <Cube weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+                        <span>{L(lang, '3D Miniature', 'فیگور سه‌بعدی')}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTokenCharacter3D(null)}
+                        className={cn(
+                          'px-2 py-0.5 rounded text-[10px] border cursor-pointer transition-colors',
+                          !selectedToken.model3dId && !selectedToken.model3dUrl
+                            ? 'bg-[#dfc088]/22 border-[#dfc088]/65 text-[#faf0d7]'
+                            : 'bg-white/[0.04] border-white/12 text-slate-400 hover:text-white'
+                        )}
+                      >
+                        {L(lang, 'Portrait Standee', 'استند عکس‌دار')}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1 text-[10px]">
+                      {(['all', 'heroes', 'mounts', 'creatures'] as const).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setChar3dCategory(cat)}
+                          className={cn(
+                            'py-0.5 rounded border cursor-pointer transition-colors',
+                            char3dCategory === cat
+                              ? 'bg-[#dfc088]/20 border-[#dfc088]/60 text-[#faf0d7]'
+                              : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                          )}
+                        >
+                          {translateCharCategory(cat, lang)}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1 max-h-32 overflow-y-auto pr-0.5">
+                      {CHARACTER_3D_CATALOG.filter(
+                        (item) => char3dCategory === 'all' || item.category === char3dCategory
+                      ).map((item) => {
+                        const isActiveMini =
+                          selectedToken.model3dId === item.id ||
+                          selectedToken.model3dUrl === item.modelUrl;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectTokenCharacter3D(item)}
+                            className={cn(
+                              'px-2 py-1 rounded border text-start flex items-center justify-between gap-1 cursor-pointer transition-colors',
+                              isActiveMini
+                                ? 'bg-[#dfc088]/22 border-[#dfc088]/70 text-[#faf0d7]'
+                                : 'bg-[#14121e] border-white/10 text-slate-300 hover:border-[#dfc088]/45 hover:text-white'
+                            )}
+                          >
+                            <span className="text-[10.5px] truncate">
+                              {translate3DCharacterName(item.id, item.name, lang)}
+                            </span>
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: item.accentColor }}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <label
+                      title={L(
+                        lang,
+                        'Upload custom .glb miniature for this character',
+                        'آپلود فایل .glb اختصاصی برای این کاراکتر'
+                      )}
+                      className="flex items-center justify-center gap-1.5 border border-dashed border-white/20 hover:border-[#dfc088]/60 rounded px-2 py-1 cursor-pointer bg-white/[0.02] hover:bg-white/[0.06] text-[10.5px] text-slate-300 hover:text-[#faf0d7] transition-colors"
+                    >
+                      <UploadSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+                      <span>
+                        {custom3dBusy
+                          ? L(lang, 'Uploading .glb…', 'داره آپلود میشه…')
+                          : L(lang, 'Upload Custom .glb Miniature', 'آپلود فیگور .glb دلخواه')}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".glb,model/gltf-binary"
+                        disabled={custom3dBusy}
+                        onChange={handleUploadCustomTokenGlb}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 </div>
               )}
 
@@ -2461,7 +2848,7 @@ export default function ArcaneTableStudio({
                             : 'bg-transparent border-white/12 text-slate-400 hover:text-slate-200'
                         )}
                       >
-                        {cond}
+                        {translateCondition(cond, lang)}
                       </button>
                     );
                   })}
@@ -2474,7 +2861,7 @@ export default function ArcaneTableStudio({
                         key={cond}
                         className="px-2 py-0.5 rounded text-[11px] bg-purple-800/45 border border-purple-400/60 text-purple-100"
                       >
-                        {cond}
+                        {translateCondition(cond, lang)}
                       </span>
                     ))}
                   </div>
@@ -2503,7 +2890,11 @@ export default function ArcaneTableStudio({
                         ) : (
                           <LockOpen className="w-3.5 h-3.5" />
                         )}
-                        <span>{selectedToken.locked ? 'Locked' : 'Lock'}</span>
+                        <span>
+                          {selectedToken.locked
+                            ? L(lang, 'Locked', 'قفل شده')
+                            : L(lang, 'Lock', 'قفل کردن')}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -2525,11 +2916,17 @@ export default function ArcaneTableStudio({
                         ) : (
                           <Eye className="w-3.5 h-3.5" />
                         )}
-                        <span>{selectedToken.hiddenFromPlayers ? 'Hidden' : 'Visible'}</span>
+                        <span>
+                          {selectedToken.hiddenFromPlayers
+                            ? L(lang, 'Hidden', 'مخفی')
+                            : L(lang, 'Visible', 'پیدا')}
+                        </span>
                       </button>
                     </div>
                   ) : (
-                    <span className="text-[11px] text-slate-400">Co-Builder access</span>
+                    <span className="text-[11px] text-slate-400">
+                      {L(lang, 'Co-Builder access', 'دسترسی همکار نقشه')}
+                    </span>
                   )}
                   <button
                     type="button"
@@ -2540,16 +2937,20 @@ export default function ArcaneTableStudio({
                     className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
                   >
                     <Trash className="w-3.5 h-3.5" />
-                    <span>Remove</span>
+                    <span>{L(lang, 'Remove', 'حذف')}</span>
                   </button>
                 </div>
               ) : (
                 <div className="pt-2 border-t border-white/10 text-[11px] text-slate-400">
                   {selectedToken.locked
-                    ? 'Locked by the DM.'
+                    ? L(lang, 'Locked by the DM.', 'توسط دی‌ام قفل شده.')
                     : canEditOwnToken
-                    ? 'Your token — drag freely, edit HP, or tap Photo to upload an icon.'
-                    : 'View-only — DM manages this token.'}
+                    ? L(
+                        lang,
+                        'Your token — drag freely, edit HP, or tap Photo to upload an icon.',
+                        'مهره خودته — راحت تکونش بده، جونش رو تغییر بده یا عکسش رو عوض کن.'
+                      )
+                    : L(lang, 'View-only — DM manages this token.', 'فقط تماشا — این مهره دست دی‌امه.')}
                 </div>
               )}
                 </>
@@ -2566,6 +2967,7 @@ export default function ArcaneTableStudio({
           return (
             <div
               role="region"
+              dir={isFa ? 'rtl' : 'ltr'}
               aria-label="Selected map prop inspector"
               className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[300px] sm:w-[344px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)] text-xs"
             >
@@ -2574,6 +2976,7 @@ export default function ArcaneTableStudio({
                   <Images weight="duotone" className="w-4 h-4 text-[#dfc088] shrink-0" />
                   {canEditProp ? (
                     <input
+                      dir="auto"
                       type="text"
                       aria-label="Prop name"
                       value={selectedProp.name}
@@ -2584,7 +2987,9 @@ export default function ArcaneTableStudio({
                     />
                   ) : (
                     <span className="text-sm font-serif text-[#faf6ee] truncate">
-                      {selectedProp.name}
+                      {selectedProp.model3dId
+                        ? translate3DModelName(selectedProp.model3dId, selectedProp.name, lang)
+                        : selectedProp.name}
                     </span>
                   )}
                 </div>
@@ -2600,9 +3005,11 @@ export default function ArcaneTableStudio({
 
               {canEditProp && (
                 <>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div dir="ltr" className="grid grid-cols-3 gap-2">
                     <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400">Width (px)</span>
+                      <span className="text-[11px] text-slate-400">
+                        {L(lang, 'Width (px)', 'عرض (px)')}
+                      </span>
                       <input
                         type="number"
                         min={24}
@@ -2619,7 +3026,9 @@ export default function ArcaneTableStudio({
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400">Height (px)</span>
+                      <span className="text-[11px] text-slate-400">
+                        {L(lang, 'Height (px)', 'طول (px)')}
+                      </span>
                       <input
                         type="number"
                         min={24}
@@ -2636,7 +3045,9 @@ export default function ArcaneTableStudio({
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400">Elev (ft)</span>
+                      <span className="text-[11px] text-slate-400">
+                        {L(lang, 'Elev (ft)', 'ارتفاع (ft)')}
+                      </span>
                       <input
                         type="number"
                         min={-100}
@@ -2657,8 +3068,8 @@ export default function ArcaneTableStudio({
                   <div className="flex items-center justify-between gap-2">
                     <label className="flex-1 space-y-1">
                       <div className="flex justify-between text-[11px] text-slate-400">
-                        <span>Opacity</span>
-                        <span className="font-mono tabular-nums">
+                        <span>{L(lang, 'Opacity', 'شفافیت')}</span>
+                        <span className="font-mono tabular-nums" dir="ltr">
                           {Math.round(selectedProp.opacity * 100)}%
                         </span>
                       </div>
@@ -2684,7 +3095,7 @@ export default function ArcaneTableStudio({
                           })
                         }
                         className="p-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
-                        title="Rotate prop left 45°"
+                        title={L(lang, 'Rotate prop left 45°', 'چرخش ۴۵ درجه به چپ')}
                       >
                         <ArrowCounterClockwise className="w-3.5 h-3.5" />
                       </button>
@@ -2697,7 +3108,7 @@ export default function ArcaneTableStudio({
                           })
                         }
                         className="p-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer"
-                        title="Rotate prop right 45°"
+                        title={L(lang, 'Rotate prop right 45°', 'چرخش ۴۵ درجه به راست')}
                       >
                         <ArrowClockwise className="w-3.5 h-3.5" />
                       </button>
@@ -2727,7 +3138,11 @@ export default function ArcaneTableStudio({
                         ) : (
                           <LockOpen className="w-3.5 h-3.5" />
                         )}
-                        <span>{selectedProp.locked ? 'Locked' : 'Lock'}</span>
+                        <span>
+                          {selectedProp.locked
+                            ? L(lang, 'Locked', 'قفل شده')
+                            : L(lang, 'Lock', 'قفل کردن')}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -2749,11 +3164,17 @@ export default function ArcaneTableStudio({
                         ) : (
                           <Eye className="w-3.5 h-3.5" />
                         )}
-                        <span>{selectedProp.hiddenFromPlayers ? 'Hidden' : 'Visible'}</span>
+                        <span>
+                          {selectedProp.hiddenFromPlayers
+                            ? L(lang, 'Hidden', 'مخفی')
+                            : L(lang, 'Visible', 'پیدا')}
+                        </span>
                       </button>
                     </div>
                   ) : (
-                    <span className="text-[11px] text-slate-400">Map Tile</span>
+                    <span className="text-[11px] text-slate-400">
+                      {L(lang, 'Map Tile', 'آیتم نقشه')}
+                    </span>
                   )}
                   <button
                     type="button"
@@ -2764,7 +3185,7 @@ export default function ArcaneTableStudio({
                     className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer"
                   >
                     <Trash className="w-3.5 h-3.5" />
-                    <span>Remove</span>
+                    <span>{L(lang, 'Remove', 'حذف')}</span>
                   </button>
                 </div>
               )}
@@ -2778,6 +3199,7 @@ export default function ArcaneTableStudio({
           return (
             <div
               role="region"
+              dir={isFa ? 'rtl' : 'ltr'}
               aria-label="Selected map pin inspector"
               className="absolute start-16 sm:start-[68px] bottom-16 z-20 w-[300px] sm:w-[344px] bg-[#0c0b13]/96 border border-white/15 rounded-lg p-3.5 space-y-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
             >
@@ -2786,6 +3208,7 @@ export default function ArcaneTableStudio({
                   <MapPin weight="duotone" className="w-4 h-4 shrink-0" style={{ color: selectedPin.color }} />
                   {canEditSelectedPin ? (
                     <input
+                      dir="auto"
                       id={`${fieldPrefix}-pin-title`}
                       aria-label="Map pin title"
                       type="text"
@@ -2797,12 +3220,12 @@ export default function ArcaneTableStudio({
                           updatedAt: Date.now(),
                         })
                       }
-                      placeholder="Pin title"
+                      placeholder={L(lang, 'Pin title', 'عنوان سنجاق')}
                       className="bg-[#14121e] border border-white/15 rounded px-2 py-1 text-sm font-serif text-[#faf6ee] w-full focus:border-[#dfc088]"
                     />
                   ) : (
                     <span className="text-sm font-serif text-[#faf6ee] truncate">
-                      {selectedPin.title || 'Map Pin'}
+                      {selectedPin.title || L(lang, 'Map Pin', 'سنجاق نقشه')}
                     </span>
                   )}
                 </div>
@@ -2840,13 +3263,14 @@ export default function ArcaneTableStudio({
                               : 'bg-transparent text-slate-400 border-white/12 hover:text-white'
                           )}
                         >
-                          {meta.label}
+                          {translatePinCategory(cat, meta.label, lang)}
                         </button>
                       );
                     })}
                   </div>
 
                   <textarea
+                    dir="auto"
                     id={`${fieldPrefix}-pin-notes`}
                     aria-label="Map pin notes"
                     rows={3}
@@ -2858,7 +3282,11 @@ export default function ArcaneTableStudio({
                         updatedAt: Date.now(),
                       })
                     }
-                    placeholder="Secret DC check, treasure cache, NPC motive, or room lore..."
+                    placeholder={L(
+                      lang,
+                      'Secret DC check, treasure cache, NPC motive, or room lore...',
+                      'مثلاً: تله مخفی با چک DC 15، صندوق گنج یا انگیزه این شخصیت...'
+                    )}
                     className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-2 text-xs text-slate-200 focus:border-[#dfc088] resize-none"
                   />
 
@@ -2885,10 +3313,16 @@ export default function ArcaneTableStudio({
                         ) : (
                           <Eye className="w-3.5 h-3.5" />
                         )}
-                        <span>{selectedPin.gmOnly ? 'GM Only' : 'Visible to Party'}</span>
+                        <span>
+                          {selectedPin.gmOnly
+                            ? L(lang, 'GM Only', 'فقط دی‌ام ببینه')
+                            : L(lang, 'Visible to Party', 'همه می‌بینن')}
+                        </span>
                       </button>
                     ) : (
-                      <span className="text-[11px] text-slate-400">Visible to Party</span>
+                      <span className="text-[11px] text-slate-400">
+                        {L(lang, 'Visible to Party', 'همه می‌بینن')}
+                      </span>
                     )}
                     <button
                       type="button"
@@ -2899,20 +3333,24 @@ export default function ArcaneTableStudio({
                       className="px-2.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
                     >
                       <Trash className="w-3.5 h-3.5" />
-                      <span>Delete</span>
+                      <span>{L(lang, 'Delete', 'حذف')}</span>
                     </button>
                   </div>
                 </>
               ) : (
                 <>
-                  <div className="text-[11px] font-mono text-[#dfc088] capitalize">
-                    {PIN_CATEGORY_META[selectedPin.category]?.label || selectedPin.category}
+                  <div className="text-[11px] font-mono text-[#dfc088]">
+                    {translatePinCategory(
+                      selectedPin.category,
+                      PIN_CATEGORY_META[selectedPin.category]?.label || selectedPin.category,
+                      lang
+                    )}
                   </div>
-                  <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
-                    {selectedPin.notes || 'No notes attached to this pin.'}
+                  <p dir="auto" className="text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
+                    {selectedPin.notes || L(lang, 'No notes attached to this pin.', 'توضیحی برای این سنجاق ننوشتن.')}
                   </p>
                   <div className="pt-2 border-t border-white/10 text-[11px] text-slate-400">
-                    Read-only — DM manages map pins.
+                    {L(lang, 'Read-only — DM manages map pins.', 'فقط خواندنی — دی‌ام سنجاق‌ها رو مدیریت می‌کنه.')}
                   </div>
                 </>
               )}
@@ -2933,7 +3371,7 @@ export default function ArcaneTableStudio({
               className="h-9 px-3 flex items-center gap-2 text-xs font-sans font-medium text-[#f4efe6] hover:text-white cursor-pointer whitespace-nowrap"
             >
               <SidebarSimple weight="duotone" className="w-4 h-4 text-[#dfc088]" />
-              <span>Table Studio</span>
+              <span>{L(lang, 'Table Studio', 'تخته بازی')}</span>
             </button>
           </LiquidGlassSurface>
         )}
@@ -2941,7 +3379,8 @@ export default function ArcaneTableStudio({
         {/* Right Collapsible Tabletop Studio Ledger Drawer (Liquid Glass) */}
         {drawerOpen && (
           <aside
-            aria-label="Arcane Table sidebar"
+            dir={isFa ? 'rtl' : 'ltr'}
+            aria-label={L(lang, 'Arcane Table sidebar', 'منوی تخته بازی')}
             className="absolute end-0 top-0 bottom-0 z-20 w-[312px] sm:w-[356px] liquid-glass-drawer border-s border-white/14 flex flex-col overflow-hidden"
           >
             {/* Drawer Header & Segmented Tabs */}
@@ -2949,19 +3388,19 @@ export default function ArcaneTableStudio({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="font-serif text-[17px] font-semibold text-[#f4efe6] truncate leading-tight">
-                    {sync.roomState.map.name}
+                    {translateStarterMapName(sync.roomState.map.id, sync.roomState.map.name, lang)}
                   </h2>
                   <p className="text-[11px] font-mono text-slate-400 tabular-nums mt-0.5">
-                    {roomId} · {visiblePeersCount} online
-                    {voicePeersCount > 0 ? ` · ${voicePeersCount} voice` : ''}
+                    <span dir="ltr" className="inline-block">{roomId}</span> · {visiblePeersCount} {L(lang, 'online', 'آنلاین')}
+                    {voicePeersCount > 0 ? ` · ${voicePeersCount} ${L(lang, 'voice', 'توی ویس')}` : ''}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(false)}
                   className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0 transition-colors"
-                  title="Collapse sidebar"
-                  aria-label="Collapse sidebar"
+                  title={L(lang, 'Collapse sidebar', 'بستن منو')}
+                  aria-label={L(lang, 'Collapse sidebar', 'بستن منو')}
                 >
                   <SidebarSimple weight="duotone" className="w-4 h-4" />
                 </button>
@@ -2974,22 +3413,22 @@ export default function ArcaneTableStudio({
                     <button
                       type="button"
                       onClick={() => setActiveTab('voice')}
-                      className="min-w-0 flex items-center gap-1.5 text-left cursor-pointer hover:text-white"
-                      title="Open Party Roster & Voice"
+                      className="min-w-0 flex items-center gap-1.5 text-start cursor-pointer hover:text-white"
+                      title={L(lang, 'Open Party Roster & Voice', 'باز کردن لیست گروه و ویس')}
                     >
                       <CrownSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088] shrink-0" />
-                      <span className="font-mono font-semibold text-[#f5e3be] tracking-wider tabular-nums truncate">
+                      <span dir="ltr" className="font-mono font-semibold text-[#f5e3be] tracking-wider tabular-nums truncate">
                         {sync.party.formattedCode || sync.party.code}
                       </span>
                       <span className="text-slate-400 tabular-nums shrink-0">
-                        · {sync.party.memberCount}p
+                        · {sync.party.memberCount}{L(lang, 'p', ' نفر')}
                       </span>
                     </button>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleCopyInviteLink(sync.party?.code)}
-                        aria-label="Copy party link"
+                        aria-label={L(lang, 'Copy party link', 'کپی لینک دعوت گروه')}
                         className="px-2 py-0.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 text-[#f5e3be] flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
                       >
                         {copiedInvite ? (
@@ -2997,7 +3436,7 @@ export default function ArcaneTableStudio({
                         ) : (
                           <Copy className="w-3 h-3" />
                         )}
-                        <span>{copiedInvite ? 'Copied' : 'Invite'}</span>
+                        <span>{copiedInvite ? L(lang, 'Copied', 'کپی شد!') : L(lang, 'Invite', 'دعوت')}</span>
                       </button>
                     </div>
                   </>
@@ -3013,7 +3452,7 @@ export default function ArcaneTableStudio({
                       className="flex items-center gap-1 text-[#f5e3be] hover:text-white font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
                     >
                       <CrownSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                      <span>Host DM Code</span>
+                      <span>{L(lang, 'Host DM Code', 'ساخت کد دی‌ام')}</span>
                     </button>
                     <button
                       type="button"
@@ -3024,13 +3463,13 @@ export default function ArcaneTableStudio({
                       className="px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                     >
                       <SignIn className="w-3 h-3" />
-                      <span>Join Code</span>
+                      <span>{L(lang, 'Join Code', 'ورود با کد')}</span>
                     </button>
                   </>
                 )}
               </div>
 
-              <div role="tablist" aria-label="Studio panels" className="grid grid-cols-3 text-xs font-sans">
+              <div role="tablist" aria-label={L(lang, 'Studio panels', 'بخش‌های میز')} className="grid grid-cols-3 text-xs font-sans">
                 <button
                   type="button"
                   role="tab"
@@ -3044,7 +3483,7 @@ export default function ArcaneTableStudio({
                   )}
                 >
                   <UsersThree weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                  <span>Tokens</span>
+                  <span>{L(lang, 'Tokens', 'مهره‌ها')}</span>
                 </button>
                 <button
                   type="button"
@@ -3059,7 +3498,7 @@ export default function ArcaneTableStudio({
                   )}
                 >
                   <MapTrifold weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                  <span>Map</span>
+                  <span>{L(lang, 'Map', 'نقشه')}</span>
                 </button>
                 <button
                   type="button"
@@ -3074,7 +3513,7 @@ export default function ArcaneTableStudio({
                   )}
                 >
                   <Microphone weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                  <span>Voice</span>
+                  <span>{L(lang, 'Voice', 'ویس و گروه')}</span>
                 </button>
               </div>
             </div>
@@ -3091,7 +3530,7 @@ export default function ArcaneTableStudio({
                     type="button"
                     onClick={() => setUploadNotice(null)}
                     className="text-rose-200 hover:text-white cursor-pointer"
-                    aria-label="Dismiss upload notice"
+                    aria-label={L(lang, 'Dismiss upload notice', 'بستن پیام')}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -3107,11 +3546,11 @@ export default function ArcaneTableStudio({
                       <section className="space-y-3">
                         <div className="flex items-center justify-between">
                           <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                            Custom Token Art
+                            {L(lang, 'Custom Token Art', 'ساخت مهره با عکس دلخواه')}
                           </h3>
                           <label className="px-2.5 py-1 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 border border-[#dfc088]/45 text-xs font-sans font-medium text-[#f5e3be] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors">
                             <UploadSimple className="w-3.5 h-3.5" />
-                            <span>Upload Art</span>
+                            <span>{L(lang, 'Upload Art', 'آپلود عکس')}</span>
                             <input
                               type="file"
                               accept="image/*"
@@ -3139,19 +3578,25 @@ export default function ArcaneTableStudio({
                                     customTokenDraft.shape === 'hex' ? HEX_CLIP_PATH : undefined,
                                 }}
                               >
-                                <img
-                                  src={customTokenDraft.imageUrl}
-                                  alt={customTokenDraft.name}
-                                  className="w-full h-full object-cover"
-                                  style={{
-                                    transform: `translate(${customTokenDraft.cropOffsetX}%, ${customTokenDraft.cropOffsetY}%) scale(${customTokenDraft.cropZoom})`,
-                                  }}
-                                />
+                                {customTokenDraft.imageUrl ? (
+                                  <img
+                                    src={customTokenDraft.imageUrl}
+                                    alt={customTokenDraft.name}
+                                    className="w-full h-full object-cover"
+                                    style={{
+                                      transform: `translate(${customTokenDraft.cropOffsetX}%, ${customTokenDraft.cropOffsetY}%) scale(${customTokenDraft.cropZoom})`,
+                                    }}
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center text-sm font-serif text-[#dfc088]">
+                                    {(customTokenDraft.name || '?').slice(0, 2).toUpperCase()}
+                                  </div>
+                                )}
                               </div>
                               <div className="flex-1 space-y-1.5 min-w-0">
                                 <input
                                   id={`${fieldPrefix}-custom-tok-name`}
-                                  aria-label="Custom token name"
+                                  aria-label={L(lang, 'Custom token name', 'اسم مهره دلخواه')}
                                   type="text"
                                   value={customTokenDraft.name}
                                   onChange={(e) =>
@@ -3159,7 +3604,7 @@ export default function ArcaneTableStudio({
                                       d ? { ...d, name: e.target.value } : d
                                     )
                                   }
-                                  placeholder="Token name"
+                                  placeholder={L(lang, 'Token name', 'اسم مهره')}
                                   className="w-full bg-[#14121e] border border-white/15 rounded px-2 py-1 text-xs text-white"
                                 />
                                 <div className="flex items-center gap-1">
@@ -3177,7 +3622,11 @@ export default function ArcaneTableStudio({
                                           : 'border-white/10 text-slate-400 hover:text-white'
                                       )}
                                     >
-                                      {sh}
+                                      {sh === 'circle'
+                                        ? L(lang, 'circle', 'دایره')
+                                        : sh === 'square'
+                                        ? L(lang, 'square', 'مربع')
+                                        : L(lang, 'hex', 'شش‌ضلعی')}
                                     </button>
                                   ))}
                                 </div>
@@ -3186,7 +3635,7 @@ export default function ArcaneTableStudio({
 
                             <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-400">
                               <label className="space-y-0.5">
-                                <span>Zoom</span>
+                                <span>{L(lang, 'Zoom', 'بزرگ‌نمایی')}</span>
                                 <input
                                   type="range"
                                   min={1}
@@ -3202,7 +3651,7 @@ export default function ArcaneTableStudio({
                                 />
                               </label>
                               <label className="space-y-0.5">
-                                <span>Pan X</span>
+                                <span>{L(lang, 'Pan X', 'چپ و راست')}</span>
                                 <input
                                   type="range"
                                   min={-40}
@@ -3217,7 +3666,7 @@ export default function ArcaneTableStudio({
                                 />
                               </label>
                               <label className="space-y-0.5">
-                                <span>Pan Y</span>
+                                <span>{L(lang, 'Pan Y', 'بالا و پایین')}</span>
                                 <input
                                   type="range"
                                   min={-40}
@@ -3255,9 +3704,9 @@ export default function ArcaneTableStudio({
                                   />
                                 ))}
                               </div>
-                              <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5" dir="ltr">
                                 <label className="flex items-center gap-1 text-[11px] text-slate-400">
-                                  <span>HP</span>
+                                  <span>{L(lang, 'HP', 'جان')}</span>
                                   <input
                                     type="number"
                                     min={1}
@@ -3277,7 +3726,7 @@ export default function ArcaneTableStudio({
                                   />
                                 </label>
                                 <label className="flex items-center gap-1 text-[11px] text-slate-400">
-                                  <span>AC</span>
+                                  <span>{L(lang, 'AC', 'زره')}</span>
                                   <input
                                     type="number"
                                     min={1}
@@ -3303,7 +3752,7 @@ export default function ArcaneTableStudio({
                                   onClick={() => setToolMode('token')}
                                   className="flex-1 py-1.5 rounded bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-sans text-xs font-semibold cursor-pointer transition-colors"
                                 >
-                                  Click Map to Place
+                                  {L(lang, 'Click Map to Place', 'کلیک روی نقشه برای گذاشتن')}
                                 </button>
                                 <button
                                   type="button"
@@ -3318,14 +3767,14 @@ export default function ArcaneTableStudio({
                                   }}
                                   className="px-2.5 py-1.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-xs text-white cursor-pointer transition-colors"
                                 >
-                                  Drop Center
+                                  {L(lang, 'Drop Center', 'بذار وسط نقشه')}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setCustomTokenDraft(null)}
                                   className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
-                                  title="Discard draft"
-                                  aria-label="Discard custom token draft"
+                                  title={L(lang, 'Discard draft', 'حذف پیش‌نویس')}
+                                  aria-label={L(lang, 'Discard custom token draft', 'حذف پیش‌نویس مهره')}
                                 >
                                   <X className="w-3.5 h-3.5" />
                                 </button>
@@ -3352,7 +3801,7 @@ export default function ArcaneTableStudio({
                                     }}
                                     className="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-[#dfc088]/20 border border-white/12 hover:border-[#dfc088]/50 text-[11px] text-[#f5e3be] cursor-pointer transition-colors"
                                   >
-                                    Apply to {selectedToken.name}
+                                    {L(lang, `Apply to ${selectedToken.name}`, `اعمال روی ${selectedToken.name}`)}
                                   </button>
                                 )}
                                 {effectivePermissions.map && (
@@ -3361,7 +3810,7 @@ export default function ArcaneTableStudio({
                                     onClick={() => {
                                       sync.updateMap({
                                         id: createUid('map'),
-                                        name: customTokenDraft.name.trim() || 'Custom Map',
+                                        name: customTokenDraft.name.trim() || L(lang, 'Custom Map', 'نقشه دلخواه'),
                                         imageUrl: customTokenDraft.imageUrl,
                                         width: Math.max(800, customTokenDraft.naturalWidth || 1600),
                                         height: Math.max(600, customTokenDraft.naturalHeight || 1000),
@@ -3373,7 +3822,7 @@ export default function ArcaneTableStudio({
                                     }}
                                     className="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.14] border border-white/12 text-[11px] text-slate-200 cursor-pointer transition-colors"
                                   >
-                                    Use as Battlemap
+                                    {L(lang, 'Use as Battlemap', 'بذار جای نقشه اصلی')}
                                   </button>
                                 )}
                               </div>
@@ -3385,7 +3834,7 @@ export default function ArcaneTableStudio({
                       {/* Starter Tokens Tray */}
                       <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
                         <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                          Starter Tokens
+                          {L(lang, 'Starter Tokens', 'مهره‌های آماده')}
                         </h3>
                         <div className="grid grid-cols-2 gap-1.5">
                           {STARTER_TOKEN_PRESETS.map((preset) => {
@@ -3393,6 +3842,7 @@ export default function ArcaneTableStudio({
                               !customTokenDraft &&
                               armedPreset.id === preset.id &&
                               toolMode === 'token';
+                            const displayPresetName = translateStarterTokenName(preset.id, preset.name, lang);
                             return (
                               <button
                                 key={preset.id}
@@ -3403,24 +3853,33 @@ export default function ArcaneTableStudio({
                                   setToolMode('token');
                                 }}
                                 className={cn(
-                                  'flex items-center gap-2 px-2 py-2 rounded-md border text-left transition-colors cursor-pointer',
+                                  'flex items-center gap-2 px-2 py-2 rounded-md border text-start transition-colors cursor-pointer',
                                   armed
                                     ? 'bg-[#dfc088]/16 border-[#dfc088]/65'
                                     : 'bg-white/[0.02] border-white/10 hover:border-white/25'
                                 )}
                               >
-                                <img
-                                  src={preset.imageUrl}
-                                  alt={preset.name}
-                                  className="w-7 h-7 rounded-full shrink-0 border"
-                                  style={{ borderColor: preset.borderColor }}
-                                />
+                                {preset.imageUrl ? (
+                                  <img
+                                    src={preset.imageUrl}
+                                    alt={displayPresetName}
+                                    className="w-7 h-7 rounded-full shrink-0 border"
+                                    style={{ borderColor: preset.borderColor }}
+                                  />
+                                ) : (
+                                  <span
+                                    className="w-7 h-7 rounded-full shrink-0 border bg-[#141122] flex items-center justify-center text-[10px] font-serif text-[#dfc088]"
+                                    style={{ borderColor: preset.borderColor }}
+                                  >
+                                    {preset.name.slice(0, 2).toUpperCase()}
+                                  </span>
+                                )}
                                 <div className="min-w-0">
                                   <div className="text-xs font-medium text-slate-100 truncate">
-                                    {preset.name}
+                                    {displayPresetName}
                                   </div>
                                   <div className="text-[10px] font-mono text-slate-400 tabular-nums">
-                                    HP {preset.hpMax} · AC {preset.ac}
+                                    {L(lang, `HP ${preset.hpMax} · AC ${preset.ac}`, `جان ${preset.hpMax} · زره ${preset.ac}`)}
                                   </div>
                                 </div>
                               </button>
@@ -3431,11 +3890,21 @@ export default function ArcaneTableStudio({
                     </>
                   ) : (
                     <section className="rounded-md bg-white/[0.03] border border-white/10 px-3 py-2.5 text-xs text-slate-300 space-y-1">
-                      <div className="font-medium text-[#f4efe6]">DM Controls Token Spawning</div>
+                      <div className="font-medium text-[#f4efe6]">
+                        {L(lang, 'DM Controls Token Spawning', 'دی‌ام مهره‌ها رو میذاره')}
+                      </div>
                       <p className="text-[11px] text-slate-400 leading-relaxed">
                         {effectivePermissions.moveOwnTokens
-                          ? 'You can move and adjust HP/Elevation on tokens assigned to you.'
-                          : 'Token spawning and movement are currently locked by the DM.'}
+                          ? L(
+                              lang,
+                              'You can move and adjust HP/Elevation on tokens assigned to you.',
+                              'می‌تونی مهره‌هایی که مال خودته رو جابه‌جا کنی و جون یا ارتفاعشونو تغییر بدی.'
+                            )
+                          : L(
+                              lang,
+                              'Token spawning and movement are currently locked by the DM.',
+                              'ساخت و جابه‌جایی مهره‌ها فعلاً توسط دی‌ام قفل شده.'
+                            )}
                       </p>
                     </section>
                   )}
@@ -3443,7 +3912,7 @@ export default function ArcaneTableStudio({
                   {/* Active Tokens Ledger */}
                   <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
                     <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                      On Board (
+                      {L(lang, 'On Board', 'روی تخته')} (
                       {
                         sync.roomState.tokens.filter(
                           (t) => !t.hiddenFromPlayers || effectiveIsGmView
@@ -3464,27 +3933,39 @@ export default function ArcaneTableStudio({
                               canvasRef.current?.focusPoint(tok.x, tok.y);
                             }}
                             className={cn(
-                              'w-full flex items-center justify-between gap-2 px-2 py-2 text-left cursor-pointer transition-colors',
+                              'w-full flex items-center justify-between gap-2 px-2 py-2 text-start cursor-pointer transition-colors',
                               selectedTokenId === tok.id
                                 ? 'bg-[#dfc088]/12 text-[#faf0d7]'
                                 : 'hover:bg-white/[0.04] text-slate-200'
                             )}
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <img
-                                src={tok.imageUrl}
-                                alt={tok.name}
-                                className="w-6 h-6 rounded-full object-cover border shrink-0"
-                                style={{ borderColor: tok.borderColor }}
-                              />
+                              {tok.imageUrl && !brokenImages[tok.id] ? (
+                                <img
+                                  src={tok.imageUrl}
+                                  alt={tok.name}
+                                  onError={() =>
+                                    setBrokenImages((prev) => ({ ...prev, [tok.id]: true }))
+                                  }
+                                  className="w-6 h-6 rounded-full object-cover border shrink-0"
+                                  style={{ borderColor: tok.borderColor }}
+                                />
+                              ) : (
+                                <span
+                                  className="w-6 h-6 rounded-full border shrink-0 bg-[#141122] flex items-center justify-center text-[9px] font-serif text-[#dfc088]"
+                                  style={{ borderColor: tok.borderColor }}
+                                >
+                                  {(tok.name || '?').slice(0, 2).toUpperCase()}
+                                </span>
+                              )}
                               <span className="text-xs font-medium truncate">{tok.name}</span>
                               {tok.ownerPeerId === profile.peerId && (
                                 <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-emerald-800/40 text-emerald-200 shrink-0">
-                                  You
+                                  {L(lang, 'You', 'تو')}
                                 </span>
                               )}
                             </div>
-                            <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
+                            <span dir="ltr" className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
                               {tok.hpCurrent}/{tok.hpMax}
                             </span>
                           </button>
@@ -3496,7 +3977,7 @@ export default function ArcaneTableStudio({
                   <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
                     <div className="flex items-center justify-between">
                       <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                        Map Pins (
+                        {L(lang, 'Map Pins', 'سنجاق‌های نقشه')} (
                         {
                           sync.roomState.pins.filter(
                             (p) => !p.gmOnly || effectiveIsGmView
@@ -3511,7 +3992,7 @@ export default function ArcaneTableStudio({
                           className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.14] text-[11px] text-[#f5e3be] flex items-center gap-1 cursor-pointer transition-colors"
                         >
                           <Plus className="w-3 h-3" />
-                          <span>Add Pin</span>
+                          <span>{L(lang, 'Add Pin', 'سنجاق جدید')}</span>
                         </button>
                       )}
                     </div>
@@ -3528,7 +4009,7 @@ export default function ArcaneTableStudio({
                               canvasRef.current?.focusPoint(pin.x, pin.y);
                             }}
                             className={cn(
-                              'w-full flex items-center justify-between gap-2 px-2 py-2 text-left cursor-pointer transition-colors',
+                              'w-full flex items-center justify-between gap-2 px-2 py-2 text-start cursor-pointer transition-colors',
                               selectedPinId === pin.id
                                 ? 'bg-[#dfc088]/12 text-[#faf0d7]'
                                 : 'hover:bg-white/[0.04] text-slate-200'
@@ -3537,11 +4018,13 @@ export default function ArcaneTableStudio({
                             <div className="flex items-center gap-2 min-w-0">
                               <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: pin.color }} />
                               <span className="text-xs truncate">
-                                {pin.title || 'Map Pin'}
+                                {pin.title || L(lang, 'Map Pin', 'سنجاق نقشه')}
                               </span>
                             </div>
                             <span className="text-[10px] font-mono text-slate-400 capitalize shrink-0">
-                              {pin.gmOnly ? 'GM' : pin.category}
+                              {pin.gmOnly
+                                ? L(lang, 'GM', 'دی‌ام')
+                                : translatePinCategory(pin.category, pin.category, lang)}
                             </span>
                           </button>
                         );
@@ -3558,20 +4041,20 @@ export default function ArcaneTableStudio({
                     <>
                       <section className="space-y-2.5">
                         <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                          Battlemap &amp; Map Photos
+                          {L(lang, 'Battlemap & Map Photos', 'نقشه و عکس‌های صحنه')}
                         </h3>
-                        {sync.roomState.map.imageUrl && (
+                        {Boolean(sync.roomState.map.imageUrl?.trim()) && (
                           <div className="flex items-center gap-2.5 rounded-md bg-white/[0.03] border border-white/10 p-2">
                             <img
                               src={sync.roomState.map.imageUrl}
-                              alt={sync.roomState.map.name}
+                              alt={translateStarterMapName(sync.roomState.map.id, sync.roomState.map.name, lang)}
                               className="w-12 h-9 rounded object-cover border border-white/15 shrink-0 bg-[#12101c]"
                             />
                             <div className="min-w-0 flex-1">
                               <div className="text-xs font-medium text-[#f4efe6] truncate">
-                                {sync.roomState.map.name}
+                                {translateStarterMapName(sync.roomState.map.id, sync.roomState.map.name, lang)}
                               </div>
-                              <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                              <div dir="ltr" className="text-[10px] font-mono text-slate-400 tabular-nums">
                                 {sync.roomState.map.width}×{sync.roomState.map.height}px
                               </div>
                             </div>
@@ -3580,10 +4063,10 @@ export default function ArcaneTableStudio({
                         <label className="flex flex-col items-center justify-center border border-dashed border-white/25 hover:border-[#dfc088]/70 rounded-md p-3.5 cursor-pointer bg-white/[0.02] hover:bg-white/[0.05] transition-colors">
                           <UploadSimple weight="duotone" className="w-4 h-4 text-[#dfc088] mb-1.5" />
                           <span className="text-xs text-slate-100 font-medium">
-                            Upload Custom Battlemap
+                            {L(lang, 'Upload Custom Battlemap', 'آپلود نقشه دلخواه')}
                           </span>
                           <span className="text-[11px] text-slate-400 mt-0.5">
-                            PNG, JPG, WebP · Replace full scene
+                            {L(lang, 'PNG, JPG, WebP · Replace full scene', 'PNG, JPG, WebP · جایگزینی کل صحنه')}
                           </span>
                           <input
                             type="file"
@@ -3595,7 +4078,7 @@ export default function ArcaneTableStudio({
                         {(isGm || effectivePermissions.manageTokens) && (
                           <label className="flex items-center justify-center gap-2 border border-white/12 hover:border-[#dfc088]/55 rounded-md px-3 py-2 cursor-pointer bg-white/[0.03] hover:bg-white/[0.07] text-xs text-slate-200 hover:text-[#faf0d7] transition-colors">
                             <Images weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                            <span>Drop Image Prop / Tile on Map</span>
+                            <span>{L(lang, 'Drop Image Prop / Tile on Map', 'گذاشتن عکس یا تایل روی نقشه')}</span>
                             <input
                               type="file"
                               accept="image/*"
@@ -3605,56 +4088,155 @@ export default function ArcaneTableStudio({
                           </label>
                         )}
                         {(isGm || effectivePermissions.manageTokens || effectivePermissions.map) && (
-                          <div className="pt-2 space-y-2 border-t border-white/[0.08]">
-                            <div className="flex items-center justify-between gap-2">
-                              <h4 className="font-serif text-[14px] font-semibold text-[#f4efe6] flex items-center gap-1.5">
-                                <Cube weight="duotone" className="w-4 h-4 text-[#dfc088]" />
-                                <span>3D Diorama Models (CC0)</span>
-                              </h4>
-                              <button
-                                type="button"
-                                onClick={() => setViewDimension((v) => (v === '3d' ? '2d' : '3d'))}
-                                className="px-2 py-0.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 border border-[#dfc088]/45 text-[10px] font-mono text-[#faf0d7] cursor-pointer whitespace-nowrap"
-                              >
-                                {viewDimension === '3d' ? '3D Active' : 'Switch to 3D'}
-                              </button>
+                          <div className="pt-2 space-y-3 border-t border-white/[0.08]">
+                            {/* Outside-Table Atmosphere, Sky, Weather & Custom Backdrop (2D & 3D) */}
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <h4 className="font-serif text-[14px] font-semibold text-[#f4efe6] flex items-center gap-1.5">
+                                  <Sparkle weight="duotone" className="w-4 h-4 text-[#dfc088]" />
+                                  <span>{L(lang, 'Atmosphere & Sky (2D & 3D)', 'حال‌وهوا و آسمون (۲D و ۳D)')}</span>
+                                </h4>
+                                {sync.roomState.map.customBackdropUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => sync.updateMap({ customBackdropUrl: undefined })}
+                                    className="px-1.5 py-0.5 rounded bg-rose-950/50 hover:bg-rose-900/60 border border-rose-400/35 text-[10px] text-rose-200 cursor-pointer"
+                                  >
+                                    {L(lang, 'Reset Sky', 'حالت عادی')}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="grid grid-cols-4 gap-1 text-[10px]">
+                                {ATMOSPHERE_PRESET_LIST.map((preset) => {
+                                  const activeAtmo =
+                                    (sync.roomState.map.atmospherePreset || 'obsidian') ===
+                                    preset.id;
+                                  const trAtmo = translateAtmosphere(
+                                    preset.id as TableAtmospherePreset,
+                                    preset.label,
+                                    preset.shortLabel,
+                                    lang
+                                  );
+                                  return (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() =>
+                                        sync.updateMap({
+                                          atmospherePreset: preset.id as TableAtmospherePreset,
+                                        })
+                                      }
+                                      title={trAtmo.label}
+                                      className={cn(
+                                        'px-1.5 py-1 rounded border flex items-center justify-center gap-1 cursor-pointer transition-colors',
+                                        activeAtmo
+                                          ? 'bg-[#dfc088]/22 border-[#dfc088]/70 text-[#faf0d7]'
+                                          : 'bg-[#14121e] border-white/10 text-slate-300 hover:border-white/25'
+                                      )}
+                                    >
+                                      {preset.id === 'daylight' && <Sun className="w-3 h-3 text-amber-300 shrink-0" />}
+                                      {preset.id === 'sunset' && <Sun className="w-3 h-3 text-orange-400 shrink-0" />}
+                                      {(preset.id === 'night' || preset.id === 'obsidian') && (
+                                        <Moon className="w-3 h-3 text-indigo-300 shrink-0" />
+                                      )}
+                                      {preset.id === 'rain' && <CloudRain className="w-3 h-3 text-sky-300 shrink-0" />}
+                                      {preset.id === 'snow' && <Snowflake className="w-3 h-3 text-cyan-200 shrink-0" />}
+                                      {preset.id === 'ember' && <Flame className="w-3 h-3 text-orange-400 shrink-0" />}
+                                      <span className="truncate">{trAtmo.short}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <label className="flex items-center justify-center gap-2 border border-dashed border-white/20 hover:border-[#dfc088]/55 rounded-md px-3 py-1.5 cursor-pointer bg-white/[0.02] hover:bg-white/[0.06] text-[11px] text-slate-200 hover:text-[#faf0d7] transition-colors">
+                                <UploadSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+                                <span>{L(lang, 'Upload Custom Outside Sky / Horizon', 'آپلود آسمون یا پس‌زمینه دلخواه')}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  onChange={handleUploadBackdropImage}
+                                  className="hidden"
+                                />
+                              </label>
                             </div>
-                            <div className="grid grid-cols-5 gap-1 text-[10px]">
-                              {(['all', 'dungeon', 'tavern', 'nature', 'arcane'] as const).map((cat) => (
+
+                            {/* Expanded 3D Diorama Models Catalog (renders natively in 3D & as overhead sprites in 2D) */}
+                            <div className="pt-2 space-y-2 border-t border-white/[0.08]">
+                              <div className="flex items-center justify-between gap-2">
+                                <h4 className="font-serif text-[14px] font-semibold text-[#f4efe6] flex items-center gap-1.5">
+                                  <Cube weight="duotone" className="w-4 h-4 text-[#dfc088]" />
+                                  <span>{L(lang, `3D Diorama Models (${MODEL_3D_CATALOG.length})`, `مدل‌های سه‌بعدی محیط (${MODEL_3D_CATALOG.length})`)}</span>
+                                </h4>
                                 <button
-                                  key={cat}
                                   type="button"
-                                  onClick={() => setModel3dCategory(cat)}
-                                  className={cn(
-                                    'py-1 rounded capitalize border cursor-pointer transition-colors',
-                                    model3dCategory === cat
-                                      ? 'bg-[#dfc088]/20 border-[#dfc088]/60 text-[#faf0d7]'
-                                      : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
-                                  )}
+                                  onClick={() => setViewDimension((v) => (v === '3d' ? '2d' : '3d'))}
+                                  className="px-2 py-0.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 border border-[#dfc088]/45 text-[10px] font-mono text-[#faf0d7] cursor-pointer whitespace-nowrap"
                                 >
-                                  {cat}
+                                  {viewDimension === '3d'
+                                    ? L(lang, 'Viewing 3D', 'نمای ۳D فعاله')
+                                    : L(lang, 'Switch to 3D', 'برو به نمای ۳D')}
                                 </button>
-                              ))}
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-0.5">
-                              {MODEL_3D_CATALOG.filter(
-                                (m) => model3dCategory === 'all' || m.category === model3dCategory
-                              ).map((item) => (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  onClick={() => handleSpawn3DProp(item)}
-                                  className="px-2 py-1.5 rounded bg-[#14121e] hover:bg-[#dfc088]/15 border border-white/10 hover:border-[#dfc088]/45 text-left flex items-center justify-between gap-1.5 cursor-pointer transition-colors group"
-                                  title={`Spawn ${item.name} (${item.squaresW}x${item.squaresH} sq)`}
-                                >
-                                  <span className="text-[11px] text-slate-200 group-hover:text-[#faf0d7] truncate">
-                                    {item.name}
-                                  </span>
-                                  <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-white/[0.06] text-[#dfc088] shrink-0">
-                                    {item.blueprintCode}
-                                  </span>
-                                </button>
-                              ))}
+                              </div>
+                              <div className="grid grid-cols-4 gap-1 text-[10px]">
+                                {(
+                                  ['all', 'dungeon', 'tavern', 'ships', 'village', 'nature', 'arcane'] as const
+                                ).map((cat) => (
+                                  <button
+                                    key={cat}
+                                    type="button"
+                                    onClick={() => setModel3dCategory(cat)}
+                                    className={cn(
+                                      'py-1 rounded capitalize border cursor-pointer transition-colors',
+                                      model3dCategory === cat
+                                        ? 'bg-[#dfc088]/20 border-[#dfc088]/60 text-[#faf0d7]'
+                                        : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                                    )}
+                                  >
+                                    {translateModelCategory(cat, lang)}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5 max-h-52 overflow-y-auto pr-0.5">
+                                {MODEL_3D_CATALOG.filter(
+                                  (m) => model3dCategory === 'all' || m.category === model3dCategory
+                                ).map((item) => {
+                                  const displayItemName = translate3DModelName(item.id, item.name, lang);
+                                  return (
+                                    <button
+                                      key={item.id}
+                                      type="button"
+                                      onClick={() => handleSpawn3DProp(item)}
+                                      className="px-2 py-1.5 rounded bg-[#14121e] hover:bg-[#dfc088]/15 border border-white/10 hover:border-[#dfc088]/45 text-start flex items-center justify-between gap-1.5 cursor-pointer transition-colors group"
+                                      title={L(
+                                        lang,
+                                        `Spawn ${displayItemName} (${item.squaresW}x${item.squaresH} sq)`,
+                                        `گذاشتن ${displayItemName} (${item.squaresW}×${item.squaresH} خونه)`
+                                      )}
+                                    >
+                                      <span className="text-[11px] text-slate-200 group-hover:text-[#faf0d7] truncate">
+                                        {displayItemName}
+                                      </span>
+                                      <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-white/[0.06] text-[#dfc088] shrink-0">
+                                        {item.blueprintCode}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <label className="flex items-center justify-center gap-2 border border-dashed border-white/20 hover:border-[#dfc088]/55 rounded-md px-3 py-1.5 cursor-pointer bg-white/[0.02] hover:bg-white/[0.06] text-[11px] text-slate-200 hover:text-[#faf0d7] transition-colors">
+                                <UploadSimple weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+                                <span>
+                                  {custom3dBusy
+                                    ? L(lang, 'Uploading .glb…', 'داره آپلود میشه…')
+                                    : L(lang, 'Upload Custom .glb 3D Prop', 'آپلود مدل .glb دلخواه')}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept=".glb,model/gltf-binary"
+                                  disabled={custom3dBusy}
+                                  onChange={handleUploadCustomPropGlb}
+                                  className="hidden"
+                                />
+                              </label>
                             </div>
                           </div>
                         )}
@@ -3663,7 +4245,7 @@ export default function ArcaneTableStudio({
                         ).length > 0 && (
                           <div className="pt-1 space-y-1">
                             <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                              Props on Map ({sync.roomState.props.length})
+                              {L(lang, `Props on Map (${sync.roomState.props.length})`, `وسایل روی نقشه (${sync.roomState.props.length})`)}
                             </div>
                             <div className="divide-y divide-white/[0.06] border border-white/10 rounded bg-[#14121e]">
                               {sync.roomState.props
@@ -3677,21 +4259,25 @@ export default function ArcaneTableStudio({
                                       canvasRef.current?.focusPoint(prop.x, prop.y);
                                     }}
                                     className={cn(
-                                      'w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs text-left cursor-pointer transition-colors',
+                                      'w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs text-start cursor-pointer transition-colors',
                                       selectedPropId === prop.id
                                         ? 'bg-[#dfc088]/15 text-[#faf0d7]'
                                         : 'text-slate-200 hover:bg-white/[0.04]'
                                     )}
                                   >
                                     <span className="truncate flex items-center gap-1.5">
-                                      <span className="truncate">{prop.name}</span>
+                                      <span className="truncate">
+                                        {prop.model3dId
+                                          ? translate3DModelName(prop.model3dId, prop.name, lang)
+                                          : prop.name}
+                                      </span>
                                       {prop.model3dUrl && (
                                         <span className="text-[9px] font-mono px-1 rounded bg-[#dfc088]/15 text-[#dfc088] shrink-0">
                                           3D
                                         </span>
                                       )}
                                     </span>
-                                    <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
+                                    <span dir="ltr" className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
                                       {Math.round(prop.width)}×{Math.round(prop.height)}
                                     </span>
                                   </button>
@@ -3703,7 +4289,7 @@ export default function ArcaneTableStudio({
 
                       <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
                         <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                          Starter Scenes
+                          {L(lang, 'Starter Scenes', 'صحنه‌های آماده')}
                         </h3>
                         <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
                           {STARTER_MAP_PRESETS.map((preset) => (
@@ -3724,14 +4310,16 @@ export default function ArcaneTableStudio({
                                 setTimeout(() => canvasRef.current?.fitToMap(), 60);
                               }}
                               className={cn(
-                                'w-full px-2 py-2.5 text-left text-xs flex items-center justify-between cursor-pointer transition-colors',
+                                'w-full px-2 py-2.5 text-start text-xs flex items-center justify-between cursor-pointer transition-colors',
                                 sync.roomState.map.id === preset.id
                                   ? 'bg-[#dfc088]/14 text-[#faf0d7] font-medium'
                                   : 'text-slate-300 hover:bg-white/[0.04]'
                               )}
                             >
-                              <span className="truncate">{preset.name}</span>
-                              <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                              <span className="truncate">
+                                {translateStarterMapName(preset.id, preset.name, lang)}
+                              </span>
+                              <span dir="ltr" className="text-[10px] font-mono text-slate-400 tabular-nums">
                                 {preset.width}×{preset.height}
                               </span>
                             </button>
@@ -3741,7 +4329,7 @@ export default function ArcaneTableStudio({
 
                       <section className="space-y-3 pt-3.5 border-t border-white/[0.08] text-xs">
                         <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                          Tactical Grid
+                          {L(lang, 'Tactical Grid', 'خط‌کشی تاکتیکی')}
                         </h3>
 
                         <div className="grid grid-cols-3 gap-1.5">
@@ -3757,15 +4345,21 @@ export default function ArcaneTableStudio({
                                   : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
                               )}
                             >
-                              {gt}
+                              {gt === 'square'
+                                ? L(lang, 'square', 'مربعی')
+                                : gt === 'hex'
+                                ? L(lang, 'hex', 'شش‌ضلعی')
+                                : L(lang, 'none', 'بدون خط')}
                             </button>
                           ))}
                         </div>
 
                         <div className="space-y-1">
                           <div className="flex justify-between text-slate-300">
-                            <label htmlFor={`${fieldPrefix}-cell-size`}>Cell Size</label>
-                            <span className="font-mono text-[#dfc088] tabular-nums">
+                            <label htmlFor={`${fieldPrefix}-cell-size`}>
+                              {L(lang, 'Cell Size', 'اندازه خونه')}
+                            </label>
+                            <span dir="ltr" className="font-mono text-[#dfc088] tabular-nums">
                               {sync.roomState.map.gridSizePx}px
                             </span>
                           </div>
@@ -3783,8 +4377,10 @@ export default function ArcaneTableStudio({
 
                         <div className="space-y-1">
                           <div className="flex justify-between text-slate-300">
-                            <label htmlFor={`${fieldPrefix}-grid-opacity`}>Grid Opacity</label>
-                            <span className="font-mono text-[#dfc088] tabular-nums">
+                            <label htmlFor={`${fieldPrefix}-grid-opacity`}>
+                              {L(lang, 'Grid Opacity', 'شفافیت خطوط')}
+                            </label>
+                            <span dir="ltr" className="font-mono text-[#dfc088] tabular-nums">
                               {Math.round(sync.roomState.map.gridOpacity * 100)}%
                             </span>
                           </div>
@@ -3813,18 +4409,20 @@ export default function ArcaneTableStudio({
                                 : 'bg-white/[0.03] border-white/10 text-slate-400'
                             )}
                           >
-                            Snap: {sync.roomState.map.snapToGrid ? 'On' : 'Off'}
+                            {sync.roomState.map.snapToGrid
+                              ? L(lang, 'Snap: On', 'چسبیدن به خونه: روشن')
+                              : L(lang, 'Snap: Off', 'چسبیدن به خونه: خاموش')}
                           </button>
                           <select
-                            aria-label="Feet per grid square"
+                            aria-label={L(lang, 'Feet per grid square', 'مقیاس هر خونه')}
                             value={sync.roomState.map.feetPerSquare}
                             onChange={(e) =>
                               sync.updateMap({ feetPerSquare: Number(e.target.value) })
                             }
                             className="bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-200 cursor-pointer"
                           >
-                            <option value={5}>5 ft / sq</option>
-                            <option value={10}>10 ft / sq</option>
+                            <option value={5}>{L(lang, '5 ft / sq', '۵ فوت / خونه')}</option>
+                            <option value={10}>{L(lang, '10 ft / sq', '۱۰ فوت / خونه')}</option>
                           </select>
                         </div>
                       </section>
@@ -3832,19 +4430,27 @@ export default function ArcaneTableStudio({
                   ) : (
                     <section className="space-y-2 text-xs">
                       <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                        Scene &amp; Grid
+                        {L(lang, 'Scene & Grid', 'صحنه و خط‌کشی')}
                       </h3>
                       <div className="rounded-md bg-white/[0.03] border border-white/10 px-3 py-2.5 space-y-1 text-slate-300">
                         <div className="font-medium text-[#faf6ee]">
-                          {sync.roomState.map.name}
+                          {translateStarterMapName(sync.roomState.map.id, sync.roomState.map.name, lang)}
                         </div>
                         <div className="font-mono text-[11px] text-slate-400 capitalize">
                           {sync.roomState.map.gridType === 'none'
-                            ? 'Grid hidden'
-                            : `${sync.roomState.map.gridType} · ${sync.roomState.map.feetPerSquare} ft/sq`}
+                            ? L(lang, 'Grid hidden', 'بدون خط‌کشی')
+                            : `${
+                                sync.roomState.map.gridType === 'square'
+                                  ? L(lang, 'square', 'مربعی')
+                                  : L(lang, 'hex', 'شش‌ضلعی')
+                              } · ${sync.roomState.map.feetPerSquare} ${L(lang, 'ft/sq', 'فوت/خونه')}`}
                         </div>
                         <p className="text-[11px] text-slate-400 pt-1">
-                          Battlemap scenes and tactical grid settings are managed by the DM.
+                          {L(
+                            lang,
+                            'Battlemap scenes and tactical grid settings are managed by the DM.',
+                            'تغییر نقشه و تنظیمات خط‌کشی تاکتیکی دست دی‌امه.'
+                          )}
                         </p>
                       </div>
                     </section>
@@ -3854,7 +4460,7 @@ export default function ArcaneTableStudio({
                     <section className="space-y-2.5 pt-3.5 border-t border-white/[0.08] text-xs">
                       <div className="flex items-center justify-between">
                         <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                          Fog of War
+                          {L(lang, 'Fog of War', 'مه نبرد')}
                         </h3>
                         {effectivePermissions.fog && (
                           <button
@@ -3867,7 +4473,9 @@ export default function ArcaneTableStudio({
                                 : 'bg-white/[0.03] border-white/12 text-slate-300'
                             )}
                           >
-                            {sync.roomState.fogEnabled ? 'Enabled' : 'Disabled'}
+                            {sync.roomState.fogEnabled
+                              ? L(lang, 'Enabled', 'روشن')
+                              : L(lang, 'Disabled', 'خاموش')}
                           </button>
                         )}
                       </div>
@@ -3879,7 +4487,9 @@ export default function ArcaneTableStudio({
                             onClick={() => setIsGmView((v) => !v)}
                             className="py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 cursor-pointer transition-colors"
                           >
-                            {effectiveIsGmView ? 'Viewing as GM' : 'Viewing as Player'}
+                            {effectiveIsGmView
+                              ? L(lang, 'Viewing as GM', 'دید دی‌ام')
+                              : L(lang, 'Viewing as Player', 'دید بازیکن')}
                           </button>
                         )}
                         {effectivePermissions.fog && (
@@ -3888,7 +4498,7 @@ export default function ArcaneTableStudio({
                             onClick={() => sync.clearFog()}
                             className="py-1.5 rounded bg-rose-900/35 hover:bg-rose-800/50 text-rose-200 cursor-pointer transition-colors"
                           >
-                            Reset Fog Cover
+                            {L(lang, 'Reset Fog Cover', 'پوشاندن کل مه')}
                           </button>
                         )}
                       </div>
@@ -3906,10 +4516,12 @@ export default function ArcaneTableStudio({
                         >
                           <span className="flex items-center gap-1.5">
                             <Wall weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                            <span>Dynamic Token Line-of-Sight</span>
+                            <span>{L(lang, 'Dynamic Token Line-of-Sight', 'دید خطی خودکار مهره‌ها')}</span>
                           </span>
                           <span className="font-mono text-[11px]">
-                            {sync.roomState.dynamicVision ? 'ON' : 'OFF'}
+                            {sync.roomState.dynamicVision
+                              ? L(lang, 'ON', 'روشن')
+                              : L(lang, 'OFF', 'خاموش')}
                           </span>
                         </button>
                       )}
@@ -4019,7 +4631,7 @@ export default function ArcaneTableStudio({
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6] flex items-center gap-1.5">
                         <MusicNotes weight="duotone" className="w-4 h-4 text-[#dfc088]" />
-                        <span>Party Soundscape</span>
+                        <span>{L(lang, 'Party Soundscape', 'آهنگ و صدای محیط گروه')}</span>
                       </h3>
                       <button
                         type="button"
@@ -4030,14 +4642,16 @@ export default function ArcaneTableStudio({
                             ? 'bg-rose-950/45 border-rose-400/45 text-rose-200'
                             : 'bg-white/[0.05] border-white/12 text-slate-200 hover:text-white'
                         )}
-                        title="Mute ambient soundscape locally"
+                        title={L(lang, 'Mute ambient soundscape locally', 'بی‌صدا کردن آهنگ محیط برای خودت')}
                       >
                         {localAmbientMuted ? (
                           <SpeakerSimpleSlash className="w-3.5 h-3.5" />
                         ) : (
                           <SpeakerSimpleHigh className="w-3.5 h-3.5 text-[#dfc088]" />
                         )}
-                        <span>{localAmbientMuted ? 'Muted' : 'Listening'}</span>
+                        <span>
+                          {localAmbientMuted ? L(lang, 'Muted', 'بی‌صدا') : L(lang, 'Listening', 'در حال پخش')}
+                        </span>
                       </button>
                     </div>
 
@@ -4046,6 +4660,12 @@ export default function ArcaneTableStudio({
                         <div className="grid grid-cols-2 gap-1.5">
                           {AMBIENT_MOOD_PRESETS.map((preset) => {
                             const active = sync.roomState.soundscape.mood === preset.id;
+                            const trMood = translateAmbientMood(
+                              preset.id as TableSoundscapeMood,
+                              preset.label,
+                              preset.caption,
+                              lang
+                            );
                             return (
                               <button
                                 key={preset.id}
@@ -4060,17 +4680,17 @@ export default function ArcaneTableStudio({
                                   })
                                 }
                                 className={cn(
-                                  'px-2 py-1.5 rounded border text-left cursor-pointer transition-colors',
+                                  'px-2 py-1.5 rounded border text-start cursor-pointer transition-colors',
                                   active
                                     ? 'bg-[#dfc088]/20 border-[#dfc088]/65 text-[#faf0d7]'
                                     : 'bg-white/[0.03] border-white/10 text-slate-300 hover:border-white/25'
                                 )}
                               >
                                 <div className="text-[11px] font-medium truncate">
-                                  {preset.label}
+                                  {trMood.label}
                                 </div>
                                 <div className="text-[9px] text-slate-400 truncate">
-                                  {preset.caption}
+                                  {trMood.caption}
                                 </div>
                               </button>
                             );
@@ -4096,10 +4716,14 @@ export default function ArcaneTableStudio({
                             ) : (
                               <Play weight="fill" className="w-3 h-3" />
                             )}
-                            <span>{sync.roomState.soundscape.playing ? 'Pause' : 'Play'}</span>
+                            <span>
+                              {sync.roomState.soundscape.playing
+                                ? L(lang, 'Pause', 'توقف')
+                                : L(lang, 'Play', 'پخش')}
+                            </span>
                           </button>
                           <label className="flex-1 flex items-center gap-2 text-[11px] font-mono text-slate-300 tabular-nums">
-                            <span>
+                            <span dir="ltr">
                               {Math.round(sync.roomState.soundscape.volume * 100)}%
                             </span>
                             <input
@@ -4117,7 +4741,7 @@ export default function ArcaneTableStudio({
                                 })
                               }
                               className="w-full accent-[#dfc088] cursor-pointer"
-                              aria-label="Party soundscape master volume"
+                              aria-label={L(lang, 'Party soundscape master volume', 'میزان صدای محیط گروه')}
                             />
                           </label>
                         </div>
@@ -4125,15 +4749,27 @@ export default function ArcaneTableStudio({
                     ) : (
                       <div className="rounded bg-[#14121e] border border-white/10 px-2.5 py-2 text-[11px] text-slate-300 flex items-center justify-between">
                         <span>
-                          Scene Audio:{' '}
+                          {L(lang, 'Scene Audio:', 'صدای صحنه:')}{' '}
                           <strong className="text-[#f5e3be]">
-                            {AMBIENT_MOOD_PRESETS.find(
-                              (m) => m.id === sync.roomState.soundscape.mood
-                            )?.label || 'Silence'}
+                            {(() => {
+                              const found = AMBIENT_MOOD_PRESETS.find(
+                                (m) => m.id === sync.roomState.soundscape.mood
+                              );
+                              return found
+                                ? translateAmbientMood(
+                                    found.id as TableSoundscapeMood,
+                                    found.label,
+                                    found.caption,
+                                    lang
+                                  ).label
+                                : L(lang, 'Silence', 'سکوت');
+                            })()}
                           </strong>
                         </span>
                         <span className="font-mono text-[10px] text-slate-400">
-                          {sync.roomState.soundscape.playing ? 'Live' : 'Paused'}
+                          {sync.roomState.soundscape.playing
+                            ? L(lang, 'Live', 'پخش زنده')
+                            : L(lang, 'Paused', 'متوقف')}
                         </span>
                       </div>
                     )}
@@ -4143,27 +4779,28 @@ export default function ArcaneTableStudio({
                   <section className="space-y-3 pt-3.5 border-t border-white/[0.08] text-xs">
                     <div className="flex items-baseline justify-between">
                       <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                        Room &amp; Identity
+                        {L(lang, 'Room & Identity', 'اتاق و مشخصات')}
                       </h3>
-                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      <span dir="ltr" className="text-[11px] font-mono text-slate-400 tabular-nums">
                         {sync.status === 'connected'
                           ? sync.capabilities.runtime === 'cloudflare-workers'
                             ? `Cloudflare${sync.rttMs ? ` · ${sync.rttMs}ms` : ''}`
                             : `WebSocket${sync.rttMs ? ` · ${sync.rttMs}ms` : ''}`
                           : sync.status === 'connecting'
-                          ? 'Connecting'
-                          : 'Local Sync'}
+                          ? L(lang, 'Connecting', 'در حال اتصال')
+                          : L(lang, 'Local Sync', 'ذخیره محلی')}
                       </span>
                     </div>
 
                     <form onSubmit={handleJoinRoomSubmit} className="space-y-1">
                       <label htmlFor={`${fieldPrefix}-room-slug`} className="block text-[11px] text-slate-400">
-                        Room Slug
+                        {L(lang, 'Room Slug', 'اسم اتاق')}
                       </label>
                       <div className="flex gap-1.5">
                         <input
                           id={`${fieldPrefix}-room-slug`}
-                          aria-label="Room slug"
+                          aria-label={L(lang, 'Room slug', 'اسم اتاق')}
+                          dir="ltr"
                           type="text"
                           value={roomInput}
                           onChange={(e) => setRoomInput(e.target.value)}
@@ -4174,14 +4811,14 @@ export default function ArcaneTableStudio({
                           type="submit"
                           className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/16 text-white font-medium cursor-pointer transition-colors"
                         >
-                          Join
+                          {L(lang, 'Join', 'برو داخل')}
                         </button>
                         <button
                           type="button"
-                          onClick={handleCopyInviteLink}
+                          onClick={() => handleCopyInviteLink()}
                           className="px-2.5 py-1.5 rounded bg-[#dfc088]/18 hover:bg-[#dfc088]/28 text-[#f5e3be] flex items-center gap-1 cursor-pointer transition-colors"
-                          title="Copy invite link"
-                          aria-label="Copy room invite link"
+                          title={L(lang, 'Copy invite link', 'کپی لینک دعوت')}
+                          aria-label={L(lang, 'Copy room invite link', 'کپی لینک دعوت اتاق')}
                         >
                           {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                         </button>
@@ -4191,11 +4828,11 @@ export default function ArcaneTableStudio({
                     <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label htmlFor={`${fieldPrefix}-peer-name`} className="block text-[11px] text-slate-400 mb-1">
-                          Display Name
+                          {L(lang, 'Display Name', 'اسم نمایشی')}
                         </label>
                         <input
                           id={`${fieldPrefix}-peer-name`}
-                          aria-label="Display name"
+                          aria-label={L(lang, 'Display name', 'اسم نمایشی')}
                           type="text"
                           value={profile.name}
                           onChange={(e) => updateProfile({ name: e.target.value })}
@@ -4205,7 +4842,8 @@ export default function ArcaneTableStudio({
                       </div>
                       <div>
                         <label htmlFor={`${fieldPrefix}-peer-role`} className="block text-[11px] text-slate-400 mb-1">
-                          Table Role {sync.party && !sync.isHostDm ? '(Party Locked)' : ''}
+                          {L(lang, 'Table Role', 'نقش سر میز')}{' '}
+                          {sync.party && !sync.isHostDm ? L(lang, '(Party Locked)', '(قفل‌شده)') : ''}
                         </label>
                         <select
                           id={`${fieldPrefix}-peer-role`}
@@ -4218,19 +4856,20 @@ export default function ArcaneTableStudio({
                           }}
                           className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-200 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                          <option value="gm">Game Master</option>
-                          <option value="player">Player</option>
+                          <option value="gm">{L(lang, 'Game Master', 'دی‌ام (استاد بازی)')}</option>
+                          <option value="player">{L(lang, 'Player', 'بازیکن')}</option>
                         </select>
                       </div>
                     </div>
 
                     <div>
                       <label htmlFor={`${fieldPrefix}-custom-ws`} className="block text-[11px] text-slate-400 mb-1">
-                        Custom Sync Endpoint (Optional)
+                        {L(lang, 'Custom Sync Endpoint (Optional)', 'سرور سینک دلخواه (اختیاری)')}
                       </label>
                       <input
                         id={`${fieldPrefix}-custom-ws`}
-                        aria-label="Custom sync endpoint URL"
+                        aria-label={L(lang, 'Custom sync endpoint URL', 'آدرس سرور سینک دلخواه')}
+                        dir="ltr"
                         type="url"
                         value={profile.customWsUrl}
                         onChange={(e) => updateProfile({ customWsUrl: e.target.value })}
@@ -4240,7 +4879,7 @@ export default function ArcaneTableStudio({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 pt-1">
-                      <span className="font-mono">
+                      <span dir="ltr" className="font-mono">
                         {sync.capabilities.assetStore} ·{' '}
                         {voice.turnActive || sync.capabilities.turnConfigured
                           ? 'TURN Relay'
@@ -4251,15 +4890,15 @@ export default function ArcaneTableStudio({
                           type="button"
                           onClick={handleExportRoomSnapshot}
                           className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 flex items-center gap-1 cursor-pointer transition-colors"
-                          title="Export room JSON backup"
+                          title={L(lang, 'Export room JSON backup', 'ذخیره فایل پشتیبان اتاق')}
                         >
                           <DownloadSimple className="w-3 h-3" />
-                          <span>Export</span>
+                          <span>{L(lang, 'Export', 'خروجی فایل')}</span>
                         </button>
                         {effectivePermissions.map && (
                           <label className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 flex items-center gap-1 cursor-pointer transition-colors">
                             <UploadSimple className="w-3 h-3" />
-                            <span>Import</span>
+                            <span>{L(lang, 'Import', 'بارگذاری فایل')}</span>
                             <input
                               type="file"
                               accept="application/json,.json"
@@ -4276,20 +4915,24 @@ export default function ArcaneTableStudio({
                   <section className="space-y-2 pt-3.5 border-t border-white/[0.08]">
                     <div className="flex items-baseline justify-between">
                       <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
-                        Table Dice Log
+                        {L(lang, 'Table Dice Log', 'تاس‌های اخیر میز')}
                       </h3>
                       <button
                         type="button"
                         onClick={onOpenDiceMode}
                         className="text-[11px] text-[#dfc088] hover:text-[#f5e3be] cursor-pointer"
                       >
-                        Open 3D Dice
+                        {L(lang, 'Open 3D Dice', 'باز کردن تاس سه‌بعدی')}
                       </button>
                     </div>
 
                     {sync.roomState.recentRolls.length === 0 ? (
                       <p className="text-xs text-slate-400">
-                        Roll below or switch to Arcane Dice to share rolls with the party.
+                        {L(
+                          lang,
+                          'Roll below or switch to Arcane Dice to share rolls with the party.',
+                          'از پایین تاس بنداز یا برو بخش تاس سه‌بعدی تا بقیه هم تاس‌هاتو ببینن.'
+                        )}
                       </p>
                     ) : (
                       <div className="divide-y divide-white/[0.06]">
@@ -4300,13 +4943,16 @@ export default function ArcaneTableStudio({
                           >
                             <div className="min-w-0">
                               <div className="font-medium text-slate-200 truncate">
-                                {r.senderName} · {r.checkLabel}
+                                {r.senderName} · {translateCheckLabel(r.checkLabel, lang)}
                               </div>
                               <div className="text-[11px] font-mono text-slate-400 truncate tabular-nums">
-                                {r.notation} [{r.rolls.join(', ')}]
+                                <span dir="ltr" className="inline-block">
+                                  {translateRollNotation(r.notation, lang)} [{r.rolls.join(', ')}]
+                                </span>
                               </div>
                             </div>
                             <span
+                              dir="ltr"
                               className={cn(
                                 'font-serif text-xl font-bold tabular-nums shrink-0',
                                 r.isCriticalSuccess
@@ -4352,7 +4998,7 @@ export default function ArcaneTableStudio({
                   ? 'bg-[#dfc088] text-[#090810] font-semibold'
                   : 'text-slate-300 hover:text-white'
               )}
-              title="2D Tactical Grid View"
+              title={L(lang, '2D Tactical Grid View', 'نمای تاکتیکی ۲D')}
             >
               <MapTrifold weight="duotone" className="w-3.5 h-3.5" />
               <span>2D</span>
@@ -4370,7 +5016,7 @@ export default function ArcaneTableStudio({
                   ? 'bg-[#dfc088] text-[#090810] font-semibold'
                   : 'text-slate-300 hover:text-white'
               )}
-              title="3D Diorama Tabletop View"
+              title={L(lang, '3D Diorama Tabletop View', 'نمای سه‌بعدی ۳D')}
             >
               <Cube weight="duotone" className="w-3.5 h-3.5" />
               <span>3D</span>
@@ -4379,13 +5025,13 @@ export default function ArcaneTableStudio({
 
           <span aria-hidden="true" className="w-px h-4 bg-white/15 shrink-0" />
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1 shrink-0" dir="ltr">
             <button
               type="button"
               onClick={() => canvasRef.current?.zoomBy(0.85)}
               className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer transition-colors"
-              title="Zoom Out"
-              aria-label="Zoom Out"
+              title={L(lang, 'Zoom Out', 'کوچیک‌نمایی')}
+              aria-label={L(lang, 'Zoom Out', 'کوچیک‌نمایی')}
             >
               <MagnifyingGlassMinus className="w-3.5 h-3.5" />
             </button>
@@ -4396,8 +5042,8 @@ export default function ArcaneTableStudio({
               type="button"
               onClick={() => canvasRef.current?.zoomBy(1.18)}
               className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer transition-colors"
-              title="Zoom In"
-              aria-label="Zoom In"
+              title={L(lang, 'Zoom In', 'بزرگ‌نمایی')}
+              aria-label={L(lang, 'Zoom In', 'بزرگ‌نمایی')}
             >
               <MagnifyingGlassPlus className="w-3.5 h-3.5" />
             </button>
@@ -4415,7 +5061,11 @@ export default function ArcaneTableStudio({
                 return sync.roomState.map.snapToGrid ? 'free' : 'snap';
               })
             }
-            title="Toggle Free Move vs Grid Snap (or hold Shift while dragging, right-drag to pan)"
+            title={L(
+              lang,
+              'Toggle Free Move vs Grid Snap (or hold Shift while dragging, right-drag to pan)',
+              'تغییر بین حرکت آزاد و چسبیدن به خونه (با نگه داشتن Shift هم می‌شه)'
+            )}
             className={cn(
               'px-2 py-0.5 rounded border flex items-center gap-1 text-[11px] whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-65 disabled:cursor-default',
               !effectiveSnap
@@ -4428,19 +5078,25 @@ export default function ArcaneTableStudio({
             ) : (
               <Magnet weight="duotone" className="w-3.5 h-3.5 text-emerald-300" />
             )}
-            <span>{!effectiveSnap ? 'Free Move' : 'Grid Snap'}</span>
+            <span>
+              {!effectiveSnap ? L(lang, 'Free Move', 'حرکت آزاد') : L(lang, 'Grid Snap', 'چسبیده به خونه')}
+            </span>
           </button>
 
           <span aria-hidden="true" className="w-px h-4 bg-white/15 shrink-0" />
 
           <div className="hidden sm:flex items-center gap-1.5 font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
             <Compass weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-            <span>{cursorCoords ? `${cursorCoords.x}, ${cursorCoords.y}` : 'Table'}</span>
+            {cursorCoords ? (
+              <span dir="ltr">{`${cursorCoords.x}, ${cursorCoords.y}`}</span>
+            ) : (
+              <span>{L(lang, 'Table', 'روی میز')}</span>
+            )}
           </div>
 
           <span aria-hidden="true" className="hidden sm:block w-px h-4 bg-white/15 shrink-0" />
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1 shrink-0" dir="ltr">
             <DiceFive weight="duotone" className="w-3.5 h-3.5 text-[#dfc088] me-0.5" />
             {QUICK_ROLL_DICE.map((die) => (
               <button
@@ -4459,7 +5115,7 @@ export default function ArcaneTableStudio({
               <span aria-hidden="true" className="w-px h-4 bg-white/15 shrink-0" />
               <span className="font-sans text-[11px] text-slate-200 whitespace-nowrap shrink-0 tabular-nums">
                 {sync.roomState.recentRolls[0].senderName}:{' '}
-                <strong className="text-[#f5e3be] font-mono">
+                <strong dir="ltr" className="text-[#f5e3be] font-mono">
                   {sync.roomState.recentRolls[0].total}
                 </strong>
               </span>

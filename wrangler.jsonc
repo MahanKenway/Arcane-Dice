@@ -4,6 +4,12 @@
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2026-04-01",
   "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  // Uncomment once arcanedice.ir zone is active in this Cloudflare account (or bind via Dashboard -> Workers & Pages -> arcane-dice -> Settings -> Domains & Routes):
+  // "routes": [
+  //   { "pattern": "arcanedice.ir", "custom_domain": true },
+  //   { "pattern": "www.arcanedice.ir", "custom_domain": true }
+  // ],
   "observability": {
     "enabled": true
   },

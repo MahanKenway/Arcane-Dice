@@ -33,6 +33,17 @@ import BardicSoundscapes, { useBardicAudio } from './components/BardicSoundscape
 import ArcaneVault from './components/ArcaneVault';
 import A2ABridgeModal from './components/A2ABridgeModal';
 import ArcaneTableStudio from './components/ArcaneTableStudio';
+import LanguageTogglePill from './components/LanguageTogglePill';
+import {
+  L,
+  translateBackgroundName,
+  translateCheckLabel,
+  translateMaterialName,
+  translateRollNotation,
+  translateTintName,
+  useAppLanguage,
+} from './i18n';
+import type { TableSharedRoll } from './table/types';
 import {
   ArcaneTableInternalAgent,
   computeRollAttestation,
@@ -194,6 +205,7 @@ function createRollId(): string {
 }
 
 export default function App() {
+  const { lang, isFa } = useAppLanguage();
   const bardicPlayer = useBardicAudio();
   const [workspaceMode, setWorkspaceMode] = useState<'dice' | 'table'>(() => {
     if (typeof window !== 'undefined') {
@@ -259,7 +271,7 @@ export default function App() {
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
-      setUploadNotice('Please choose a valid image or GIF file.');
+      setUploadNotice(L(lang, 'Please choose a valid image or GIF file.', 'یه فایل عکس یا GIF معتبر انتخاب کن.'));
       return;
     }
     setUploadNotice(null);
@@ -268,7 +280,7 @@ export default function App() {
     reader.onload = (event) => {
       const dataUrl = event.target?.result;
       if (typeof dataUrl !== 'string') {
-        setUploadNotice('Could not read the selected image.');
+        setUploadNotice(L(lang, 'Could not read the selected image.', 'متأسفانه نتونستیم این عکس رو بخونیم.'));
         return;
       }
       const newBg: CustomBg = {
@@ -281,7 +293,7 @@ export default function App() {
         try {
           localStorage.setItem('arcane_dice_custom_bgs', JSON.stringify(updated));
         } catch {
-          setUploadNotice('Saved for this session (browser storage quota exceeded).');
+          setUploadNotice(L(lang, 'Saved for this session (browser storage quota exceeded).', 'فقط برای همین نشست ذخیره شد (حافظه مرورگر پر شده).'));
         }
         return updated;
       });
@@ -293,7 +305,7 @@ export default function App() {
       }
     };
     reader.onerror = () => {
-      setUploadNotice('Failed to load the selected image file.');
+      setUploadNotice(L(lang, 'Failed to load the selected image file.', 'بارگذاری این عکس انجام نشد، یه بار دیگه امتحان کن.'));
     };
     reader.readAsDataURL(file);
   };
@@ -556,6 +568,47 @@ export default function App() {
     setHistory([]);
     localStorage.setItem('arcane_dice_history', JSON.stringify([]));
   };
+
+  const seenTableRollIdsRef = useRef<Set<string>>(new Set());
+  const handleTableRollReceived = useCallback((shared: TableSharedRoll) => {
+    if (!shared || !shared.id || seenTableRollIdsRef.current.has(shared.id)) return;
+    seenTableRollIdsRef.current.add(shared.id);
+
+    const notationStr = String(shared.notation || '1d20');
+    const dieMatch = /(\d*)d(\d+)/i.exec(notationStr);
+    const parsedSides = dieMatch ? parseInt(dieMatch[2], 10) || 20 : 20;
+    const primaryDiceType = (
+      DICE_TYPES.includes(`d${parsedSides}` as DiceType) ? `d${parsedSides}` : 'd20'
+    ) as DiceType;
+
+    const modMatches = notationStr.replace(/\d*d\d+/gi, '').match(/[+-]\s*\d+/g);
+    const parsedModifier = modMatches
+      ? modMatches.reduce((acc, m) => acc + parseInt(m.replace(/\s+/g, ''), 10), 0)
+      : 0;
+
+    const rollsArr = Array.isArray(shared.rolls) && shared.rolls.length > 0 ? shared.rolls : [shared.total];
+    const rollResult: RollResult = {
+      id: shared.id,
+      timestamp: shared.timestamp || Date.now(),
+      notation: notationStr,
+      total: shared.total,
+      rolls: rollsArr,
+      modifier: parsedModifier,
+      diceType: primaryDiceType,
+      isCriticalSuccess: shared.isCriticalSuccess,
+      isCriticalFailure: shared.isCriticalFailure,
+      advantageMode: 'none',
+      allDiceRolls: rollsArr.map((v) => ({ type: primaryDiceType, value: v })),
+      dcTarget: shared.dcTarget ?? null,
+      dcPassed: shared.dcPassed,
+      checkLabel: `${shared.senderName} · ${shared.checkLabel || 'Table Roll'}`,
+    };
+
+    setCurrentRoll(rollResult);
+    setLastRollWasPool(rollsArr.length > 1);
+    setNarration(getNarrativeForRoll(rollsArr[0] ?? shared.total, parsedSides));
+    saveHistory((prev) => [rollResult, ...prev.filter((r) => r.id !== rollResult.id)].slice(0, 20));
+  }, []);
 
   const handleRoll = async (singleDiceType?: DiceType, count: number = 1) => {
     const attemptId = ++rollAttemptIdRef.current;
@@ -859,9 +912,9 @@ export default function App() {
             (sum, r) => sum + parseInt(r.type.substring(1), 10),
             0
           );
-          setNarration(getNarrativeForRoll(primarySum, maxPossible));
+          setNarration(getNarrativeForRoll(primarySum, maxPossible, lang));
         } else {
-          setNarration(getNarrativeForRoll(rolledValue, sidesOfFirst));
+          setNarration(getNarrativeForRoll(rolledValue, sidesOfFirst, lang));
         }
         setIsRolling(false);
 
@@ -1225,7 +1278,7 @@ export default function App() {
   const totalBonusDisplay = (() => {
     if (isMultiMode) {
       const parts = [
-        poolTotalCount > 0 ? `${poolTotalCount} Dice` : 'Empty Pool',
+        poolTotalCount > 0 ? L(lang, `${poolTotalCount} Dice`, `${poolTotalCount} تاس`) : L(lang, 'Empty Pool', 'تاسی انتخاب نشده'),
         isGuidanceActive ? '+1d4' : '',
         modifier !== 0 ? (modifier > 0 ? `+${modifier}` : `${modifier}`) : '',
       ].filter(Boolean);
@@ -1308,14 +1361,19 @@ export default function App() {
         )}
       >
         <div className="flex items-center gap-3 min-w-0">
-          <span className="font-serif text-lg sm:text-2xl font-semibold tracking-wide text-[#f4efe6] whitespace-nowrap shrink-0 select-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
-            {workspaceMode === 'table' ? 'Arcane Table' : 'Arcane Dice'}
+          <span
+            dir={isFa ? 'rtl' : 'ltr'}
+            className="font-serif text-lg sm:text-2xl font-semibold tracking-wide text-[#f4efe6] whitespace-nowrap shrink-0 select-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
+          >
+            {workspaceMode === 'table'
+              ? L(lang, 'Arcane Table', 'میز بازی آرکین')
+              : L(lang, 'Arcane Dice', 'تاس آرکین')}
           </span>
         </div>
 
         {workspaceMode === 'table' ? (
           <nav
-            aria-label="Canvas studio controls"
+            aria-label={L(lang, 'Canvas studio controls', 'ابزارهای بالای تخته بازی')}
             className="flex items-center gap-1.5 shrink-0"
           >
             <button
@@ -1325,10 +1383,10 @@ export default function App() {
                 setIsA2ABridgeOpen(true);
               }}
               className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-white/14 text-xs font-sans font-medium text-[#f5e3be] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Ask Ikol Co-DM"
+              title={L(lang, 'Ask Ikol Co-DM', 'مشورت با ایکول')}
             >
               <Feather className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span>Ask Ikol</span>
+              <span>{L(lang, 'Ask Ikol', 'از ایکول بپرس')}</span>
             </button>
 
             <button
@@ -1337,8 +1395,10 @@ export default function App() {
               className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-[#dfc088]/45 text-xs font-sans font-medium text-[#faf0d7] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Dices className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span>Arcane Dice</span>
+              <span>{L(lang, 'Arcane Dice', 'صفحه تاس')}</span>
             </button>
+
+            <LanguageTogglePill soundEnabled={soundEnabled} />
 
             <button
               type="button"
@@ -1349,8 +1409,8 @@ export default function App() {
                 if (next) soundFx.click(true);
               }}
               className="w-9 h-9 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-white/12 flex items-center justify-center text-slate-200 transition-colors cursor-pointer shrink-0"
-              title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-              aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+              title={soundEnabled ? L(lang, 'Mute sound effects', 'قطع صدای بازی') : L(lang, 'Enable sound effects', 'وصل صدای بازی')}
+              aria-label={soundEnabled ? L(lang, 'Mute sound effects', 'قطع صدای بازی') : L(lang, 'Enable sound effects', 'وصل صدای بازی')}
             >
               {soundEnabled ? (
                 <Volume2 className="w-4 h-4 text-[#f0e5cf]" />
@@ -1361,7 +1421,7 @@ export default function App() {
           </nav>
         ) : (
           <nav
-            aria-label="Workspace controls"
+            aria-label={L(lang, 'Workspace controls', 'منوی بالا')}
             className="liquid-glass-pill rounded-full border border-white/22 p-1 flex items-center gap-0.5 shrink-0"
           >
             <button
@@ -1373,8 +1433,8 @@ export default function App() {
                 if (next) soundFx.click(true);
               }}
               className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-200 hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
-              title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-              aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+              title={soundEnabled ? L(lang, 'Mute sound effects', 'قطع صدای بازی') : L(lang, 'Enable sound effects', 'وصل صدای بازی')}
+              aria-label={soundEnabled ? L(lang, 'Mute sound effects', 'قطع صدای بازی') : L(lang, 'Enable sound effects', 'وصل صدای بازی')}
             >
               {soundEnabled ? (
                 <Volume2 className="w-4 h-4 text-[#f0e5cf]" />
@@ -1382,6 +1442,8 @@ export default function App() {
                 <VolumeX className="w-4 h-4 text-slate-400" />
               )}
             </button>
+
+            <LanguageTogglePill soundEnabled={soundEnabled} className="mx-0.5" />
 
             <span aria-hidden="true" className="w-px h-4 bg-white/15 mx-0.5" />
 
@@ -1394,7 +1456,7 @@ export default function App() {
               className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span className="hidden sm:inline">Customize</span>
+              <span className="hidden sm:inline">{L(lang, 'Customize', 'شخصی‌سازی')}</span>
             </button>
 
             <button
@@ -1406,7 +1468,7 @@ export default function App() {
               className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <History className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span className="hidden sm:inline">History</span>
+              <span className="hidden sm:inline">{L(lang, 'History', 'تاس‌های قبلی')}</span>
             </button>
 
             <button
@@ -1416,20 +1478,20 @@ export default function App() {
                 setIsA2ABridgeOpen(true);
               }}
               className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-[#f5e3be] hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Ask Ikol Co-DM"
+              title={L(lang, 'Ask Ikol Co-DM', 'همراه هوش مصنوعی (ایکول)')}
             >
               <Feather className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span className="hidden sm:inline">Ikol</span>
+              <span className="hidden sm:inline">{L(lang, 'Ikol', 'ایکول')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => switchWorkspaceMode('table')}
               className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Open Tabletop Canvas & Voice Party"
+              title={L(lang, 'Open Tabletop Canvas & Voice Party', 'تخته بازی و چت صوتی گروه')}
             >
               <LayoutGrid className="w-3.5 h-3.5 text-[#dfc088]" />
-              <span>Canvas</span>
+              <span>{L(lang, 'Canvas', 'تخته بازی')}</span>
             </button>
           </nav>
         )}
@@ -1442,6 +1504,7 @@ export default function App() {
           soundEnabled={soundEnabled}
           latestDiceRoll={currentRoll}
           onOpenDiceMode={() => switchWorkspaceMode('dice')}
+          onTableRollReceived={handleTableRollReceived}
           onCanvasContextChange={setCanvasContext}
           pendingIkolPin={pendingIkolPin}
           onConsumePendingIkolPin={handleConsumePendingIkolPin}
@@ -1477,7 +1540,7 @@ export default function App() {
               className="interactive-card relative z-30 mb-3 max-w-lg w-full liquid-glass-pill border border-[#dfc088]/45 rounded-full px-4 py-1.5 flex items-center justify-between gap-3 text-xs"
             >
               <span dir="auto" className="truncate text-[#f5e3be] font-sans">
-                Ikol awaits roll · {pausedEquolTask.promptText}
+                {L(lang, 'Ikol awaits roll', 'ایکول منتظر تاسته')} · {pausedEquolTask.promptText}
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
@@ -1485,13 +1548,13 @@ export default function App() {
                   className="px-2.5 py-1 rounded-full bg-[#c9a461]/25 hover:bg-[#c9a461]/40 text-[#f6e2b7] font-medium transition-colors cursor-pointer whitespace-nowrap"
                 >
                   {currentRoll && currentRoll.timestamp >= new Date(pausedEquolTask.createdAt).getTime()
-                    ? 'Resume Ikol'
-                    : 'Ask Ikol'}
+                    ? L(lang, 'Resume Ikol', 'ادامه با ایکول')
+                    : L(lang, 'Ask Ikol', 'از ایکول بپرس')}
                 </button>
                 <button
                   onClick={() => setPausedEquolTask(null)}
                   className="p-1 rounded-full text-slate-400 hover:text-white cursor-pointer"
-                  aria-label="Dismiss Ikol prompt"
+                  aria-label={L(lang, 'Dismiss Ikol prompt', 'بستن پیام ایکول')}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1508,10 +1571,11 @@ export default function App() {
               soundFx.click(soundEnabled);
               setIsCheckMenuOpen((o) => !o);
             }}
+            dir={isFa ? 'rtl' : 'ltr'}
             className="group flex items-center gap-1.5 px-3 py-0.5 font-serif text-2xl sm:text-[28px] font-medium tracking-wide text-[#f4efe6] hover:text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.92)] cursor-pointer whitespace-nowrap transition-colors"
-            title="Choose skill check"
+            title={L(lang, 'Choose skill check', 'انتخاب نوع چک')}
           >
-            <span>{activeCheckDisplayLabel}</span>
+            <span>{translateCheckLabel(activeCheckDisplayLabel, lang)}</span>
             <ChevronDown className="w-4 h-4 text-[#dfc088]/55 opacity-0 group-hover:opacity-100 transition-opacity" />
           </button>
 
@@ -1523,7 +1587,8 @@ export default function App() {
                 exit={{ opacity: 0, y: -4, scale: 0.96 }}
                 transition={{ duration: 0.14 }}
                 onClick={(e) => e.stopPropagation()}
-                className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-44 liquid-glass-dock border border-white/18 rounded-2xl p-1.5 z-50"
+                dir={isFa ? 'rtl' : 'ltr'}
+                className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-48 liquid-glass-dock border border-white/18 rounded-2xl p-1.5 z-50"
               >
                 {CHECK_PRESETS.map((label, idx) => (
                   <button
@@ -1535,13 +1600,14 @@ export default function App() {
                       setIsCheckMenuOpen(false);
                     }}
                     className={cn(
-                      'w-full text-left px-3 py-1.5 rounded-xl font-serif text-base transition-colors cursor-pointer',
+                      'w-full px-3 py-1.5 rounded-xl font-serif text-base transition-colors cursor-pointer',
+                      isFa ? 'text-right' : 'text-left',
                       !customCheckLabel && idx === checkIndex
                         ? 'bg-white/14 text-[#f5e3be] font-semibold'
                         : 'text-slate-300 hover:bg-white/8 hover:text-white'
                     )}
                   >
-                    {label}
+                    {translateCheckLabel(label, lang)}
                   </button>
                 ))}
               </motion.div>
@@ -1564,12 +1630,12 @@ export default function App() {
                 className="result-card interactive-card relative z-50 w-full flex flex-col items-center cursor-default"
               >
                 <BG3CartoucheShell accentState={cartoucheAccentState}>
-                  <div className="flex flex-col items-center text-center">
+                  <div dir={isFa ? 'rtl' : 'ltr'} className="flex flex-col items-center text-center">
                     {/* Top Dome: DC / Outcome */}
                     {currentRoll.dcTarget != null ? (
                       <>
                         <span className="font-serif text-xs tracking-[0.2em] uppercase text-[#e6dfd1]/85">
-                          Difficulty Class · {currentRoll.dcTarget}
+                          {L(lang, `Difficulty Class · ${currentRoll.dcTarget}`, `درجه سختی · ${currentRoll.dcTarget}`)}
                         </span>
                         <div className="mt-1 flex items-center justify-center gap-2">
                           {currentRoll.dcPassed ? (
@@ -1588,12 +1654,12 @@ export default function App() {
                             )}
                           >
                             {currentRoll.isCriticalSuccess
-                              ? 'Critical Success'
+                              ? L(lang, 'Critical Success', 'شاهکار! ۲۰ طلایی')
                               : currentRoll.isCriticalFailure
-                              ? 'Critical Failure'
+                              ? L(lang, 'Critical Failure', 'ای وای! ۱ بدشانس')
                               : currentRoll.dcPassed
-                              ? 'Check Succeeded'
-                              : 'Check Failed'}
+                              ? L(lang, 'Check Succeeded', 'قبول شد!')
+                              : L(lang, 'Check Failed', 'نشد این بار!')}
                           </span>
                         </div>
                       </>
@@ -1601,13 +1667,13 @@ export default function App() {
                       <>
                         <span className="font-serif text-xs tracking-[0.2em] uppercase text-[#e6dfd1]/85">
                           {currentRoll.isCriticalSuccess
-                            ? 'Natural 20'
+                            ? L(lang, 'Natural 20', '۲۰ طبیعی!')
                             : currentRoll.isCriticalFailure
-                            ? 'Natural 1'
-                            : 'Outcome'}
+                            ? L(lang, 'Natural 1', '۱ طبیعی!')
+                            : L(lang, 'Outcome', 'نتیجه تاس')}
                         </span>
-                        <span className="mt-1 font-serif text-xl font-medium tracking-wide text-[#f4efe6]">
-                          {currentRoll.notation}
+                        <span dir="ltr" className="mt-1 font-serif text-xl font-medium tracking-wide text-[#f4efe6]">
+                          {translateRollNotation(currentRoll.notation, lang)}
                         </span>
                       </>
                     )}
@@ -1701,7 +1767,9 @@ export default function App() {
                       {currentRoll.guidanceValue !== undefined && (
                         <>
                           <span aria-hidden="true" className="text-white/30">·</span>
-                          <span className="text-amber-300">Guidance +{currentRoll.guidanceValue}</span>
+                          <span className="text-amber-300">
+                            {L(lang, `Guidance +${currentRoll.guidanceValue}`, `راهنمایی +${currentRoll.guidanceValue}`)}
+                          </span>
                         </>
                       )}
 
@@ -1709,14 +1777,14 @@ export default function App() {
                         <>
                           <span aria-hidden="true" className="text-white/30">·</span>
                           <span className="text-[#f0dfc0]">
-                            Mod {currentRoll.modifier > 0 ? `+${currentRoll.modifier}` : currentRoll.modifier}
+                            {L(lang, 'Mod', 'ضریب')} {currentRoll.modifier > 0 ? `+${currentRoll.modifier}` : currentRoll.modifier}
                           </span>
                         </>
                       )}
                     </div>
 
                     {narration && (
-                      <p className="mt-3 font-serif italic text-base text-slate-300/90 leading-snug max-w-[280px]">
+                      <p dir="auto" className="mt-3 font-serif italic text-base text-slate-300/90 leading-snug max-w-[280px]">
                         &ldquo;{narration}&rdquo;
                       </p>
                     )}
@@ -1727,13 +1795,13 @@ export default function App() {
                         onClick={() => (lastRollWasPool ? handleRoll() : handleRoll(activeDice))}
                         className="px-5 py-2 rounded-full bg-[#13101d]/55 backdrop-blur-md border border-[#b99557]/80 hover:border-[#ebd5a7] text-[#f4efe6] font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
                       >
-                        Roll Again
+                        {L(lang, 'Roll Again', 'دوباره بنداز')}
                       </button>
                       <button
                         onClick={handleClear}
                         className="px-4 py-2 rounded-full bg-white/8 backdrop-blur-md border border-white/18 hover:bg-white/14 text-slate-200 font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
                       >
-                        Clear
+                        {L(lang, 'Clear', 'پاکش کن')}
                       </button>
                     </div>
                   </div>
@@ -1752,7 +1820,7 @@ export default function App() {
                 className="w-full flex flex-col items-center"
               >
                 <BG3CartoucheShell accentState={cartoucheAccentState}>
-                  <div className="flex flex-col items-center text-center">
+                  <div dir={isFa ? 'rtl' : 'ltr'} className="flex flex-col items-center text-center">
                     {/* Top Dome: Clean BG3 Difficulty Class */}
                     <div className="interactive-card group/dc flex flex-col items-center">
                       <button
@@ -1762,21 +1830,25 @@ export default function App() {
                           setDcEnabled((prev) => !prev);
                         }}
                         className="font-serif text-[12px] tracking-[0.2em] uppercase text-[#e6dfd1]/90 hover:text-white leading-tight transition-colors cursor-pointer"
-                        title="Toggle Difficulty Class"
+                        title={L(lang, 'Toggle Difficulty Class', 'روشن/خاموش کردن درجه سختی')}
                       >
                         {dcEnabled ? (
-                          <>
-                            Difficulty
-                            <br />
-                            Class
-                          </>
+                          isFa ? (
+                            'درجه سختی'
+                          ) : (
+                            <>
+                              Difficulty
+                              <br />
+                              Class
+                            </>
+                          )
                         ) : (
-                          'Free Roll'
+                          L(lang, 'Free Roll', 'تاس آزاد')
                         )}
                       </button>
 
                       {dcEnabled ? (
-                        <div className="mt-1 flex items-center gap-2">
+                        <div dir="ltr" className="mt-1 flex items-center gap-2">
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -1784,7 +1856,7 @@ export default function App() {
                               setDcValue((d) => Math.max(2, d - 1));
                             }}
                             className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 opacity-50 group-hover/dc:opacity-100 hover:bg-white/10 hover:text-white transition-all cursor-pointer"
-                            aria-label="Decrease Difficulty Class"
+                            aria-label={L(lang, 'Decrease Difficulty Class', 'کم کردن درجه سختی')}
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
@@ -1798,14 +1870,14 @@ export default function App() {
                               setDcValue((d) => Math.min(40, d + 1));
                             }}
                             className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 opacity-50 group-hover/dc:opacity-100 hover:bg-white/10 hover:text-white transition-all cursor-pointer"
-                            aria-label="Increase Difficulty Class"
+                            aria-label={L(lang, 'Increase Difficulty Class', 'زیاد کردن درجه سختی')}
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       ) : (
                         <div className="mt-1.5 font-serif text-4xl font-semibold uppercase tracking-wide text-[#faf6ee]">
-                          {isMultiMode ? `${poolTotalCount} Dice` : activeDice}
+                          {isMultiMode ? L(lang, `${poolTotalCount} Dice`, `${poolTotalCount} تاس`) : activeDice}
                         </div>
                       )}
                     </div>
@@ -1835,15 +1907,15 @@ export default function App() {
                           <div className="flex flex-col items-center justify-center py-4 px-3">
                             <Dices className="w-11 h-11 text-[#dfc088]/75 mb-2 group-hover:scale-105 transition-transform" />
                             <p className="font-serif text-lg text-[#f4efe6]">
-                              Select dice below
+                              {L(lang, 'Select dice below', 'تاس‌ها رو از پایین بردار')}
                             </p>
                             <p className="font-sans text-xs text-slate-400 mt-0.5">
-                              Tap dice in the dock to build your pool
+                              {L(lang, 'Tap dice in the dock to build your pool', 'روی هر تاسی بزنی به دسته‌ت اضافه میشه')}
                             </p>
                           </div>
                         ) : (
                           <div className="flex flex-col items-center py-2">
-                            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 max-w-[260px] mb-2 text-sm font-mono text-[#f0dfc0] tabular-nums">
+                            <div dir="ltr" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 max-w-[260px] mb-2 text-sm font-mono text-[#f0dfc0] tabular-nums">
                               {(Object.entries(selectedPool) as [DiceType, number][])
                                 .filter(([_, count]) => count > 0)
                                 .map(([type, count]) => (
@@ -1860,14 +1932,16 @@ export default function App() {
                                       });
                                     }}
                                     className="hover:text-rose-300 transition-colors cursor-pointer"
-                                    title={`Remove one ${type}`}
+                                    title={L(lang, `Remove one ${type}`, `یه دونه ${type} رو کم کن`)}
                                   >
                                     {count}×{type}
                                   </button>
                                 ))}
                             </div>
                             <span className="font-serif text-3xl font-semibold text-[#faf6ee] tabular-nums">
-                              {poolTotalCount} {poolTotalCount === 1 ? 'Die' : 'Dice'}
+                              {isFa
+                                ? `${poolTotalCount} تاس`
+                                : `${poolTotalCount} ${poolTotalCount === 1 ? 'Die' : 'Dice'}`}
                             </span>
                           </div>
                         )
@@ -1911,14 +1985,28 @@ export default function App() {
                         <span className="font-serif text-base tracking-wide whitespace-nowrap text-[#f2ece1]">
                           {isMultiMode ? (
                             poolTotalCount > 0 ? (
+                              isFa ? (
+                                <>
+                                  بزن <span className="text-[#cfc3ad]">همه‌شو بندازه!</span>
+                                </>
+                              ) : (
+                                <>
+                                  Click <span className="text-[#cfc3ad]">to roll pool</span>
+                                </>
+                              )
+                            ) : isFa ? (
                               <>
-                                Click <span className="text-[#cfc3ad]">to roll pool</span>
+                                تاس‌ها رو <span className="text-[#cfc3ad]">از پایین بردار</span>
                               </>
                             ) : (
                               <>
                                 Choose <span className="text-[#cfc3ad]">dice below</span>
                               </>
                             )
+                          ) : isFa ? (
+                            <>
+                              روی تاس <span className="text-[#cfc3ad]">بزن تا بیفته!</span>
+                            </>
                           ) : (
                             <>
                               Click <span className="text-[#cfc3ad]">dice to roll</span>
@@ -1937,12 +2025,13 @@ export default function App() {
           <AnimatePresence>
             {isRolling && (
               <motion.div
+                dir={isFa ? 'rtl' : 'ltr'}
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
                 className="mt-2 font-serif text-lg tracking-wider text-[#f4efe6] drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] pointer-events-none"
               >
-                Rolling…
+                {L(lang, 'Rolling…', 'داره می‌چرخه...')}
               </motion.div>
             )}
           </AnimatePresence>
@@ -1978,7 +2067,7 @@ export default function App() {
                 setModifier((m) => m - 1);
               }}
               className="w-6 h-5 rounded-lg bg-white/8 hover:bg-white/18 flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
-              aria-label="Decrease Modifier"
+              aria-label={L(lang, 'Decrease Modifier', 'کم کردن ضریب')}
             >
               <Minus className="w-3 h-3" />
             </button>
@@ -1988,7 +2077,7 @@ export default function App() {
                 setModifier((m) => m + 1);
               }}
               className="w-6 h-5 rounded-lg bg-white/8 hover:bg-white/18 flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
-              aria-label="Increase Modifier"
+              aria-label={L(lang, 'Increase Modifier', 'زیاد کردن ضریب')}
             >
               <Plus className="w-3 h-3" />
             </button>
@@ -2011,19 +2100,19 @@ export default function App() {
           )}
           title={
             isMultiMode
-              ? 'Advantage/Disadvantage applies to single-die rolls'
-              : 'Cycle Advantage / Disadvantage'
+              ? L(lang, 'Advantage/Disadvantage applies to single-die rolls', 'برتری و ضعف فقط برای تک‌تاس کار می‌کنه')
+              : L(lang, 'Cycle Advantage / Disadvantage', 'تغییر حالت برتری / ضعف')
           }
         >
           <SigilFate mode={isMultiMode ? 'none' : advantageMode} className="w-4 h-4" />
           <span className="font-sans text-[10px] font-medium leading-none">
             {isMultiMode
-              ? 'Fate'
+              ? L(lang, 'Fate', 'شانس')
               : advantageMode === 'advantage'
-              ? 'Adv'
+              ? L(lang, 'Adv', 'برتری')
               : advantageMode === 'disadvantage'
-              ? 'Dis'
-              : 'Fate'}
+              ? L(lang, 'Dis', 'ضعف')
+              : L(lang, 'Fate', 'شانس')}
           </span>
         </button>
 
@@ -2039,11 +2128,11 @@ export default function App() {
               ? 'bg-amber-500/16 border-amber-400/55 text-amber-200'
               : 'bg-white/[0.03] border-white/8 text-slate-300 hover:bg-white/10 hover:text-white'
           )}
-          title="Toggle +1d4 Guidance"
+          title={L(lang, 'Toggle +1d4 Guidance', 'اضافه کردن +1d4 راهنمایی')}
         >
           <SigilGuidance active={isGuidanceActive} className="w-4 h-4" />
           <span className="font-sans text-[10px] font-medium leading-none tabular-nums">
-            {isGuidanceActive ? '+1d4' : 'Guide'}
+            {isGuidanceActive ? '+1d4' : L(lang, 'Guide', 'راهنما')}
           </span>
         </button>
 
@@ -2064,11 +2153,11 @@ export default function App() {
                 ? 'bg-indigo-500/18 border-indigo-400/55 text-indigo-200'
                 : 'bg-white/[0.03] border-white/8 text-slate-300 hover:bg-white/10 hover:text-white'
             )}
-            title="Toggle Multi-Dice Pool"
+            title={L(lang, 'Toggle Multi-Dice Pool', 'پرتاب چند تاس با هم')}
           >
             <SigilPool active={isMultiMode} className="w-4 h-4" />
             <span className="font-sans text-[10px] font-medium leading-none tabular-nums">
-              {isMultiMode ? `${poolTotalCount} Dice` : 'Pool'}
+              {isMultiMode ? L(lang, `${poolTotalCount} Dice`, `${poolTotalCount} تاس`) : L(lang, 'Pool', 'چندتایی')}
             </span>
           </button>
           {isMultiMode && poolTotalCount > 0 && (
@@ -2079,8 +2168,8 @@ export default function App() {
                 setSelectedPool({});
               }}
               className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#120e1b] border border-rose-400/60 text-rose-300 flex items-center justify-center text-[10px] cursor-pointer"
-              title="Clear pool"
-              aria-label="Clear pool"
+              title={L(lang, 'Clear pool', 'خالی کردن تاس‌ها')}
+              aria-label={L(lang, 'Clear pool', 'خالی کردن تاس‌ها')}
             >
               ×
             </button>
@@ -2094,11 +2183,11 @@ export default function App() {
             setIsSettingsOpen(true);
           }}
           className="w-full rounded-2xl py-2 px-1 flex flex-col items-center gap-1 bg-white/[0.03] border border-white/8 hover:bg-white/10 text-slate-300 hover:text-white transition-all cursor-pointer"
-          title={`Dice Finish: ${selectedMaterialObj.name}`}
+          title={`${L(lang, 'Dice Finish', 'جنس تاس')}: ${translateMaterialName(selectedMaterialObj.id, selectedMaterialObj.name, lang)}`}
         >
           <DiceIcon type={activeDice} material={material} className="w-4 h-4" />
           <span className="font-sans text-[10px] font-medium leading-none truncate max-w-[58px]">
-            Finish
+            {L(lang, 'Finish', 'جنس تاس')}
           </span>
         </button>
       </aside>
@@ -2117,12 +2206,12 @@ export default function App() {
                   setModifier((m) => m - 1);
                 }}
                 className="w-5 h-5 rounded-full flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
-                aria-label="Decrease Modifier"
+                aria-label={L(lang, 'Decrease Modifier', 'کم کردن ضریب')}
               >
                 <Minus className="w-3 h-3" />
               </button>
               <span className="font-mono text-[11px] font-semibold text-[#faf6ee] tabular-nums px-0.5">
-                Mod {modifier >= 0 ? `+${modifier}` : modifier}
+                {L(lang, 'Mod', 'ضریب')} {modifier >= 0 ? `+${modifier}` : modifier}
               </span>
               <button
                 onClick={() => {
@@ -2130,7 +2219,7 @@ export default function App() {
                   setModifier((m) => m + 1);
                 }}
                 className="w-5 h-5 rounded-full flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
-                aria-label="Increase Modifier"
+                aria-label={L(lang, 'Increase Modifier', 'زیاد کردن ضریب')}
               >
                 <Plus className="w-3 h-3" />
               </button>
@@ -2151,19 +2240,19 @@ export default function App() {
               )}
               title={
                 isMultiMode
-                  ? 'Advantage/Disadvantage applies to single-die rolls'
-                  : 'Cycle Advantage / Disadvantage'
+                  ? L(lang, 'Advantage/Disadvantage applies to single-die rolls', 'برتری و ضعف فقط برای تک‌تاس کار می‌کنه')
+                  : L(lang, 'Cycle Advantage / Disadvantage', 'تغییر حالت برتری / ضعف')
               }
             >
               <SigilFate mode={isMultiMode ? 'none' : advantageMode} className="w-3.5 h-3.5" />
               <span>
                 {isMultiMode
-                  ? 'Fate'
+                  ? L(lang, 'Fate', 'شانس')
                   : advantageMode === 'advantage'
-                  ? 'Adv'
+                  ? L(lang, 'Adv', 'برتری')
                   : advantageMode === 'disadvantage'
-                  ? 'Dis'
-                  : 'Fate'}
+                  ? L(lang, 'Dis', 'ضعف')
+                  : L(lang, 'Fate', 'شانس')}
               </span>
             </button>
 
@@ -2200,7 +2289,7 @@ export default function App() {
               )}
             >
               <SigilPool active={isMultiMode} className="w-3.5 h-3.5" />
-              <span>{isMultiMode ? `${poolTotalCount} Dice` : 'Pool'}</span>
+              <span>{isMultiMode ? L(lang, `${poolTotalCount} Dice`, `${poolTotalCount} تاس`) : L(lang, 'Pool', 'چندتایی')}</span>
             </button>
 
             <button
@@ -2211,16 +2300,16 @@ export default function App() {
               className="h-8 px-3 rounded-full liquid-glass-pill border border-white/15 text-[11px] font-sans font-medium text-slate-200 flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
             >
               <DiceIcon type={activeDice} material={material} className="w-3.5 h-3.5" />
-              <span>Finish</span>
+              <span>{L(lang, 'Finish', 'جنس تاس')}</span>
             </button>
           </div>
 
           {/* BG3 Tapered Hairline & Total Bonus Readout */}
           <div className="w-full max-w-sm flex flex-col items-center gap-1">
             <div className="w-full h-px bg-gradient-to-r from-transparent via-[#c7a362]/50 to-transparent" />
-            <div className="flex items-center gap-2.5 text-sm font-serif text-[#e8dfd0] drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
-              <span>{isMultiMode ? 'Active Pool' : 'Total Bonus'}</span>
-              <span className="font-mono text-xs font-semibold text-[#faf6ee] tabular-nums">
+            <div dir={isFa ? 'rtl' : 'ltr'} className="flex items-center gap-2.5 text-sm font-serif text-[#e8dfd0] drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
+              <span>{isMultiMode ? L(lang, 'Active Pool', 'دسته فعلی') : L(lang, 'Total Bonus', 'ضریب کل')}</span>
+              <span dir="ltr" className="font-mono text-xs font-semibold text-[#faf6ee] tabular-nums">
                 {totalBonusDisplay}
               </span>
               <span aria-hidden="true" className="text-[#c7a362]/55">·</span>
@@ -2231,7 +2320,7 @@ export default function App() {
                 }}
                 className="font-sans text-xs text-slate-300 hover:text-white cursor-pointer transition-colors"
               >
-                {dcEnabled ? `DC ${dcValue}` : 'No DC'}
+                {dcEnabled ? L(lang, `DC ${dcValue}`, `درجه سختی ${dcValue}`) : L(lang, 'No DC', 'بدون درجه سختی')}
               </button>
             </div>
           </div>
@@ -2268,7 +2357,7 @@ export default function App() {
                       ? 'bg-white/16 border border-white/20 backdrop-blur-sm text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.32)]'
                       : 'text-slate-300 hover:text-white hover:bg-white/10 border border-transparent'
                   )}
-                  title={isMultiMode ? `Add ${dice} to pool` : `Roll ${dice}`}
+                  title={isMultiMode ? L(lang, `Add ${dice} to pool`, `اضافه کردن ${dice}`) : L(lang, `Roll ${dice}`, `پرتاب ${dice}`)}
                 >
                   <DiceIcon
                     type={dice}
@@ -2294,7 +2383,7 @@ export default function App() {
                   onClick={() => handleRoll()}
                   className="h-9 px-4 rounded-full bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-sans text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  Roll Pool
+                  {L(lang, 'Roll Pool', 'همه‌شو بنداز')}
                 </button>
               </>
             )}
@@ -2318,6 +2407,7 @@ export default function App() {
               className="fixed inset-0 z-40 bg-black/65 backdrop-blur-sm"
             />
             <motion.aside
+              dir={isFa ? 'rtl' : 'ltr'}
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
@@ -2327,22 +2417,22 @@ export default function App() {
             >
               <div className="px-6 py-5 border-b border-white/10 flex justify-between items-center">
                 <h2 className="font-serif text-2xl font-semibold text-[#f4efe6]">
-                  Roll History
+                  {L(lang, 'Roll History', 'تاریخچه تاس‌ها')}
                 </h2>
                 <div className="flex items-center gap-1">
                   <button
                     onClick={clearHistory}
                     className="p-2 text-slate-400 hover:text-rose-300 rounded-full hover:bg-white/8 transition-colors cursor-pointer"
-                    title="Clear history"
-                    aria-label="Clear history"
+                    title={L(lang, 'Clear history', 'پاک کردن تاریخچه')}
+                    aria-label={L(lang, 'Clear history', 'پاک کردن تاریخچه')}
                   >
                     <RotateCcw className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => setIsHistoryOpen(false)}
                     className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-white/8 transition-colors cursor-pointer"
-                    title="Close"
-                    aria-label="Close history"
+                    title={L(lang, 'Close', 'بستن')}
+                    aria-label={L(lang, 'Close history', 'بستن تاریخچه')}
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -2352,15 +2442,15 @@ export default function App() {
               <div className="flex-1 overflow-y-auto px-6 py-4 divide-y divide-white/8 hide-scrollbar">
                 {history.length === 0 ? (
                   <p className="text-slate-400 text-center font-serif italic text-base mt-12">
-                    No rolls recorded yet.
+                    {L(lang, 'No rolls recorded yet.', 'هنوز تاسی نینداختی!')}
                   </p>
                 ) : (
                   history.map((roll) => (
                     <div key={roll.id} className="py-4 first:pt-1">
                       <div className="flex items-center justify-between text-xs text-slate-400 gap-2">
                         <span className="font-sans font-medium text-slate-300 truncate">
-                          {roll.checkLabel ? `${roll.checkLabel} · ` : ''}
-                          {roll.notation}
+                          {roll.checkLabel ? `${translateCheckLabel(roll.checkLabel, lang)} · ` : ''}
+                          {translateRollNotation(roll.notation, lang)}
                         </span>
                         <span className="font-mono tabular-nums shrink-0">
                           {new Date(roll.timestamp).toLocaleTimeString([], {
@@ -2385,7 +2475,7 @@ export default function App() {
                         </span>
 
                         <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-slate-400">
-                          <span>[{roll.rolls.join(', ')}]</span>
+                          <span dir="ltr">[{roll.rolls.join(', ')}]</span>
                           {roll.guidanceValue !== undefined && (
                             <span className="text-amber-300">+{roll.guidanceValue}</span>
                           )}
@@ -2396,7 +2486,9 @@ export default function App() {
                                 roll.dcPassed ? 'text-emerald-300' : 'text-rose-300'
                               )}
                             >
-                              {roll.dcPassed ? `Pass (DC ${roll.dcTarget})` : `Fail (DC ${roll.dcTarget})`}
+                              {roll.dcPassed
+                                ? L(lang, `Pass (DC ${roll.dcTarget})`, `قبول شد (DC ${roll.dcTarget})`)
+                                : L(lang, `Fail (DC ${roll.dcTarget})`, `نشد (DC ${roll.dcTarget})`)}
                             </span>
                           )}
                         </div>
@@ -2425,6 +2517,7 @@ export default function App() {
               className="fixed inset-0 z-40 bg-black/65 backdrop-blur-sm"
             />
             <motion.aside
+              dir={isFa ? 'rtl' : 'ltr'}
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
@@ -2434,12 +2527,12 @@ export default function App() {
             >
               <div className="px-6 py-5 border-b border-white/10 flex justify-between items-center">
                 <h2 className="font-serif text-2xl font-semibold text-[#f4efe6]">
-                  Customize Table
+                  {L(lang, 'Customize Table', 'چیدمان و ظاهر میز')}
                 </h2>
                 <button
                   onClick={() => setIsSettingsOpen(false)}
                   className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-white/8 transition-colors cursor-pointer"
-                  aria-label="Close settings"
+                  aria-label={L(lang, 'Close settings', 'بستن تنظیمات')}
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -2454,7 +2547,7 @@ export default function App() {
                   <div className="flex items-center gap-2">
                     <Palette className="w-4 h-4 text-[#dfc088]" />
                     <h3 className="font-serif text-lg font-semibold text-[#f4efe6]">
-                      Dice Material
+                      {L(lang, 'Dice Material', 'جنس و رنگ تاس‌ها')}
                     </h3>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -2466,14 +2559,17 @@ export default function App() {
                           setMaterial(mat.id);
                         }}
                         className={cn(
-                          'flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all duration-150 cursor-pointer',
+                          'flex items-center gap-2.5 px-3 py-2.5 rounded-xl border transition-all duration-150 cursor-pointer',
+                          isFa ? 'text-right' : 'text-left',
                           material === mat.id
                             ? 'bg-white/12 border-[#dfc088]/70 text-white'
                             : 'bg-black/30 border-white/8 text-slate-300 hover:border-white/25'
                         )}
                       >
                         <div className={cn('w-4 h-4 rounded-full shrink-0 border border-white/25', mat.color)} />
-                        <span className="text-xs font-sans font-medium truncate">{mat.name}</span>
+                        <span className="text-xs font-sans font-medium truncate">
+                          {translateMaterialName(mat.id, mat.name, lang)}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -2484,14 +2580,16 @@ export default function App() {
                   <div className="flex items-center gap-2">
                     <ImageIcon className="w-4 h-4 text-[#dfc088]" />
                     <h3 className="font-serif text-lg font-semibold text-[#f4efe6]">
-                      Environment
+                      {L(lang, 'Environment', 'فضا و پس‌زمینه')}
                     </h3>
                   </div>
 
                   {/* Opacity */}
                   <div className="space-y-2">
                     <div className="flex justify-between items-center text-xs">
-                      <span className="font-sans text-slate-300">Backdrop Opacity</span>
+                      <span className="font-sans text-slate-300">
+                        {L(lang, 'Backdrop Opacity', 'شفافیت عکس پس‌زمینه')}
+                      </span>
                       <span className="font-mono text-[#dfc088] tabular-nums">{Math.round(bgOpacity * 100)}%</span>
                     </div>
                     <input
@@ -2512,7 +2610,7 @@ export default function App() {
                   {/* Atmospheric Tint */}
                   <div className="space-y-2">
                     <span className="text-xs font-sans text-slate-300 block">
-                      Backdrop Tint
+                      {L(lang, 'Backdrop Tint', 'تم رنگی فضا')}
                     </span>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {BACKGROUND_TINTS.map((tint) => (
@@ -2531,7 +2629,7 @@ export default function App() {
                           )}
                         >
                           <div className={cn('w-3 h-3 rounded-full border border-white/25 shrink-0', tint.bgClass)} />
-                          <span className="truncate">{tint.name}</span>
+                          <span className="truncate">{translateTintName(tint.id, tint.name, lang)}</span>
                         </button>
                       ))}
                     </div>
@@ -2540,12 +2638,16 @@ export default function App() {
                   {/* Custom Backdrops */}
                   <div className="space-y-2.5">
                     <span className="text-xs font-sans text-slate-300 block">
-                      Custom Backdrops
+                      {L(lang, 'Custom Backdrops', 'پس‌زمینه دلخواه خودت')}
                     </span>
                     <label className="flex flex-col items-center justify-center border border-dashed border-white/20 hover:border-[#dfc088]/70 rounded-xl p-4 cursor-pointer bg-black/20 hover:bg-black/35 transition-all">
                       <Upload className="w-4 h-4 text-[#dfc088] mb-1" />
-                      <span className="text-xs text-slate-200 font-sans font-medium">Upload Image or GIF</span>
-                      <span className="text-[11px] text-slate-400 mt-0.5">PNG, JPG, GIF supported</span>
+                      <span className="text-xs text-slate-200 font-sans font-medium">
+                        {L(lang, 'Upload Image or GIF', 'یه عکس یا گیف بفرست')}
+                      </span>
+                      <span className="text-[11px] text-slate-400 mt-0.5">
+                        {L(lang, 'PNG, JPG, GIF supported', 'فرمت‌های PNG، JPG و GIF')}
+                      </span>
                       <input type="file" accept="image/*" onChange={handleBgUpload} className="hidden" />
                     </label>
                     {uploadNotice && (
@@ -2584,8 +2686,8 @@ export default function App() {
                             <button
                               onClick={(e) => handleDeleteCustomBg(bg.id, e)}
                               className="absolute top-1 right-1 z-20 p-1 bg-black/80 hover:bg-rose-600 text-slate-300 hover:text-white rounded-md transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 cursor-pointer"
-                              title="Delete Backdrop"
-                              aria-label={`Delete ${bg.name} backdrop`}
+                              title={L(lang, 'Delete Backdrop', 'حذف پس‌زمینه')}
+                              aria-label={L(lang, `Delete ${bg.name} backdrop`, `حذف پس‌زمینه ${bg.name}`)}
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -2598,7 +2700,7 @@ export default function App() {
                   {/* Preset Environments */}
                   <div className="space-y-2.5">
                     <span className="text-xs font-sans text-slate-300 block">
-                      Preset Environments
+                      {L(lang, 'Preset Environments', 'محیط‌های آماده')}
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {BACKGROUNDS.map((bg) => (
@@ -2622,7 +2724,7 @@ export default function App() {
                           />
                           <div className="absolute inset-0 bg-black/45 group-hover:bg-black/30 transition-colors" />
                           <span className="relative z-10 px-2 font-sans text-xs text-slate-100 font-medium truncate">
-                            {bg.name}
+                            {translateBackgroundName(bg.id, bg.name, lang)}
                           </span>
                         </button>
                       ))}
@@ -2636,10 +2738,10 @@ export default function App() {
                     <Feather className="w-4 h-4 text-[#dfc088] shrink-0" />
                     <div>
                       <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
-                        Ikol (ایکول)
+                        {L(lang, 'Ikol (ایکول)', 'ایکول — دستیار هوش مصنوعی')}
                       </h3>
                       <p className="text-xs text-slate-400">
-                        D&amp;D Co-DM &amp; Storytelling Companion
+                        {L(lang, 'D&D Co-DM & Storytelling Companion', 'همراه قصه‌گویی و مدیریت بازی')}
                       </p>
                     </div>
                   </div>
@@ -2652,7 +2754,7 @@ export default function App() {
                     }}
                     className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    <span>Open</span>
+                    <span>{L(lang, 'Open', 'باز کن')}</span>
                     <ChevronRight className="w-3.5 h-3.5 text-[#dfc088]" />
                   </button>
                 </section>
@@ -2663,10 +2765,10 @@ export default function App() {
                     <Binary className="w-4 h-4 text-[#dfc088] shrink-0" />
                     <div>
                       <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
-                        Esoteric Code Sanctum
+                        {L(lang, 'Esoteric Code Sanctum', 'تالار کدهای باستانی')}
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Unlock exclusive compiler dice finishes
+                        {L(lang, 'Unlock exclusive compiler dice finishes', 'طرح‌های مخفی و باحال برای تاس')}
                       </p>
                     </div>
                   </div>
@@ -2680,7 +2782,7 @@ export default function App() {
                     className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-white/15 text-xs font-sans font-medium text-white transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     <Terminal className="w-3.5 h-3.5 text-[#dfc088]" />
-                    Open
+                    {L(lang, 'Open', 'باز کن')}
                   </button>
                 </section>
               </div>

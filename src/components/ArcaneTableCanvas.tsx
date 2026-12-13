@@ -1,7 +1,15 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
 import { createUid, PIN_CATEGORY_META } from '../table/presets';
 import { computeVisibilityPolygon, distancePointToSegment } from '../table/visionMath';
+import {
+  ATMOSPHERE_PRESETS,
+  CHARACTER_3D_BY_ID,
+  MODEL_3D_BY_ID,
+  parseTableRollMiniDice,
+  type MiniDieType,
+} from '../table/models3dCatalog';
+import { getOrRequestGlbTopDownSprite } from '../table/glbTopDownCache';
 import type {
   DrawingToolKind,
   FogBrushMode,
@@ -291,6 +299,10 @@ export default function ArcaneTableCanvas({
   const altPressedRef = useRef(false);
   const shiftPressedRef = useRef(false);
   const pingAnimRef = useRef<Konva.Animation | null>(null);
+  const diceAnimRef = useRef<Konva.Animation | null>(null);
+  const diceClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const weatherCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [diceTick, setDiceTick] = useState(0);
   const hasFittedVisibleRef = useRef(false);
   const snapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinchStateRef = useRef<{
@@ -1540,12 +1552,14 @@ export default function ArcaneTableCanvas({
     scheduleBackdropCapture();
   }, [roomState.drawings]);
 
-  // Render Dedicated Map Props / Tile Layer
+  // Render Dedicated Map Props / Tile Layer (with crisp top-down GLB sprite parity)
   useEffect(() => {
     const layers = layersRef.current;
     if (!layers) return;
+    let cancelled = false;
 
     const renderProps = () => {
+      if (cancelled) return;
       layers.props.destroyChildren();
       const canEditProps = isGmView || permissions.map || permissions.manageTokens;
 
@@ -1560,7 +1574,16 @@ export default function ArcaneTableCanvas({
           opacity: prop.hiddenFromPlayers ? prop.opacity * 0.48 : prop.opacity,
         });
 
-        const img = getCachedImage(prop.imageUrl, renderProps);
+        const catalogItem = prop.model3dId ? MODEL_3D_BY_ID[prop.model3dId] : undefined;
+        const modelUrl = prop.model3dUrl || catalogItem?.modelUrl;
+        const glbSpriteUrl = modelUrl
+          ? getOrRequestGlbTopDownSprite(modelUrl, renderProps)
+          : null;
+
+        const img =
+          (glbSpriteUrl ? getCachedImage(glbSpriteUrl, renderProps) : null) ||
+          getCachedImage(prop.imageUrl, renderProps);
+
         if (img) {
           group.add(
             new Konva.Image({
@@ -1625,6 +1648,9 @@ export default function ArcaneTableCanvas({
     };
 
     renderProps();
+    return () => {
+      cancelled = true;
+    };
   }, [
     roomState.props,
     isGmView,
@@ -1874,7 +1900,23 @@ export default function ArcaneTableCanvas({
           );
         }
 
-        const img = getCachedImage(token.imageUrl, renderTokens);
+        const catalogChar = token.model3dId ? CHARACTER_3D_BY_ID[token.model3dId] : undefined;
+        const charModelUrl = token.model3dUrl || catalogChar?.modelUrl;
+        const charSpriteUrl = charModelUrl
+          ? getOrRequestGlbTopDownSprite(charModelUrl, () => {
+              renderTokensFnRef.current();
+            })
+          : null;
+        const glbSpriteImg = charSpriteUrl
+          ? getCachedImage(charSpriteUrl, () => {
+              renderTokensFnRef.current();
+            })
+          : null;
+        const portraitImg = getCachedImage(token.imageUrl, () => {
+          renderTokensFnRef.current();
+        });
+        const img = glbSpriteImg || portraitImg;
+
         if (img) {
           const clipGroup = new Konva.Group({
             clipFunc: (ctx) => {
@@ -1916,7 +1958,11 @@ export default function ArcaneTableCanvas({
             rotation: token.rotation || 0,
           };
 
-          if (token.crop && token.crop.width > 0 && token.crop.height > 0) {
+          if (glbSpriteImg) {
+            // 3D miniature overhead PNG is pre-centered transparent 160x160 sprite
+            imgConfig.scaleX = 0.96;
+            imgConfig.scaleY = 0.96;
+          } else if (token.crop && token.crop.width > 0 && token.crop.height > 0) {
             imgConfig.crop = token.crop;
           } else {
             const side = Math.min(img.naturalWidth, img.naturalHeight);
@@ -2614,6 +2660,344 @@ export default function ArcaneTableCanvas({
     }
   }, [activePings, remoteCursors, participants, localPeerId]);
 
+  // Render Miniature Tabletop Dice Chips on 2D Overlay for Recent Rolls (synced with Arcane Dice & Party)
+  useEffect(() => {
+    const layers = layersRef.current;
+    const stage = stageRef.current;
+    const container = containerRef.current;
+    if (!layers || !stage) return;
+
+    if (diceAnimRef.current) {
+      diceAnimRef.current.stop();
+      diceAnimRef.current = null;
+    }
+    if (diceClearTimerRef.current !== null) {
+      clearTimeout(diceClearTimerRef.current);
+      diceClearTimerRef.current = null;
+    }
+
+    layers.overlay
+      .find((n: Konva.Node) => n.name() === 'mini-dice-node')
+      .forEach((n) => n.destroy());
+
+    const latestRoll = roomState.recentRolls[0];
+    if (!latestRoll) {
+      layers.overlay.batchDraw();
+      return;
+    }
+
+    const ageMs = Date.now() - latestRoll.timestamp;
+    const maxVisibleMs = 10500;
+    if (ageMs > maxVisibleMs || ageMs < -3000) {
+      layers.overlay.batchDraw();
+      return;
+    }
+
+    const specs = parseTableRollMiniDice(latestRoll);
+    if (specs.length === 0) {
+      layers.overlay.batchDraw();
+      return;
+    }
+
+    // Center mini dice cleanly inside visible stage viewport & compensate slightly so dice stay compact (~34px)
+    const cw = container?.clientWidth || 900;
+    const ch = container?.clientHeight || 600;
+    const stScale = Math.max(0.2, stage.scaleX() || 1);
+    const invScale = Math.min(1.5, Math.max(0.75, 1 / stScale));
+
+    const mapW = Math.max(400, roomState.map.width * roomState.map.scale);
+    const mapH = Math.max(300, roomState.map.height * roomState.map.scale);
+    const viewCenterX = (cw / 2 - stage.x()) / stScale;
+    const viewCenterY = (ch / 2 - stage.y()) / stScale;
+    const anchorX = Math.max(
+      roomState.map.offsetX + 80,
+      Math.min(roomState.map.offsetX + mapW - 80, viewCenterX)
+    );
+    const anchorY = Math.max(
+      roomState.map.offsetY + 70,
+      Math.min(roomState.map.offsetY + mapH - 70, viewCenterY + 28)
+    );
+
+    const cluster = new Konva.Group({
+      x: anchorX,
+      y: anchorY,
+      scaleX: invScale,
+      scaleY: invScale,
+      name: 'mini-dice-node',
+      listening: false,
+    });
+
+    const accentColor = latestRoll.senderColor || '#dfc088';
+    const badgeLabel = `${latestRoll.senderName} · ${latestRoll.notation} = ${latestRoll.total}`;
+    const badgeW = Math.min(260, Math.max(120, badgeLabel.length * 6.8 + 22));
+
+    cluster.add(
+      new Konva.Rect({
+        x: -badgeW / 2,
+        y: -44,
+        width: badgeW,
+        height: 20,
+        cornerRadius: 6,
+        fill: 'rgba(10, 9, 17, 0.9)',
+        stroke: latestRoll.isCriticalSuccess
+          ? '#34d399'
+          : latestRoll.isCriticalFailure
+          ? '#fb7185'
+          : accentColor,
+        strokeWidth: 1.2,
+      })
+    );
+    cluster.add(
+      new Konva.Text({
+        x: -badgeW / 2,
+        y: -39,
+        width: badgeW,
+        text: badgeLabel,
+        align: 'center',
+        fontFamily: 'JetBrains Mono, monospace',
+        fontSize: 10.5,
+        fontStyle: '700',
+        fill: latestRoll.isCriticalSuccess
+          ? '#a7f3d0'
+          : latestRoll.isCriticalFailure
+          ? '#fecdd3'
+          : '#f8fafc',
+      })
+    );
+
+    const sidesForDieType = (t: MiniDieType): number => {
+      if (t === 'd4') return 3;
+      if (t === 'd6') return 4;
+      if (t === 'd8' || t === 'd10' || t === 'd100') return 4;
+      if (t === 'd12') return 5;
+      return 6;
+    };
+
+    const dieGroups: { node: Konva.Group; targetX: number; delayMs: number }[] = [];
+    const spacing = 38;
+    const maxPerRow = Math.min(specs.length, 6);
+
+    specs.forEach((die, idx) => {
+      const col = idx % maxPerRow;
+      const row = Math.floor(idx / maxPerRow);
+      const countInRow = Math.min(maxPerRow, specs.length - row * maxPerRow);
+      const targetX = (col - (countInRow - 1) / 2) * spacing;
+      const targetY = row * 38;
+
+      const dGroup = new Konva.Group({
+        x: targetX,
+        y: targetY,
+        scaleX: ageMs < 650 ? 0.45 : 1,
+        scaleY: ageMs < 650 ? 0.45 : 1,
+      });
+
+      const strokeHex = die.isCriticalSuccess
+        ? '#34d399'
+        : die.isCriticalFailure
+        ? '#fb7185'
+        : accentColor;
+      const fillHex = die.isCriticalSuccess
+        ? '#064e3b'
+        : die.isCriticalFailure
+        ? '#4c0519'
+        : '#181427';
+
+      const polySides = sidesForDieType(die.dieType);
+      const polyRot = die.dieType === 'd6' ? 45 : 0;
+
+      dGroup.add(
+        new Konva.Circle({
+          x: 0,
+          y: 3,
+          radius: 14,
+          fill: 'rgba(0,0,0,0.42)',
+        })
+      );
+      dGroup.add(
+        new Konva.RegularPolygon({
+          sides: polySides,
+          radius: 15.5,
+          rotation: polyRot,
+          fill: fillHex,
+          stroke: strokeHex,
+          strokeWidth: 1.8,
+        })
+      );
+      dGroup.add(
+        new Konva.Text({
+          x: -14,
+          y: die.dieType === 'd4' ? -3 : -6,
+          width: 28,
+          text: String(die.value),
+          align: 'center',
+          fontFamily: 'JetBrains Mono, monospace',
+          fontSize: die.value >= 100 ? 10 : 12,
+          fontStyle: '800',
+          fill: '#ffffff',
+        })
+      );
+
+      cluster.add(dGroup);
+      dieGroups.push({ node: dGroup, targetX, delayMs: idx * 35 });
+    });
+
+    layers.overlay.add(cluster);
+
+    if (ageMs < 750) {
+      const startTs = performance.now();
+      const anim = new Konva.Animation(() => {
+        const elapsed = performance.now() - startTs;
+        let allDone = true;
+        for (const item of dieGroups) {
+          const t = Math.max(0, Math.min(1, (elapsed - item.delayMs) / 480));
+          if (t < 1) allDone = false;
+          const easeOut = 1 - Math.pow(1 - t, 3);
+          const bounce = Math.sin(t * Math.PI) * (1 - t) * 14;
+          const s = 0.55 + easeOut * 0.45;
+          item.node.scale({ x: s, y: s });
+          item.node.y(item.node.y() * 0 + (Math.floor(dieGroups.indexOf(item) / maxPerRow) * 38) - bounce);
+          item.node.rotation((1 - easeOut) * -28);
+        }
+        if (allDone) {
+          anim.stop();
+          diceAnimRef.current = null;
+        }
+      }, layers.overlay);
+      diceAnimRef.current = anim;
+      anim.start();
+    } else {
+      layers.overlay.batchDraw();
+    }
+
+    const remainingMs = Math.max(250, maxVisibleMs - Math.max(0, ageMs));
+    diceClearTimerRef.current = setTimeout(() => {
+      diceClearTimerRef.current = null;
+      setDiceTick((n) => n + 1);
+    }, remainingMs);
+
+    return () => {
+      if (diceAnimRef.current) {
+        diceAnimRef.current.stop();
+        diceAnimRef.current = null;
+      }
+      if (diceClearTimerRef.current !== null) {
+        clearTimeout(diceClearTimerRef.current);
+        diceClearTimerRef.current = null;
+      }
+    };
+  }, [
+    roomState.recentRolls,
+    roomState.map.width,
+    roomState.map.height,
+    roomState.map.scale,
+    roomState.map.offsetX,
+    roomState.map.offsetY,
+    diceTick,
+  ]);
+
+  // Ambient 2D Weather Particle Loop (syncs Rain, Snow, Ember, Starfield with 3D Diorama)
+  const atmospherePresetId = roomState.map.atmospherePreset || 'obsidian';
+  const atmosphereSpec = ATMOSPHERE_PRESETS[atmospherePresetId] || ATMOSPHERE_PRESETS.obsidian;
+  const weatherKind = atmosphereSpec.weatherKind;
+
+  useEffect(() => {
+    const canvas = weatherCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (!isActive || weatherKind === 'none') {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    let rafId = 0;
+    const count = weatherKind === 'stars' ? 140 : weatherKind === 'rain' ? 110 : 85;
+    const particles = Array.from({ length: count }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      speed: 0.4 + Math.random() * 0.9,
+      size: weatherKind === 'snow' ? 1.5 + Math.random() * 2.5 : 1 + Math.random() * 1.8,
+      drift: (Math.random() - 0.5) * 0.15,
+      phase: Math.random() * Math.PI * 2,
+    }));
+
+    let lastTs = performance.now();
+    const renderWeather = (now: number) => {
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+
+      const parent = canvas.parentElement;
+      const w = parent ? parent.clientWidth : 800;
+      const h = parent ? parent.clientHeight : 600;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = Math.max(1, w);
+        canvas.height = Math.max(1, h);
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      for (const p of particles) {
+        if (weatherKind === 'rain') {
+          p.y += dt * 0.95 * p.speed;
+          p.x -= dt * 0.12 * p.speed;
+          if (p.y > 1.04) {
+            p.y = -0.04;
+            p.x = Math.random() * 1.15;
+          }
+          if (p.x < -0.05) p.x += 1.1;
+          const px = p.x * canvas.width;
+          const py = p.y * canvas.height;
+          ctx.strokeStyle = 'rgba(165, 206, 255, 0.36)';
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px - 4, py + 14);
+          ctx.stroke();
+        } else if (weatherKind === 'snow') {
+          p.y += dt * 0.11 * p.speed;
+          p.x += Math.sin(now * 0.001 + p.phase) * dt * 0.03 + p.drift * dt * 0.1;
+          if (p.y > 1.03) {
+            p.y = -0.03;
+            p.x = Math.random();
+          }
+          if (p.x < 0) p.x += 1;
+          if (p.x > 1) p.x -= 1;
+          ctx.fillStyle = 'rgba(235, 244, 255, 0.58)';
+          ctx.beginPath();
+          ctx.arc(p.x * canvas.width, p.y * canvas.height, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (weatherKind === 'ember') {
+          p.y -= dt * 0.14 * p.speed;
+          p.x += Math.sin(now * 0.0015 + p.phase) * dt * 0.04;
+          if (p.y < -0.04) {
+            p.y = 1.04;
+            p.x = Math.random();
+          }
+          const alpha = 0.4 + 0.35 * Math.sin(now * 0.004 + p.phase);
+          ctx.fillStyle = `rgba(255, 130, 62, ${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p.x * canvas.width, p.y * canvas.height, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Starfield twinkle outside table
+          const twinkle = 0.32 + 0.48 * Math.abs(Math.sin(now * 0.0012 + p.phase));
+          ctx.fillStyle = `rgba(224, 234, 255, ${twinkle.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p.x * canvas.width, p.y * canvas.height, p.size * 0.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      rafId = requestAnimationFrame(renderWeather);
+    };
+
+    rafId = requestAnimationFrame(renderWeather);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [isActive, weatherKind]);
+
   const cursorClass =
     toolMode === 'pan'
       ? 'cursor-grab active:cursor-grabbing'
@@ -2621,11 +3005,37 @@ export default function ArcaneTableCanvas({
       ? 'cursor-default'
       : 'cursor-crosshair';
 
+  const customSkyUrl = roomState.map.customBackdropUrl;
+
   return (
     <div
-      ref={containerRef}
       onContextMenu={(e) => e.preventDefault()}
-      className={`w-full h-full relative overflow-hidden select-none bg-[#07060d] ${cursorClass}`}
-    />
+      style={{
+        background: customSkyUrl ? '#07060d' : atmosphereSpec.backdropCss,
+      }}
+      className={`w-full h-full relative overflow-hidden select-none ${cursorClass}`}
+    >
+      {Boolean(customSkyUrl?.trim()) && (
+        <img
+          src={customSkyUrl}
+          alt="Tabletop Backdrop"
+          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none opacity-85"
+        />
+      )}
+      {weatherKind === 'stars' && (
+        <canvas
+          ref={weatherCanvasRef}
+          className="absolute inset-0 w-full h-full pointer-events-none z-0"
+        />
+      )}
+      <div ref={containerRef} className="relative z-10 w-full h-full" />
+      {weatherKind !== 'none' && weatherKind !== 'stars' && (
+        <canvas
+          ref={weatherCanvasRef}
+          className="absolute inset-0 w-full h-full pointer-events-none z-20"
+        />
+      )}
+    </div>
   );
 }
+

@@ -250,8 +250,7 @@ service cloud.firestore {
           isValidId(peerId) &&
           exists(/databases/$(database)/documents/voiceRooms/$(roomId));
         allow list: if isVerifiedUser() &&
-          existing().roomId == roomId &&
-          existing().voiceJoined is bool;
+          existing().roomId == roomId;
         allow create: if isVerifiedUser() &&
           isValidRoomSlug(roomId) &&
           isValidId(peerId) &&
@@ -287,7 +286,6 @@ service cloud.firestore {
           (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid) &&
           exists(/databases/$(database)/documents/voiceRooms/$(roomId));
         allow list: if isVerifiedUser() &&
-          existing().roomId == roomId &&
           existing().toUid == request.auth.uid;
         allow create: if isVerifiedUser() &&
           isValidRoomSlug(roomId) &&
@@ -336,8 +334,7 @@ service cloud.firestore {
           isValidId(peerId) &&
           exists(/databases/$(database)/documents/parties/$(partyCode));
         allow list: if isVerifiedUser() &&
-          existing().code == partyCode &&
-          existing().kicked is bool;
+          existing().code == partyCode;
         allow create: if isVerifiedUser() &&
           isValidPartyCode(partyCode) &&
           isValidId(peerId) &&

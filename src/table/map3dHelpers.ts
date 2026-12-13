@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { GridType, TableFogShape, TableMapConfig, TableToken, TokenCrop } from './types';
 
 export interface NormalizedGlbPrototype {
   scene: THREE.Group;
   /** Original aspect ratios after bottom-center normalization (width=X, height=Y, depth=Z) */
   size: THREE.Vector3;
+  /** Embedded GLB animation clips if rigged/animated */
+  animations: THREE.AnimationClip[];
 }
 
 const gltfLoader = new GLTFLoader();
@@ -61,7 +64,11 @@ export function loadNormalizedGlb(url: string): Promise<NormalizedGlbPrototype> 
 
         const normBox = new THREE.Box3().setFromObject(root);
         const normSize = normBox.getSize(new THREE.Vector3());
-        resolve({ scene: root, size: normSize });
+        resolve({
+          scene: root,
+          size: normSize,
+          animations: Array.isArray(gltf.animations) ? gltf.animations : [],
+        });
       },
       undefined,
       (err) => {
@@ -76,7 +83,7 @@ export function loadNormalizedGlb(url: string): Promise<NormalizedGlbPrototype> 
 }
 
 export function cloneGlbWithMaterials(proto: THREE.Group, opacity: number): THREE.Group {
-  const clone = proto.clone(true);
+  const clone = SkeletonUtils.clone(proto) as THREE.Group;
   clone.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh && mesh.material) {

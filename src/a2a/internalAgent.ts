@@ -85,9 +85,9 @@ export function loadEquolConfig(): EquolConnectionConfig {
           rpcEndpoint: typeof parsed.rpcEndpoint === 'string' ? parsed.rpcEndpoint : '',
           authToken: typeof parsed.authToken === 'string' ? parsed.authToken : '',
           preferredLanguage:
-            parsed.preferredLanguage === 'en' || parsed.preferredLanguage === 'bilingual'
+            parsed.preferredLanguage === 'fa' || parsed.preferredLanguage === 'bilingual'
               ? parsed.preferredLanguage
-              : 'fa',
+              : 'en',
           includeTableContext: parsed.includeTableContext !== false,
           includeRecentHistory: parsed.includeRecentHistory !== false,
           useStreaming: parsed.useStreaming !== false,
@@ -104,7 +104,7 @@ export function loadEquolConfig(): EquolConnectionConfig {
     baseUrl: '',
     rpcEndpoint: '',
     authToken: '',
-    preferredLanguage: 'fa',
+    preferredLanguage: 'en',
     includeTableContext: true,
     includeRecentHistory: true,
     useStreaming: true,
@@ -756,7 +756,7 @@ export async function sendQueryToEquol(params: {
     userQuery: params.userQuery,
     domain: params.domain,
     mode: params.mode,
-    preferredLanguage: params.config.preferredLanguage || 'fa',
+    preferredLanguage: params.config.preferredLanguage || 'en',
     snapshot: params.snapshot,
     includeTableContext: params.config.includeTableContext,
     includeRecentHistory: params.config.includeRecentHistory,
@@ -787,7 +787,7 @@ export async function resumeEquolTaskWithRoll(params: {
     contextId: params.contextId,
     roll: params.roll,
     snapshot: params.snapshot,
-    preferredLanguage: params.config.preferredLanguage || 'fa',
+    preferredLanguage: params.config.preferredLanguage || 'en',
   });
 
   return dispatchWithResilientFailover({

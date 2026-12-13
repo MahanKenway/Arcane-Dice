@@ -9,7 +9,12 @@ import clericPortrait from '../assets/images/token_cleric_portrait_1797002714478
 import goblinPortrait from '../assets/images/token_goblin_portrait_1797002714990.jpg';
 import constructPortrait from '../assets/images/token_construct_portrait_1797002715684.jpg';
 import type { PinCategory, TableRoomState, TableToken, TableTokenStats5e } from './types';
-import { createDefaultCombatState, createDefaultSoundscapeState } from './validation';
+import {
+  createDefaultCombatState,
+  createDefaultSoundscapeState,
+  isGlbBinaryMagic,
+  MAX_MODEL_ASSET_BYTES,
+} from './validation';
 
 export interface StarterMapPreset {
   id: string;
@@ -484,6 +489,69 @@ export async function prepareAndUploadTableImage(
   }
 
   return { imageUrl: prepared.dataUrl, width: prepared.width, height: prepared.height, offloaded: false };
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Validates binary `glTF` (.glb) magic bytes and uploads to `/api/table/assets`,
+ * falling back cleanly to a `data:model/gltf-binary;base64,...` URI offline (up to 4 MB).
+ */
+export async function prepareAndUploadGlbModel(
+  file: File,
+  apiOrigin: string | null = null
+): Promise<{ modelUrl: string; name: string; offloaded: boolean }> {
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith('.glb') && file.type !== 'model/gltf-binary') {
+    throw new Error('Please choose a valid binary .glb 3D model file.');
+  }
+  if (file.size > MAX_MODEL_ASSET_BYTES) {
+    throw new Error('3D model file exceeds the 10 MB asset limit.');
+  }
+
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (!isGlbBinaryMagic(bytes)) {
+    throw new Error('Selected file does not have a valid binary glTF (.glb) header.');
+  }
+
+  const cleanName = file.name.replace(/\.glb$/i, '').slice(0, 32) || 'Custom 3D Model';
+
+  if (apiOrigin) {
+    try {
+      const res = await fetch(`${apiOrigin}/api/table/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'model/gltf-binary' },
+        body: bytes,
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { url?: string };
+        if (json.url) {
+          const resolvedUrl = json.url.startsWith('http') ? json.url : `${apiOrigin}${json.url}`;
+          return { modelUrl: resolvedUrl, name: cleanName, offloaded: true };
+        }
+      }
+    } catch {
+      // Offline / network fallback below
+    }
+  }
+
+  if (bytes.byteLength > 4 * 1024 * 1024) {
+    throw new Error('Large (>4 MB) .glb upload requires an active room server connection.');
+  }
+
+  return {
+    modelUrl: `data:model/gltf-binary;base64,${uint8ToBase64(bytes)}`,
+    name: cleanName,
+    offloaded: false,
+  };
 }
 
 export function createUid(prefix: string): string {

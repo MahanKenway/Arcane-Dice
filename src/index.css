@@ -14,7 +14,9 @@
   }
 
   [dir="rtl"],
-  [lang="fa"] {
+  [dir="rtl"] *,
+  [lang="fa"],
+  [lang="fa"] * {
     letter-spacing: 0 !important;
   }
 }
