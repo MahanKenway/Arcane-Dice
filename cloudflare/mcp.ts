@@ -142,6 +142,10 @@ async function createSession(env: McpEnv): Promise<McpSession> {
   if (!env.ARCANE_MCP_SESSION) throw new Error('ARCANE_MCP_SESSION Durable Object binding is not configured');
   const id = crypto.randomUUID();
   const stub = env.ARCANE_MCP_SESSION.get(env.ARCANE_MCP_SESSION.idFromName(id));
+  // Actors wait for an explicit name before dispatching onRequest(). Without
+  // this call the first request can time out in production even though the DO
+  // binding and migration are configured correctly.
+  await stub.setName(id);
   const response = await stub.fetch('https://mcp-session/session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -190,6 +194,7 @@ async function requireSession(request: Request, env: McpEnv): Promise<McpSession
   const id = request.headers.get('Mcp-Session-Id');
   if (!id || !env.ARCANE_MCP_SESSION) return null;
   const stub = env.ARCANE_MCP_SESSION.get(env.ARCANE_MCP_SESSION.idFromName(id));
+  await stub.setName(id);
   const response = await stub.fetch('https://mcp-session/session', { method: 'GET' });
   if (!response.ok) return null;
   const meta = await response.json() as { id: string; createdAt: string; lastSeenAt: string };
