@@ -6,18 +6,19 @@ import type {
 } from '../src/a2a/dndSchema';
 import { arcaneCommandKernel } from '../src/agent/commandKernel';
 import { setEdgeCachedSnapshot } from './ikolEdge';
+import type { ArcaneMcpSessionDO } from './mcpSession';
 
 interface McpEnv {
   MCP_SHARED_SECRET?: string;
   MCP_ENVIRONMENT?: string;
+  ARCANE_MCP_SESSION?: DurableObjectNamespace<ArcaneMcpSessionDO>;
 }
 
 interface McpSession {
   id: string;
   createdAt: string;
   lastSeenAt: string;
-  nextEventId: number;
-  events: McpEvent[];
+  stub: DurableObjectStub;
 }
 
 interface McpEvent {
@@ -32,8 +33,6 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const sessions = new Map<string, McpSession>();
-const MAX_SESSIONS = 200;
 const PROTOCOL_VERSION = '2025-03-26';
 
 const tools = [
@@ -139,31 +138,37 @@ function authOk(request: Request, env: McpEnv): boolean {
   return supplied === `Bearer ${expected}`;
 }
 
-function createSession(): McpSession {
-  if (sessions.size >= MAX_SESSIONS) {
-    const oldest = sessions.keys().next().value;
-    if (oldest) sessions.delete(oldest);
-  }
-  const now = new Date().toISOString();
-  const session = { id: crypto.randomUUID(), createdAt: now, lastSeenAt: now, nextEventId: 1, events: [] };
-  sessions.set(session.id, session);
-  return session;
+async function createSession(env: McpEnv): Promise<McpSession> {
+  if (!env.ARCANE_MCP_SESSION) throw new Error('ARCANE_MCP_SESSION Durable Object binding is not configured');
+  const id = crypto.randomUUID();
+  const stub = env.ARCANE_MCP_SESSION.get(env.ARCANE_MCP_SESSION.idFromName(id));
+  const response = await stub.fetch('https://mcp-session/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId: id }),
+  });
+  if (!response.ok) throw new Error('Unable to create MCP Durable Object session');
+  const meta = await response.json() as { id: string; createdAt: string; lastSeenAt: string };
+  return { ...meta, stub };
 }
 
-function recordEvent(session: McpSession, payload: Record<string, unknown>): McpEvent {
-  const event: McpEvent = { id: `${session.id}:${session.nextEventId++}`, payload };
-  session.events.push(event);
-  if (session.events.length > 100) session.events.shift();
-  return event;
+async function recordEvent(session: McpSession, payload: Record<string, unknown>): Promise<McpEvent> {
+  const response = await session.stub.fetch('https://mcp-session/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error('Unable to persist MCP event');
+  return await response.json() as McpEvent;
 }
 
-function eventsAfter(session: McpSession, lastEventId: string | null): McpEvent[] {
-  if (!lastEventId) return session.events;
-  const cursor = lastEventId.startsWith(`${session.id}:`)
-    ? Number(lastEventId.slice(session.id.length + 1))
-    : Number(lastEventId);
-  if (!Number.isFinite(cursor)) return session.events;
-  return session.events.filter((event) => Number(event.id.split(':').pop()) > cursor);
+async function eventsAfter(session: McpSession, lastEventId: string | null): Promise<McpEvent[]> {
+  const url = new URL('https://mcp-session/events');
+  if (lastEventId) url.searchParams.set('after', lastEventId);
+  const response = await session.stub.fetch(url, { method: 'GET' });
+  if (!response.ok) throw new Error('Unable to read MCP event log');
+  const body = await response.json() as { events?: McpEvent[] };
+  return Array.isArray(body.events) ? body.events : [];
 }
 
 function sseResponse(events: McpEvent[], sessionId: string): Response {
@@ -181,12 +186,15 @@ function sseResponse(events: McpEvent[], sessionId: string): Response {
   });
 }
 
-function requireSession(request: Request): McpSession | null {
+async function requireSession(request: Request, env: McpEnv): Promise<McpSession | null> {
   const id = request.headers.get('Mcp-Session-Id');
-  if (!id) return null;
-  const session = sessions.get(id);
-  if (session) session.lastSeenAt = new Date().toISOString();
-  return session || null;
+  if (!id || !env.ARCANE_MCP_SESSION) return null;
+  const stub = env.ARCANE_MCP_SESSION.get(env.ARCANE_MCP_SESSION.idFromName(id));
+  const response = await stub.fetch('https://mcp-session/session', { method: 'GET' });
+  if (!response.ok) return null;
+  const meta = await response.json() as { id: string; createdAt: string; lastSeenAt: string };
+  await stub.fetch('https://mcp-session/touch', { method: 'POST' });
+  return { ...meta, stub };
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -293,15 +301,15 @@ export async function handleMcpRequest(
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: headers() });
 
   if (request.method === 'GET') {
-    const session = requireSession(request);
+    const session = await requireSession(request, env);
     if (!session) return json({ error: 'Unknown or missing Mcp-Session-Id' }, 404);
-    return sseResponse(eventsAfter(session, request.headers.get('Last-Event-ID')), session.id);
+    return sseResponse(await eventsAfter(session, request.headers.get('Last-Event-ID')), session.id);
   }
 
   if (request.method === 'DELETE') {
-    const session = requireSession(request);
+    const session = await requireSession(request, env);
     if (!session) return json({ error: 'Unknown or missing Mcp-Session-Id' }, 404);
-    sessions.delete(session.id);
+    await session.stub.fetch('https://mcp-session/session', { method: 'DELETE' });
     return new Response(null, { status: 204, headers: headers() });
   }
 
@@ -321,31 +329,37 @@ export async function handleMcpRequest(
 
   if (requests.some((item) => item.method === 'initialize')) {
     if (requests.length !== 1) return json(rpcError(null, -32600, 'initialize cannot be mixed with a batch'), 400);
-    const session = createSession();
+    let session: McpSession;
+    try {
+      session = await createSession(env);
+    } catch (error) {
+      return json({ error: error instanceof Error ? error.message : 'MCP session store unavailable' }, 503);
+    }
     const response = rpcResult(requests[0].id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false }, resources: { subscribe: false }, prompts: { listChanged: false } },
         serverInfo: { name: 'arcane-dice', version: '1.0.0' },
         instructions: 'Use request_roll only to request a real player roll. Never infer or fabricate dice results.',
       });
-    recordEvent(session, response);
+    await recordEvent(session, response);
     return json(response, 200, { 'Mcp-Session-Id': session.id });
   }
 
-  const session = requireSession(request);
+  const session = await requireSession(request, env);
   if (!session) return json(rpcError(null, -32000, 'Missing or invalid Mcp-Session-Id'), 400);
 
   const responses: Record<string, unknown>[] = [];
+  const emittedEvents: McpEvent[] = [];
   for (const item of requests) {
     const response = await handleRpc(item, snapshot, session);
     if (response) {
-      recordEvent(session, response);
+      emittedEvents.push(await recordEvent(session, response));
       responses.push(response);
     }
   }
   if (responses.length === 0) return new Response(null, { status: 202, headers: headers({ 'Mcp-Session-Id': session.id }) });
 
   const acceptsSse = (request.headers.get('Accept') || '').includes('text/event-stream');
-  if (acceptsSse) return sseResponse(responses.map((payload) => ({ id: `${session.id}:${session.events.find((event) => event.payload === payload)?.id.split(':').pop() || session.nextEventId}`, payload })), session.id);
+  if (acceptsSse) return sseResponse(emittedEvents, session.id);
   return json(Array.isArray(body) ? responses : responses[0], 200, { 'Mcp-Session-Id': session.id });
 }

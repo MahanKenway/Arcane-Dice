@@ -8,6 +8,7 @@ import {
   type EdgeAiBinding,
 } from './ikolEdge';
 import { handleMcpRequest } from './mcp';
+import { ArcaneMcpSessionDO } from './mcpSession';
 import {
   generateCoturnIceServer,
   mintLiveKitAccessToken,
@@ -73,7 +74,10 @@ export interface Env {
   ARCANE_AI_SHARED_SECRET?: string;
   MCP_SHARED_SECRET?: string;
   MCP_ENVIRONMENT?: string;
+  ARCANE_MCP_SESSION: DurableObjectNamespace<ArcaneMcpSessionDO>;
 }
+
+export { ArcaneMcpSessionDO } from './mcpSession';
 
 const MAX_TOKENS_PER_ROOM = 250;
 const MAX_PROPS_PER_ROOM = 200;

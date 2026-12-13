@@ -29,6 +29,10 @@
       {
         "name": "ARCANE_PARTY_DIR",
         "class_name": "ArcanePartyDirectoryDO"
+      },
+      {
+        "name": "ARCANE_MCP_SESSION",
+        "class_name": "ArcaneMcpSessionDO"
       }
     ]
   },
@@ -53,6 +57,10 @@
         "ArcaneAssetDO",
         "ArcanePartyDirectoryDO"
       ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": ["ArcaneMcpSessionDO"]
     }
   ]
 }
