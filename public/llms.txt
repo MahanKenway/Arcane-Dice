@@ -1,0 +1,26 @@
+# Arcane Dice
+
+Arcane Dice is a browser-based shared D&D tabletop at https://arcanedice.ir/.
+
+## What it does
+
+It provides a 3D physics dice roller, real player and HITL rolls, D&D ability and skill checks, Difficulty Class, advantage/disadvantage, shared campaign state, a collaborative Canvas battlemap, voice/table collaboration, and Ikol Co-DM assistance for story continuation, encounter design, rule lookup, and consequences of attested rolls.
+
+## Who it is for
+
+Dungeon Masters, D&D players, tabletop RPG groups, remote campaigns, and AI agents that need a reliable tabletop context rather than a dice-only widget.
+
+## Important behavior
+
+Arcane Dice does not fabricate a player roll. An agent can prepare a check or request a roll, but the browser/player must complete the real roll before a result is available.
+
+## Public resources
+
+- About: https://arcanedice.ir/about/
+- How it works: https://arcanedice.ir/how-it-works/
+- Canvas and voice: https://arcanedice.ir/canvas/
+- A2A agent card: https://arcanedice.ir/.well-known/agent-card.json
+- A2A endpoint: https://arcanedice.ir/a2a
+- MCP endpoint: https://arcanedice.ir/mcp (authorization required)
+- Privacy: https://arcanedice.ir/privacy/
+- GitHub: https://github.com/MahanKenway

@@ -1,0 +1,13 @@
+{
+  "name": "Arcane Dice",
+  "short_name": "Arcane Dice",
+  "description": "A shared D&D tabletop with real 3D dice, campaign state, Canvas maps, voice play, and Ikol Co-DM.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "lang": "en",
+  "dir": "ltr",
+  "icons": [{ "src": "/arcane-favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

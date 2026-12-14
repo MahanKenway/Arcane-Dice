@@ -1,3 +1,11 @@
 User-agent: *
 Allow: /
-Sitemap: https://mahankenway.github.io/Arcane-Dice/sitemap.xml
+Disallow: /mcp
+Disallow: /a2a
+Disallow: /api/
+Disallow: /ws/
+Allow: /.well-known/agent-card.json
+Allow: /.well-known/agent.json
+
+# The agent card is intentionally linked for machine discovery, but protocol endpoints are not search pages.
+Sitemap: https://arcanedice.ir/sitemap.xml

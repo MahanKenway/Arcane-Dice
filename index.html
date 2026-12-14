@@ -3,70 +3,93 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1020" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1" />
+    <meta name="description" content="Arcane Dice is a shared D&D tabletop with 3D physics dice, real player checks, campaign state, Canvas maps, voice play, and Ikol Co-DM." />
+    <link rel="canonical" href="https://arcanedice.ir/" />
+    <link rel="alternate" hreflang="x-default" href="https://arcanedice.ir/" />
+    <link rel="alternate" hreflang="en" href="https://arcanedice.ir/" />
+    <link rel="alternate" hreflang="fa" href="https://arcanedice.ir/" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/arcane-favicon.svg" />
+    <link rel="apple-touch-icon" href="/arcane-favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Arcane Dice" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="fa_IR" />
+    <meta property="og:url" content="https://arcanedice.ir/" />
+    <meta property="og:title" content="Arcane Dice | A living D&D tabletop" />
+    <meta property="og:description" content="Roll real 3D dice, run D&D checks, share campaign state, and play with Canvas, voice, and Ikol Co-DM." />
+    <meta property="og:image" content="https://arcanedice.ir/og/arcane-dice-social.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Arcane Dice shared D&D tabletop with a glowing twenty-sided die" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Arcane Dice | A living D&D tabletop" />
+    <meta name="twitter:description" content="3D physics dice, real player rolls, shared campaign state, Canvas maps, voice play, and Ikol Co-DM." />
+    <meta name="twitter:image" content="https://arcanedice.ir/og/arcane-dice-social.png" />
+    <title>Arcane Dice | A living D&amp;D tabletop</title>
+    <script type="application/ld+json">
+    {
+      "@context":"https://schema.org",
+      "@graph":[
+        {
+          "@type":"WebSite",
+          "@id":"https://arcanedice.ir/#website",
+          "url":"https://arcanedice.ir/",
+          "name":"Arcane Dice",
+          "description":"A shared D&D tabletop for real 3D dice rolls, campaign state, maps, voice play, and AI-assisted game mastering.",
+          "inLanguage":["en","fa"],
+          "publisher":{"@id":"https://arcanedice.ir/#organization"}
+        },
+        {
+          "@type":"Organization",
+          "@id":"https://arcanedice.ir/#organization",
+          "name":"Arcane Dice",
+          "url":"https://arcanedice.ir/",
+          "logo":"https://arcanedice.ir/arcane-favicon.svg",
+          "sameAs":["https://github.com/MahanKenway"]
+        },
+        {
+          "@type":"SoftwareApplication",
+          "@id":"https://arcanedice.ir/#application",
+          "name":"Arcane Dice",
+          "url":"https://arcanedice.ir/",
+          "applicationCategory":"GameApplication",
+          "applicationSubCategory":"Tabletop role-playing game",
+          "operatingSystem":"Web browser",
+          "browserRequirements":"JavaScript and WebGL-enabled modern browser",
+          "description":"A browser-based D&D tabletop with 3D physics dice, Difficulty Class checks, advantage and disadvantage, real player rolls, shared campaign state, collaborative Canvas maps, voice/table collaboration, and Ikol Co-DM.",
+          "featureList":["3D physics dice roller","D&D ability and skill checks","Difficulty Class","Advantage and disadvantage","Real player rolls and HITL","Shared campaign state","Collaborative Canvas battlemap","Voice and table collaboration","Ikol Co-DM","A2A agent integration","MCP tools"],
+          "audience":{"@type":"Audience","audienceType":"D&D players, Dungeon Masters, tabletop RPG groups, AI agents"},
+          "offers":{"@type":"Offer","price":"0","priceCurrency":"USD","availability":"https://schema.org/InStock"},
+          "publisher":{"@id":"https://arcanedice.ir/#organization"}
+        }
+      ]
+    }
+    </script>
     <script>
-      // 1. Provide safe getter/setter for window.fetch so Chrome extensions trying to wrap window.fetch do not throw TypeError
       try {
         let _nativeFetch = window.fetch ? window.fetch.bind(window) : undefined;
-        Object.defineProperty(window, 'fetch', {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return _nativeFetch;
-          },
-          set(newFetch) {
-            _nativeFetch = newFetch;
-          }
-        });
-      } catch (e) {
-        // Non-blocking fallback
-      }
-
-      // 2. Suppress benign Vite WebSocket and third-party extension interceptor errors
+        Object.defineProperty(window, 'fetch', { configurable: true, enumerable: true, get() { return _nativeFetch; }, set(newFetch) { _nativeFetch = newFetch; } });
+      } catch (e) {}
       window.addEventListener('unhandledrejection', function(event) {
         const msg = event.reason ? (event.reason.message || event.reason.toString()) : '';
-        if (msg && (
-          msg.includes('WebSocket') ||
-          msg.includes('websocket') ||
-          msg.includes('closed without opened') ||
-          msg.includes('vite') ||
-          msg.includes('Cannot set property fetch') ||
-          msg.includes('chrome-extension')
-        )) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
+        if (msg && (msg.includes('WebSocket') || msg.includes('websocket') || msg.includes('closed without opened') || msg.includes('vite') || msg.includes('Cannot set property fetch') || msg.includes('chrome-extension'))) event.preventDefault();
       });
       window.addEventListener('error', function(event) {
-        const msg = event.message || '';
-        const src = event.filename || '';
-        if ((msg && (
-          msg.includes('WebSocket') ||
-          msg.includes('websocket') ||
-          msg.includes('closed without opened') ||
-          msg.includes('vite') ||
-          msg.includes('Cannot set property fetch') ||
-          msg.includes('chrome-extension')
-        )) || (src && src.includes('chrome-extension'))) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
+        const msg = event.message || '', src = event.filename || '';
+        if ((msg && (msg.includes('WebSocket') || msg.includes('websocket') || msg.includes('closed without opened') || msg.includes('vite') || msg.includes('Cannot set property fetch') || msg.includes('chrome-extension'))) || (src && src.includes('chrome-extension'))) { event.preventDefault(); event.stopPropagation(); }
       }, true);
     </script>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="icon" type="image/svg+xml" href="./arcane-favicon.svg" />
-    <link rel="canonical" href="https://arcanedice.ir/" />
-    <meta name="description" content="A Baldur's Gate 3 inspired dice roller with an integrated AI dungeon master mode." />
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://arcanedice.ir/" />
-    <meta property="og:title" content="Arcane Dice" />
-    <meta property="og:description" content="A Baldur's Gate 3 inspired dice roller with an integrated AI dungeon master mode." />
-    <title>Arcane Dice</title>
+
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-
