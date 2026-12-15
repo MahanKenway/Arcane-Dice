@@ -245,7 +245,12 @@ function toAction(name: string, args: Record<string, unknown>): InternalAgentAct
   return null;
 }
 
-async function handleRpc(request: JsonRpcRequest, snapshot: DndTableSnapshot | null, session: McpSession): Promise<Record<string, unknown> | null> {
+async function handleRpc(
+  request: JsonRpcRequest,
+  snapshot: DndTableSnapshot | null,
+  session: McpSession,
+  roomId?: string | null
+): Promise<Record<string, unknown> | null> {
   if (request.method === 'notifications/initialized' || request.method === 'notifications/cancelled') return null;
   if (request.method === 'ping') return rpcResult(request.id, {});
   if (request.method === 'tools/list') return rpcResult(request.id, { tools });
@@ -278,8 +283,9 @@ async function handleRpc(request: JsonRpcRequest, snapshot: DndTableSnapshot | n
 
   if (action.type === 'update_scene' && execution.stateChanged && snapshot) {
     const state = execution.structuredData.campaignState;
-    if (state && typeof state === 'object') {
-      setEdgeCachedSnapshot({
+    const effectiveRoomId = roomId || snapshot.canvasContext?.roomId;
+    if (state && typeof state === 'object' && effectiveRoomId) {
+      setEdgeCachedSnapshot(effectiveRoomId, {
         ...snapshot,
         campaignState: state as DndTableSnapshot['campaignState'],
         updatedAt: String((state as { updatedAt?: string }).updatedAt || snapshot.updatedAt),
@@ -297,7 +303,8 @@ async function handleRpc(request: JsonRpcRequest, snapshot: DndTableSnapshot | n
 export async function handleMcpRequest(
   request: Request,
   env: McpEnv,
-  snapshot: DndTableSnapshot | null
+  snapshot: DndTableSnapshot | null,
+  roomId?: string | null
 ): Promise<Response> {
   if (isProduction(env) && !authConfigured(env)) {
     return json({ error: 'MCP_SHARED_SECRET is required when MCP_ENVIRONMENT=production' }, 503);
@@ -356,7 +363,7 @@ export async function handleMcpRequest(
   const responses: Record<string, unknown>[] = [];
   const emittedEvents: McpEvent[] = [];
   for (const item of requests) {
-    const response = await handleRpc(item, snapshot, session);
+    const response = await handleRpc(item, snapshot, session, roomId);
     if (response) {
       emittedEvents.push(await recordEvent(session, response));
       responses.push(response);

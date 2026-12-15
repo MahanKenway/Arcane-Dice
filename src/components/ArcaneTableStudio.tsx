@@ -122,15 +122,22 @@ import {
   type WallSegmentKind,
 } from '../table/types';
 import {
+  createNewPersonalRoom,
+  ensureDmTokenForRoom,
   getDmTokenForRoom,
   getInitialPartyCodeFromUrl,
   getInitialRoomIdFromUrl,
+  hasExplicitRoomInUrl,
   loadLocalProfile,
   saveLocalProfile,
   useTableSync,
   type TableLocalProfile,
 } from '../table/useTableSync';
-import { normalizePartyCode, resolveEffectivePermissions } from '../table/validation';
+import {
+  normalizePartyCode,
+  resolveEffectivePermissions,
+  sanitizeSafeMediaUrl,
+} from '../table/validation';
 import { useWebRTCVoice } from '../table/useWebRTCVoice';
 import {
   AMBIENT_MOOD_PRESETS,
@@ -239,7 +246,13 @@ export default function ArcaneTableStudio({
   const initialPartyCode = useMemo(() => getInitialPartyCodeFromUrl(), []);
   const [roomId, setRoomId] = useState<string>(() => getInitialRoomIdFromUrl());
   const [roomInput, setRoomInput] = useState<string>(() => getInitialRoomIdFromUrl());
-  const [profile, setProfile] = useState<TableLocalProfile>(() => loadLocalProfile());
+  const [profile, setProfile] = useState<TableLocalProfile>(() => {
+    const loaded = loadLocalProfile();
+    if (!hasExplicitRoomInUrl() && !getInitialPartyCodeFromUrl()) {
+      return { ...loaded, role: 'gm' };
+    }
+    return loaded;
+  });
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [joinModalOpen, setJoinModalOpen] = useState<boolean>(() => {
     const code = getInitialPartyCodeFromUrl();
@@ -284,6 +297,13 @@ export default function ArcaneTableStudio({
   const [armedPreset, setArmedPreset] = useState<StarterTokenPreset>(STARTER_TOKEN_PRESETS[0]);
   const [customTokenDraft, setCustomTokenDraft] = useState<CustomTokenDraft | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [importMapUrlInput, setImportMapUrlInput] = useState<string>('');
+  const [importMapNameInput, setImportMapNameInput] = useState<string>('');
+  const [importMapBusy, setImportMapBusy] = useState<boolean>(false);
+  const [importMapFeedback, setImportMapFeedback] = useState<{
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<'tokens' | 'map' | 'comms' | 'voice'>('tokens');
@@ -421,9 +441,7 @@ export default function ArcaneTableStudio({
     onServerEnforcedRole: (serverRole) => {
       setProfile((prev) => {
         if (prev.role === serverRole) return prev;
-        const next = { ...prev, role: serverRole };
-        saveLocalProfile(next);
-        return next;
+        return { ...prev, role: serverRole };
       });
       setIsGmView(serverRole === 'gm');
     },
@@ -500,11 +518,7 @@ export default function ArcaneTableStudio({
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     if (params.get('join') === 'player' && !getDmTokenForRoom(roomId) && profile.role !== 'player') {
-      setProfile((prev) => {
-        const next = { ...prev, role: 'player' as const };
-        saveLocalProfile(next);
-        return next;
-      });
+      setProfile((prev) => ({ ...prev, role: 'player' as const }));
       setIsGmView(false);
     }
   }, [roomId, profile.role]);
@@ -765,6 +779,7 @@ export default function ArcaneTableStudio({
       : 'DM';
 
     onCanvasContextChange({
+      roomId,
       mapName: sync.roomState.map.name,
       tokenCount: sync.roomState.tokens.length,
       pinCount: sync.roomState.pins.length,
@@ -784,6 +799,7 @@ export default function ArcaneTableStudio({
     });
   }, [
     onCanvasContextChange,
+    roomId,
     sync.roomState.map.name,
     sync.roomState.tokens,
     sync.roomState.pins,
@@ -1424,6 +1440,314 @@ export default function ArcaneTableStudio({
     }
   };
 
+  const probeRemoteImageSize = (url: string): Promise<{ width: number; height: number }> =>
+    new Promise((resolve) => {
+      const fallback = {
+        width: Math.max(800, sync.roomState.map.width || 1600),
+        height: Math.max(600, sync.roomState.map.height || 1000),
+      };
+      if (typeof Image === 'undefined') {
+        resolve(fallback);
+        return;
+      }
+      let settled = false;
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve(fallback);
+      }, 4500);
+      img.onload = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (img.naturalWidth >= 32 && img.naturalHeight >= 32) {
+          resolve({
+            width: Math.min(8000, img.naturalWidth),
+            height: Math.min(8000, img.naturalHeight),
+          });
+        } else {
+          resolve(fallback);
+        }
+      };
+      img.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(fallback);
+      };
+      img.src = url;
+    });
+
+  const handleImportMapFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportMapFeedback(null);
+    setImportMapBusy(true);
+
+    try {
+      const lowerName = file.name.toLowerCase();
+      const baseName =
+        importMapNameInput.trim() ||
+        file.name.replace(/\.(dd2vtt|uvtt|json|png|jpe?g|webp|gif)$/i, '').slice(0, 60) ||
+        'Imported Battlemap';
+
+      if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(lowerName)) {
+        const processed = await prepareAndUploadTableImage(
+          file,
+          2400,
+          0.85,
+          sync.apiHttpOrigin
+        );
+        sync.updateMap({
+          id: createUid('map'),
+          name: baseName,
+          imageUrl: processed.imageUrl,
+          width: processed.width,
+          height: processed.height,
+          offsetX: 0,
+          offsetY: 0,
+          scale: 1,
+        });
+        setTimeout(() => canvasRef.current?.fitToMap(), 60);
+        setImportMapFeedback({
+          tone: 'success',
+          text: L(langRef.current, `Imported "${baseName}".`, `نقشه «${baseName}» ایمپورت شد.`),
+        });
+        return;
+      }
+
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as Record<string, any>;
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error(L(langRef.current, 'Unrecognized map file format.', 'فرمت فایل نقشه معتبر نیست.'));
+      }
+
+      // Universal VTT (.dd2vtt / .uvtt) support (Dungeondraft, Dungeon Alchemist, Inkarnate)
+      if (typeof parsed.image === 'string' && parsed.image.trim().length > 32) {
+        const rawB64 = parsed.image.trim();
+        const dataUrl = rawB64.startsWith('data:image/')
+          ? rawB64
+          : `data:image/png;base64,${rawB64}`;
+        const blobRes = await fetch(dataUrl);
+        const blob = await blobRes.blob();
+        const imgFile = new File([blob], `${baseName}.png`, {
+          type: blob.type && blob.type.startsWith('image/') ? blob.type : 'image/png',
+        });
+        const processed = await prepareAndUploadTableImage(
+          imgFile,
+          2400,
+          0.85,
+          sync.apiHttpOrigin
+        );
+
+        const ppgRaw = Number(parsed.resolution?.pixels_per_grid);
+        const colsRaw = Number(parsed.resolution?.map_size?.x);
+        const rowsRaw = Number(parsed.resolution?.map_size?.y);
+        const targetWidth =
+          Number.isFinite(colsRaw) && Number.isFinite(ppgRaw) && colsRaw > 0 && ppgRaw > 0
+            ? Math.max(200, Math.min(8000, Math.round(colsRaw * ppgRaw)))
+            : processed.width;
+        const targetHeight =
+          Number.isFinite(rowsRaw) && Number.isFinite(ppgRaw) && rowsRaw > 0 && ppgRaw > 0
+            ? Math.max(200, Math.min(8000, Math.round(rowsRaw * ppgRaw)))
+            : processed.height;
+        const nextGridPx =
+          Number.isFinite(ppgRaw) && ppgRaw >= 16
+            ? Math.max(28, Math.min(140, Math.round(ppgRaw * (targetWidth / Math.max(1, colsRaw * ppgRaw)))))
+            : sync.roomState.map.gridSizePx;
+
+        sync.updateMap({
+          id: createUid('map'),
+          name: baseName,
+          imageUrl: processed.imageUrl,
+          width: processed.width,
+          height: processed.height,
+          gridSizePx: nextGridPx,
+          offsetX: 0,
+          offsetY: 0,
+          scale: 1,
+        });
+
+        const scaleX = processed.width / Math.max(1, colsRaw || processed.width / nextGridPx);
+        const scaleY = processed.height / Math.max(1, rowsRaw || processed.height / nextGridPx);
+        let wallCount = 0;
+
+        if (Array.isArray(parsed.line_of_sight)) {
+          for (const poly of parsed.line_of_sight.slice(0, 120)) {
+            if (!Array.isArray(poly) || poly.length < 2) continue;
+            for (let i = 0; i < poly.length - 1; i++) {
+              const a = poly[i];
+              const b = poly[i + 1];
+              if (
+                a &&
+                b &&
+                Number.isFinite(Number(a.x)) &&
+                Number.isFinite(Number(a.y)) &&
+                Number.isFinite(Number(b.x)) &&
+                Number.isFinite(Number(b.y))
+              ) {
+                sync.upsertWall({
+                  id: createUid('wall'),
+                  x1: Math.round(Number(a.x) * scaleX),
+                  y1: Math.round(Number(a.y) * scaleY),
+                  x2: Math.round(Number(b.x) * scaleX),
+                  y2: Math.round(Number(b.y) * scaleY),
+                  kind: 'wall',
+                  doorOpen: false,
+                });
+                wallCount += 1;
+              }
+            }
+          }
+        }
+
+        if (Array.isArray(parsed.portals)) {
+          for (const portal of parsed.portals.slice(0, 60)) {
+            const bounds = Array.isArray(portal?.bounds) ? portal.bounds : null;
+            if (!bounds || bounds.length < 2) continue;
+            const a = bounds[0];
+            const b = bounds[1];
+            if (
+              a &&
+              b &&
+              Number.isFinite(Number(a.x)) &&
+              Number.isFinite(Number(a.y)) &&
+              Number.isFinite(Number(b.x)) &&
+              Number.isFinite(Number(b.y))
+            ) {
+              sync.upsertWall({
+                id: createUid('door'),
+                x1: Math.round(Number(a.x) * scaleX),
+                y1: Math.round(Number(a.y) * scaleY),
+                x2: Math.round(Number(b.x) * scaleX),
+                y2: Math.round(Number(b.y) * scaleY),
+                kind: 'door',
+                doorOpen: Boolean(portal.closed === false),
+              });
+              wallCount += 1;
+            }
+          }
+        }
+
+        setTimeout(() => canvasRef.current?.fitToMap(), 60);
+        setImportMapFeedback({
+          tone: 'success',
+          text: wallCount > 0
+            ? L(
+                langRef.current,
+                `Imported UVTT map "${baseName}" + ${wallCount} walls/doors.`,
+                `نقشه UVTT «${baseName}» و ${wallCount} دیوار/در ایمپورت شد.`
+              )
+            : L(langRef.current, `Imported UVTT map "${baseName}".`, `نقشه UVTT «${baseName}» ایمپورت شد.`),
+        });
+        return;
+      }
+
+      // JSON map preset or exported Arcane Table JSON
+      const candidateMap =
+        parsed.map && typeof parsed.map === 'object' ? parsed.map : parsed;
+      const safeUrl = sanitizeSafeMediaUrl(candidateMap.imageUrl || candidateMap.url);
+      if (!safeUrl && !candidateMap.name) {
+        throw new Error(
+          L(langRef.current, 'JSON file does not contain a valid map configuration.', 'فایل JSON تنظیمات معتبر نقشه ندارد.')
+        );
+      }
+      const nextWidth = Number(candidateMap.width);
+      const nextHeight = Number(candidateMap.height);
+      const nextGrid = Number(candidateMap.gridSizePx);
+      sync.updateMap({
+        id: createUid('map'),
+        name:
+          importMapNameInput.trim() ||
+          (typeof candidateMap.name === 'string' && candidateMap.name.trim()
+            ? candidateMap.name.trim().slice(0, 60)
+            : baseName),
+        imageUrl: safeUrl,
+        width: Number.isFinite(nextWidth) && nextWidth >= 100 ? Math.min(8000, Math.round(nextWidth)) : 2000,
+        height: Number.isFinite(nextHeight) && nextHeight >= 100 ? Math.min(8000, Math.round(nextHeight)) : 1400,
+        gridSizePx: Number.isFinite(nextGrid) && nextGrid >= 28 ? Math.min(140, Math.round(nextGrid)) : sync.roomState.map.gridSizePx,
+        gridType:
+          candidateMap.gridType === 'square' || candidateMap.gridType === 'hex' || candidateMap.gridType === 'none'
+            ? candidateMap.gridType
+            : sync.roomState.map.gridType,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 1,
+      });
+      setTimeout(() => canvasRef.current?.fitToMap(), 60);
+      setImportMapFeedback({
+        tone: 'success',
+        text: L(langRef.current, `Imported map "${baseName}".`, `نقشه «${baseName}» ایمپورت شد.`),
+      });
+    } catch (err) {
+      setImportMapFeedback({
+        tone: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : L(langRef.current, 'Could not import selected map file.', 'فایل نقشه ایمپورت نشد.'),
+      });
+    } finally {
+      setImportMapBusy(false);
+    }
+  };
+
+  const handleImportMapUrlSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setImportMapFeedback(null);
+    const trimmedUrl = importMapUrlInput.trim();
+    const safeUrl = sanitizeSafeMediaUrl(trimmedUrl);
+    if (!safeUrl || safeUrl.startsWith('data:') && !safeUrl.startsWith('data:image/')) {
+      setImportMapFeedback({
+        tone: 'error',
+        text: L(
+          langRef.current,
+          'Enter a valid HTTPS image URL for your battlemap.',
+          'یک لینک معتبر HTTPS یا HTTP عکس نقشه وارد کن.'
+        ),
+      });
+      return;
+    }
+
+    setImportMapBusy(true);
+    try {
+      const dims = await probeRemoteImageSize(safeUrl);
+      let inferredName = 'Imported Map';
+      try {
+        const u = new URL(safeUrl, window.location.origin);
+        const lastSeg = u.pathname.split('/').filter(Boolean).pop() || '';
+        const cleanSeg = decodeURIComponent(lastSeg).replace(/\.[^.]+$/, '').slice(0, 48);
+        if (cleanSeg) inferredName = cleanSeg;
+      } catch {
+        // Keep fallback name
+      }
+      const mapName = importMapNameInput.trim() || inferredName;
+
+      sync.updateMap({
+        id: createUid('map'),
+        name: mapName,
+        imageUrl: safeUrl,
+        width: dims.width,
+        height: dims.height,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 1,
+      });
+      setImportMapUrlInput('');
+      setImportMapNameInput('');
+      setTimeout(() => canvasRef.current?.fitToMap(), 60);
+      setImportMapFeedback({
+        tone: 'success',
+        text: L(langRef.current, `Map "${mapName}" imported.`, `نقشه «${mapName}» ایمپورت شد.`),
+      });
+    } finally {
+      setImportMapBusy(false);
+    }
+  };
+
   const handleUploadCustomTokenImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1866,9 +2190,34 @@ export default function ArcaneTableStudio({
     e.preventDefault();
     const cleaned = roomInput.trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48);
     if (!cleaned) return;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('join') !== 'player' && !getDmTokenForRoom(cleaned)) {
+        // Generate an ownership token candidate when creating/entering a room;
+        // if another host already claimed this room on the server, the server enforces 'player'.
+        ensureDmTokenForRoom(cleaned);
+      }
+    }
     setRoomId(cleaned);
     setRoomInput(cleaned);
     updateBrowserInviteUrl(cleaned);
+  };
+
+  const handleStartNewPrivateRoom = () => {
+    const freshRoom = createNewPersonalRoom();
+    setRoomId(freshRoom);
+    setRoomInput(freshRoom);
+    updateProfile({ role: 'gm' });
+    setIsGmView(true);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('room');
+      url.searchParams.delete('code');
+      url.searchParams.delete('join');
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // Ignore URL cleanup error
+    }
   };
 
   const visiblePeersCount = Math.max(1, voice.effectiveVoiceParticipants.length);
@@ -5112,6 +5461,96 @@ export default function ArcaneTableStudio({
                       )}
                     </section>
                   )}
+
+                  {/* Bottom Section: Dedicated Import Map (Image, UVTT .dd2vtt/.uvtt, JSON, or Image URL) */}
+                  <section
+                    id="import-map-section"
+                    className="space-y-2.5 pt-3.5 border-t border-white/[0.08] text-xs"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="font-serif text-[15px] font-semibold text-[#f4efe6]">
+                        {L(lang, 'Import Map', 'ایمپورت نقشه')}
+                      </h3>
+                      <span dir="ltr" className="text-[10px] font-mono text-slate-400">
+                        PNG · WebP · UVTT · URL
+                      </span>
+                    </div>
+
+                    {effectivePermissions.map ? (
+                      <div className="space-y-2">
+                        <input
+                          id={`${fieldPrefix}-import-map-name`}
+                          aria-label={L(lang, 'Imported map title (optional)', 'نام نقشه (اختیاری)')}
+                          type="text"
+                          value={importMapNameInput}
+                          onChange={(e) => setImportMapNameInput(e.target.value)}
+                          placeholder={L(lang, 'Map title (optional)', 'اسم نقشه (اختیاری)')}
+                          className="w-full bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-100 placeholder:text-slate-500"
+                        />
+
+                        <label className="flex items-center justify-center gap-2 border border-dashed border-white/25 hover:border-[#dfc088]/70 rounded-md px-3 py-2 cursor-pointer bg-white/[0.02] hover:bg-white/[0.06] text-slate-100 transition-colors">
+                          <UploadSimple weight="duotone" className="w-4 h-4 text-[#dfc088] shrink-0" />
+                          <span className="truncate font-medium">
+                            {importMapBusy
+                              ? L(lang, 'Importing map…', 'در حال ایمپورت نقشه…')
+                              : L(
+                                  lang,
+                                  'Import File (Image, .dd2vtt, .uvtt, .json)',
+                                  'ایمپورت فایل (عکس، .dd2vtt، .uvtt یا JSON)'
+                                )}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*,.dd2vtt,.uvtt,.json,application/json"
+                            disabled={importMapBusy}
+                            onChange={handleImportMapFile}
+                            className="hidden"
+                          />
+                        </label>
+
+                        <form onSubmit={handleImportMapUrlSubmit} className="flex gap-1.5">
+                          <input
+                            id={`${fieldPrefix}-import-map-url`}
+                            aria-label={L(lang, 'Battlemap image URL', 'لینک عکس نقشه')}
+                            dir="ltr"
+                            type="url"
+                            value={importMapUrlInput}
+                            onChange={(e) => setImportMapUrlInput(e.target.value)}
+                            placeholder="https://.../battlemap.webp"
+                            className="flex-1 min-w-0 bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-100 font-mono text-[11px] placeholder:text-slate-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={importMapBusy || !importMapUrlInput.trim()}
+                            className="px-3 py-1.5 rounded bg-[#dfc088]/20 hover:bg-[#dfc088]/30 border border-[#dfc088]/50 text-[#faf0d7] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors shrink-0"
+                          >
+                            {L(lang, 'Import', 'ایمپورت')}
+                          </button>
+                        </form>
+
+                        {importMapFeedback && (
+                          <p
+                            className={cn(
+                              'text-[11px] rounded px-2.5 py-1.5 border',
+                              importMapFeedback.tone === 'error'
+                                ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+                                : 'bg-emerald-950/45 border-emerald-500/35 text-emerald-200'
+                            )}
+                          >
+                            {importMapFeedback.text}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-400">
+                        {L(
+                          lang,
+                          'Only the DM (or players granted map permission) can import a battlemap.',
+                          'فقط دی‌ام (یا بازیکنی که اجازه تغییر نقشه داشته باشد) می‌تواند نقشه ایمپورت کند.'
+                        )}
+                      </p>
+                    )}
+                  </section>
                 </>
               )}
 
@@ -5395,10 +5834,19 @@ export default function ArcaneTableStudio({
                       </span>
                     </div>
 
-                    <form onSubmit={handleJoinRoomSubmit} className="space-y-1">
-                      <label htmlFor={`${fieldPrefix}-room-slug`} className="block text-[11px] text-slate-400">
-                        {L(lang, 'Room Slug', 'اسم اتاق')}
-                      </label>
+                    <form onSubmit={handleJoinRoomSubmit} className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor={`${fieldPrefix}-room-slug`} className="block text-[11px] text-slate-400">
+                          {L(lang, 'Room Slug', 'اسم اتاق')}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleStartNewPrivateRoom}
+                          className="text-[10px] font-medium text-[#dfc088] hover:text-[#faf0d7] cursor-pointer transition-colors"
+                        >
+                          {L(lang, '+ New Private Room', '+ اتاق شخصی جدید')}
+                        </button>
+                      </div>
                       <div className="flex gap-1.5">
                         <input
                           id={`${fieldPrefix}-room-slug`}
@@ -5407,7 +5855,7 @@ export default function ArcaneTableStudio({
                           type="text"
                           value={roomInput}
                           onChange={(e) => setRoomInput(e.target.value)}
-                          placeholder="arcane-hall"
+                          placeholder="my-campaign-table"
                           className="flex-1 bg-[#14121e] border border-white/15 rounded px-2.5 py-1.5 text-slate-100 font-mono"
                         />
                         <button
@@ -5446,13 +5894,14 @@ export default function ArcaneTableStudio({
                       <div>
                         <label htmlFor={`${fieldPrefix}-peer-role`} className="block text-[11px] text-slate-400 mb-1">
                           {L(lang, 'Table Role', 'نقش سر میز')}{' '}
-                          {sync.party && !sync.isHostDm ? L(lang, '(Party Locked)', '(قفل‌شده)') : ''}
+                          {!sync.canClaimGm ? L(lang, '(Host Locked)', '(قفل‌شده)') : ''}
                         </label>
                         <select
                           id={`${fieldPrefix}-peer-role`}
-                          disabled={Boolean(sync.party && !sync.isHostDm)}
+                          disabled={!sync.canClaimGm}
                           value={profile.role}
                           onChange={(e) => {
+                            if (!sync.canClaimGm) return;
                             const role = e.target.value === 'player' ? 'player' : 'gm';
                             updateProfile({ role });
                             setIsGmView(role === 'gm');

@@ -32,6 +32,7 @@ export interface IkolMapHookSuggestion {
 }
 
 export interface IkolCanvasContextSummary {
+  roomId?: string;
   mapName?: string;
   tokenCount: number;
   pinCount: number;

@@ -601,6 +601,7 @@ export type TableWsServerMessage =
       participants: TableParticipant[];
       yourPeerId: string;
       yourRole?: 'gm' | 'player';
+      isRoomOwner?: boolean;
       party?: PartySummary | null;
       latestSeq?: number;
     }

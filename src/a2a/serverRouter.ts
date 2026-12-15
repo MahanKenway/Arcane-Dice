@@ -57,9 +57,37 @@ interface TableCommandEvent {
 
 const taskStore = new Map<string, A2ATask>();
 const contextHistoryStore = new Map<string, A2AMessage[]>();
-const sseClients = new Set<Response>();
-let latestTableSnapshot: DndTableSnapshot | null = null;
+const sseClientsByRoom = new Map<string, Set<Response>>();
+const tableSnapshotsByRoom = new Map<string, DndTableSnapshot>();
 let primaryModelCooldownUntil = 0;
+
+function sanitizeA2ARoomId(raw: unknown): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48);
+  return cleaned || 'default';
+}
+
+function getRoomSseCount(roomId: string): number {
+  return sseClientsByRoom.get(roomId)?.size || 0;
+}
+
+function getRoomSnapshot(roomId?: string | null): DndTableSnapshot | null {
+  if (!roomId) return null;
+  return tableSnapshotsByRoom.get(roomId) || null;
+}
+
+function setRoomSnapshot(roomId: string, snapshot: DndTableSnapshot) {
+  if (!roomId) return;
+  if (tableSnapshotsByRoom.has(roomId)) {
+    tableSnapshotsByRoom.delete(roomId);
+  } else if (tableSnapshotsByRoom.size >= 80) {
+    const oldestKey = tableSnapshotsByRoom.keys().next().value;
+    if (oldestKey) tableSnapshotsByRoom.delete(oldestKey);
+  }
+  tableSnapshotsByRoom.set(roomId, snapshot);
+}
 
 function rememberTask(task: A2ATask) {
   if (taskStore.has(task.id)) {
@@ -89,18 +117,21 @@ function getRequestOrigin(req: Request): string {
   return hostHeader ? `${proto}://${hostHeader}` : 'http://localhost:3000';
 }
 
-function broadcastTableCommand(action: InternalAgentAction): TableCommandEvent {
+function broadcastTableCommand(roomId: string | null, action: InternalAgentAction): TableCommandEvent {
   const evt: TableCommandEvent = {
     commandId: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
     action,
   };
+  if (!roomId) return evt;
+  const clients = sseClientsByRoom.get(roomId);
+  if (!clients || clients.size === 0) return evt;
   const payload = `event: table-command\ndata: ${JSON.stringify(evt)}\n\n`;
-  sseClients.forEach((client) => {
+  clients.forEach((client) => {
     try {
       client.write(payload);
     } catch {
-      sseClients.delete(client);
+      clients.delete(client);
     }
   });
   return evt;
@@ -216,13 +247,18 @@ function extractActionFromMessage(message: A2AMessage): InternalAgentAction {
   return { type: 'get_context' };
 }
 
-function executeInternalAgentAction(action: InternalAgentAction): {
+function executeInternalAgentAction(
+  action: InternalAgentAction,
+  roomId: string | null
+): {
   summaryText: string;
   structuredData: Record<string, unknown>;
 } {
+  const roomSnap = getRoomSnapshot(roomId);
+  const activeCount = roomId ? getRoomSseCount(roomId) : 0;
   switch (action.type) {
     case 'prepare_check': {
-      const dispatched = broadcastTableCommand(action);
+      const dispatched = broadcastTableCommand(roomId, action);
       const resolvedSkill = action.payload.checkLabel
         ? resolveDndSkill(action.payload.checkLabel)
         : null;
@@ -233,42 +269,42 @@ function executeInternalAgentAction(action: InternalAgentAction): {
           commandId: dispatched.commandId,
           appliedConfig: action.payload,
           skillMetadata: resolvedSkill,
-          activeBrowsers: sseClients.size,
-          tableSnapshot: latestTableSnapshot,
+          activeBrowsers: activeCount,
+          tableSnapshot: roomSnap,
         },
       };
     }
     case 'trigger_roll': {
-      const dispatched = broadcastTableCommand(action);
+      const dispatched = broadcastTableCommand(roomId, action);
       return {
         summaryText: 'Dice roll trigger dispatched to Arcane Dice 3D physics stage.',
         structuredData: {
           status: 'roll_dispatched',
           commandId: dispatched.commandId,
           rollParams: action.payload || {},
-          activeBrowsers: sseClients.size,
-          previousSnapshot: latestTableSnapshot,
+          activeBrowsers: activeCount,
+          previousSnapshot: roomSnap,
         },
       };
     }
     case 'update_scene': {
-      const currentScene = latestTableSnapshot?.campaignState || createDefaultCampaignState();
+      const currentScene = roomSnap?.campaignState || createDefaultCampaignState();
       const updatedScene = mergeCampaignState(currentScene, action.payload);
-      if (latestTableSnapshot) {
-        latestTableSnapshot = {
-          ...latestTableSnapshot,
+      if (roomId && roomSnap) {
+        setRoomSnapshot(roomId, {
+          ...roomSnap,
           campaignState: updatedScene,
           updatedAt: updatedScene.updatedAt,
-        };
+        });
       }
-      const dispatched = broadcastTableCommand(action);
+      const dispatched = broadcastTableCommand(roomId, action);
       return {
         summaryText: `Shared scene state updated: ${updatedScene.location} (${updatedScene.sceneTone}).`,
         structuredData: {
           status: 'scene_updated',
           commandId: dispatched.commandId,
           campaignState: updatedScene,
-          activeBrowsers: sseClients.size,
+          activeBrowsers: activeCount,
         },
       };
     }
@@ -281,31 +317,31 @@ function executeInternalAgentAction(action: InternalAgentAction): {
           query: action.payload.query,
           matchedSkill,
           matches: entries,
-          tableSnapshot: latestTableSnapshot,
+          tableSnapshot: roomSnap,
         },
       };
     }
     case 'spawn_pin': {
-      const dispatched = broadcastTableCommand(action);
+      const dispatched = broadcastTableCommand(roomId, action);
       return {
         summaryText: `Battlemap pin dispatched: ${action.payload.title}`,
         structuredData: {
           status: 'pin_dispatched',
           commandId: dispatched.commandId,
           spawnedPin: action.payload,
-          activeBrowsers: sseClients.size,
+          activeBrowsers: activeCount,
         },
       };
     }
     case 'get_context':
     default: {
       return {
-        summaryText: latestTableSnapshot
-          ? `Tabletop ready: ${latestTableSnapshot.checkLabel} (${latestTableSnapshot.dcEnabled ? `DC ${latestTableSnapshot.dcValue}` : 'Free Roll'}), active die ${latestTableSnapshot.activeDice}.`
+        summaryText: roomSnap
+          ? `Tabletop ready: ${roomSnap.checkLabel} (${roomSnap.dcEnabled ? `DC ${roomSnap.dcValue}` : 'Free Roll'}), active die ${roomSnap.activeDice}.`
           : 'No active browser tabletop has published a snapshot yet; returning empty context.',
         structuredData: {
-          tableSnapshot: latestTableSnapshot,
-          activeBrowsers: sseClients.size,
+          tableSnapshot: roomSnap,
+          activeBrowsers: activeCount,
         },
       };
     }
@@ -404,13 +440,17 @@ function detectPreferredLanguage(
   return /[\u0600-\u06FF]/.test(queryText) ? 'fa' : 'bilingual';
 }
 
-async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
+async function runIkolCoDmTurn(
+  message: A2AMessage,
+  explicitRoomId?: string | null
+): Promise<A2ATask> {
   const taskId = message.taskId || crypto.randomUUID();
   const contextId = message.contextId || crypto.randomUUID();
   const existing = taskStore.get(taskId);
   const queryText = extractTextFromParts(message.parts) || 'ادامه صحنه فعلی را پیشنهاد بده.';
 
-  let incomingSnapshot: DndTableSnapshot | null = latestTableSnapshot;
+  let roomId = explicitRoomId ? sanitizeA2ARoomId(explicitRoomId) : null;
+  let incomingSnapshot: DndTableSnapshot | null = roomId ? getRoomSnapshot(roomId) : null;
   let resumedRollSummary: string | undefined;
 
   for (const part of message.parts || []) {
@@ -420,12 +460,18 @@ async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
         const ctxPayload = dataObj as unknown as DndStoryContextPayload;
         if (ctxPayload.tableSnapshot) {
           incomingSnapshot = ctxPayload.tableSnapshot;
-          latestTableSnapshot = ctxPayload.tableSnapshot;
+          if (!roomId && incomingSnapshot.canvasContext?.roomId) {
+            roomId = sanitizeA2ARoomId(incomingSnapshot.canvasContext.roomId);
+          }
+          if (roomId) setRoomSnapshot(roomId, incomingSnapshot);
         }
       } else if (dataObj.schema === 'arcane-dice.hitl-roll-resume.v1') {
         if (dataObj.tableSnapshot && typeof dataObj.tableSnapshot === 'object') {
           incomingSnapshot = dataObj.tableSnapshot as DndTableSnapshot;
-          latestTableSnapshot = incomingSnapshot;
+          if (!roomId && incomingSnapshot.canvasContext?.roomId) {
+            roomId = sanitizeA2ARoomId(incomingSnapshot.canvasContext.roomId);
+          }
+          if (roomId) setRoomSnapshot(roomId, incomingSnapshot);
         }
         resumedRollSummary = queryText;
       }
@@ -613,20 +659,20 @@ async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
   const structured = parseIkolModelOutput(response.text || '');
 
   if (structured.sceneUpdate) {
-    const baseScene = latestTableSnapshot?.campaignState || createDefaultCampaignState();
+    const baseScene = incomingSnapshot?.campaignState || createDefaultCampaignState();
     const updatedScene = mergeCampaignState(baseScene, structured.sceneUpdate);
-    if (latestTableSnapshot) {
-      latestTableSnapshot = {
-        ...latestTableSnapshot,
+    if (roomId && incomingSnapshot) {
+      setRoomSnapshot(roomId, {
+        ...incomingSnapshot,
         campaignState: updatedScene,
         updatedAt: updatedScene.updatedAt,
-      };
+      });
     }
-    broadcastTableCommand({ type: 'update_scene', payload: structured.sceneUpdate });
+    broadcastTableCommand(roomId, { type: 'update_scene', payload: structured.sceneUpdate });
   }
 
   if (structured.checkConfig) {
-    broadcastTableCommand({ type: 'prepare_check', payload: structured.checkConfig });
+    broadcastTableCommand(roomId, { type: 'prepare_check', payload: structured.checkConfig });
   }
 
   const responseParts: A2APart[] = [
@@ -688,12 +734,12 @@ async function runIkolCoDmTurn(message: A2AMessage): Promise<A2ATask> {
   return task;
 }
 
-function buildCompletedTask(message: A2AMessage): A2ATask {
+function buildCompletedTask(message: A2AMessage, roomId: string | null): A2ATask {
   const taskId = message.taskId || crypto.randomUUID();
   const contextId = message.contextId || crypto.randomUUID();
   const existing = taskStore.get(taskId);
   const action = extractActionFromMessage(message);
-  const { summaryText, structuredData } = executeInternalAgentAction(action);
+  const { summaryText, structuredData } = executeInternalAgentAction(action, roomId);
 
   const responseMessage: A2AMessage = {
     messageId: crypto.randomUUID(),
@@ -770,44 +816,60 @@ export function createA2ARouter(): Router {
   router.get('/.well-known/agent-card.json', serveAgentCard);
   router.get('/.well-known/agent.json', serveAgentCard);
 
-  // Live SSE command channel for the in-browser Internal Agent
+  // Live SSE command channel scoped per tabletop roomId
   router.get('/api/a2a/table-events', (req, res) => {
+    const roomId = sanitizeA2ARoomId(req.query.room);
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, timestamp: new Date().toISOString() })}\n\n`);
-    sseClients.add(res);
+    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, roomId, timestamp: new Date().toISOString() })}\n\n`);
+    let clients = sseClientsByRoom.get(roomId);
+    if (!clients) {
+      clients = new Set<Response>();
+      sseClientsByRoom.set(roomId, clients);
+    }
+    clients.add(res);
 
     const heartbeat = setInterval(() => {
       try {
         res.write(': keep-alive\n\n');
       } catch {
         clearInterval(heartbeat);
-        sseClients.delete(res);
+        clients?.delete(res);
       }
     }, 25000);
 
     req.on('close', () => {
       clearInterval(heartbeat);
-      sseClients.delete(res);
+      clients?.delete(res);
+      if (clients && clients.size === 0) {
+        sseClientsByRoom.delete(roomId);
+      }
     });
   });
 
-  // Browser syncs current tabletop + campaign state so external A2A agents (Equol) read live context
+  // Browser syncs current tabletop + campaign state scoped per roomId
   router.post('/api/a2a/table-state', (req, res) => {
-    const body = req.body as { snapshot?: DndTableSnapshot };
+    const body = req.body as { roomId?: string; snapshot?: DndTableSnapshot };
     if (!body || !body.snapshot || typeof body.snapshot !== 'object') {
       res.status(400).json({ error: 'Invalid tabletop snapshot payload' });
       return;
     }
-    latestTableSnapshot = body.snapshot;
-    res.json({ ok: true, updatedAt: latestTableSnapshot.updatedAt });
+    const roomId = sanitizeA2ARoomId(
+      req.query.room || body.roomId || body.snapshot.canvasContext?.roomId
+    );
+    setRoomSnapshot(roomId, body.snapshot);
+    res.json({ ok: true, roomId, updatedAt: body.snapshot.updatedAt });
   });
 
-  router.get('/api/a2a/table-state', (_req, res) => {
-    res.json({ snapshot: latestTableSnapshot, activeBrowsers: sseClients.size });
+  router.get('/api/a2a/table-state', (req, res) => {
+    const requestedRoom = typeof req.query.room === 'string' ? sanitizeA2ARoomId(req.query.room) : null;
+    res.json({
+      snapshot: requestedRoom ? getRoomSnapshot(requestedRoom) : null,
+      activeBrowsers: requestedRoom ? getRoomSseCount(requestedRoom) : 0,
+    });
   });
 
   // Standard A2A JSON-RPC 2.0 Server Endpoint (supports v0.3 + v1.0 + PlayChive SendMessage)
@@ -840,10 +902,11 @@ export function createA2ARouter(): Router {
         return;
       }
 
+      const requestedRoom = typeof req.query.room === 'string' ? sanitizeA2ARoomId(req.query.room) : null;
       try {
         const task = isConversationalCoDmMessage(message)
-          ? await runIkolCoDmTurn(message)
-          : buildCompletedTask(message);
+          ? await runIkolCoDmTurn(message, requestedRoom)
+          : buildCompletedTask(message, requestedRoom);
         res.json({ jsonrpc: '2.0', id: rpcId, result: task } satisfies A2AJsonRpcResponse<A2ATask>);
       } catch (err: any) {
         res.status(500).json({
@@ -900,10 +963,17 @@ export function createA2ARouter(): Router {
       };
       safeWrite(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: workingEvent })}\n\n`);
 
+      const requestedRoom = typeof req.query.room === 'string' ? sanitizeA2ARoomId(req.query.room) : null;
       try {
         const completedTask = isConversationalCoDmMessage(message)
-          ? await runIkolCoDmTurn({ ...message, taskId: prelimTaskId, contextId: prelimContextId })
-          : buildCompletedTask({ ...message, taskId: prelimTaskId, contextId: prelimContextId });
+          ? await runIkolCoDmTurn(
+              { ...message, taskId: prelimTaskId, contextId: prelimContextId },
+              requestedRoom
+            )
+          : buildCompletedTask(
+              { ...message, taskId: prelimTaskId, contextId: prelimContextId },
+              requestedRoom
+            );
 
         if (completedTask.artifacts?.[0]) {
           const artifactEvent: A2ATaskArtifactUpdateEvent = {

@@ -52,6 +52,7 @@ const DB_NAME = 'arcane_table_vtt_db';
 const STORE_NAME = 'rooms';
 const PROFILE_STORAGE_KEY = 'arcane_table_profile_v1';
 const DM_TOKENS_STORAGE_KEY = 'arcane_table_dm_tokens_v1';
+const PERSONAL_ROOM_STORAGE_KEY = 'arcane_table_personal_room_v1';
 
 export type SyncTransportStatus = 'connecting' | 'connected' | 'local-offline';
 
@@ -121,20 +122,28 @@ export function saveLocalProfile(profile: TableLocalProfile) {
   }
 }
 
-export function getInitialRoomIdFromUrl(): string {
-  if (typeof window === 'undefined') return 'arcane-hall';
+export function hasExplicitRoomInUrl(): boolean {
+  if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
   const raw = params.get('room');
-  if (raw && /^[a-zA-Z0-9_-]{1,48}$/.test(raw)) {
-    return raw;
-  }
-  return 'arcane-hall';
+  return Boolean(raw && /^[a-zA-Z0-9_-]{1,48}$/.test(raw));
 }
 
-export function getInitialPartyCodeFromUrl(): string {
-  if (typeof window === 'undefined') return '';
-  const params = new URLSearchParams(window.location.search);
-  return normalizePartyCode(params.get('code') || '');
+export function generatePersonalRoomId(): string {
+  const slug =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`.slice(0, 10);
+  return `hall-${slug}`;
+}
+
+function generateSecureRoomToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
 }
 
 export function getDmTokenForRoom(roomId: string): string {
@@ -157,6 +166,62 @@ export function saveDmTokenForRoom(roomId: string, token: string): void {
   } catch {
     // Ignore storage quota error
   }
+}
+
+export function ensureDmTokenForRoom(roomId: string): string {
+  const existing = getDmTokenForRoom(roomId);
+  if (existing) return existing;
+  const fresh = generateSecureRoomToken();
+  saveDmTokenForRoom(roomId, fresh);
+  return fresh;
+}
+
+export function getOrCreatePersonalRoomId(): string {
+  if (typeof window === 'undefined') return 'arcane-hall';
+  try {
+    const saved = localStorage.getItem(PERSONAL_ROOM_STORAGE_KEY);
+    if (saved && saved !== 'arcane-hall' && /^[a-zA-Z0-9_-]{1,48}$/.test(saved)) {
+      ensureDmTokenForRoom(saved);
+      return saved;
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  const fresh = generatePersonalRoomId();
+  try {
+    localStorage.setItem(PERSONAL_ROOM_STORAGE_KEY, fresh);
+  } catch {
+    // Ignore storage write failure
+  }
+  ensureDmTokenForRoom(fresh);
+  return fresh;
+}
+
+export function createNewPersonalRoom(): string {
+  const fresh = generatePersonalRoomId();
+  try {
+    localStorage.setItem(PERSONAL_ROOM_STORAGE_KEY, fresh);
+  } catch {
+    // Ignore storage write failure
+  }
+  ensureDmTokenForRoom(fresh);
+  return fresh;
+}
+
+export function getInitialRoomIdFromUrl(): string {
+  if (typeof window === 'undefined') return 'arcane-hall';
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('room');
+  if (raw && /^[a-zA-Z0-9_-]{1,48}$/.test(raw)) {
+    return raw;
+  }
+  return getOrCreatePersonalRoomId();
+}
+
+export function getInitialPartyCodeFromUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const params = new URLSearchParams(window.location.search);
+  return normalizePartyCode(params.get('code') || '');
 }
 
 async function getDb() {
@@ -283,6 +348,7 @@ export function useTableSync(params: {
     assetStore: 'indexeddb',
   });
   const [remoteCursors, setRemoteCursors] = useState<Record<string, { x: number; y: number }>>({});
+  const [serverRoomOwner, setServerRoomOwner] = useState<boolean | null>(null);
   const onServerEnforcedRoleRef = useRef(onServerEnforcedRole);
   onServerEnforcedRoleRef.current = onServerEnforcedRole;
   const onTableErrorRef = useRef(onTableError);
@@ -430,6 +496,11 @@ export function useTableSync(params: {
         setParticipants(msg.participants);
         if (msg.party !== undefined) {
           setParty(msg.party);
+        }
+        if (typeof msg.isRoomOwner === 'boolean') {
+          setServerRoomOwner(msg.isRoomOwner);
+        } else if (msg.yourRole) {
+          setServerRoomOwner(msg.yourRole === 'gm');
         }
         if (msg.yourRole && msg.yourRole !== profileRef.current.role) {
           onServerEnforcedRoleRef.current?.(msg.yourRole);
@@ -776,12 +847,17 @@ export function useTableSync(params: {
     lastSeqRef.current = 0;
     hasJoinedRoomRef.current = false;
     partyBlockedRef.current = false;
+    setServerRoomOwner(null);
 
     if (typeof window !== 'undefined') {
       try {
         const url = new URL(window.location.href);
-        url.searchParams.set('room', roomId);
-        window.history.replaceState(null, '', url.toString());
+        // Only reflect ?room= in the address bar when already in an explicit/shared room URL;
+        // private per-browser personal tables keep the URL clean so copying the homepage doesn't leak room IDs.
+        if (url.searchParams.has('room')) {
+          url.searchParams.set('room', roomId);
+          window.history.replaceState(null, '', url.toString());
+        }
       } catch {
         // Ignore history error
       }
@@ -1065,8 +1141,21 @@ export function useTableSync(params: {
     }
   }, [roomId, profile.peerId, profile.name, profile.color, profile.role]);
 
+  const canEditPermission = useCallback(
+    (permKey: keyof ReturnType<typeof resolveEffectivePermissions>): boolean => {
+      const perms = resolveEffectivePermissions(
+        roomStateRef.current,
+        profileRef.current.peerId,
+        profileRef.current.role
+      );
+      return Boolean(perms[permKey]);
+    },
+    []
+  );
+
   const updateMap = useCallback(
     (patch: Partial<TableMapConfig>) => {
+      if (!canEditPermission('map')) return;
       setRoomState((prev) => ({
         ...prev,
         map: { ...prev.map, ...patch },
@@ -1077,11 +1166,23 @@ export function useTableSync(params: {
         { type: 'map:updated', patch, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const upsertToken = useCallback(
     (token: TableToken) => {
+      const role = profileRef.current.role;
+      const peerId = profileRef.current.peerId;
+      const perms = resolveEffectivePermissions(roomStateRef.current, peerId, role);
+      const existing = roomStateRef.current.tokens.find((t) => t.id === token.id);
+      if (role !== 'gm') {
+        if (!existing && !perms.manageTokens) return;
+        if (existing) {
+          if (existing.hiddenFromPlayers || existing.locked) return;
+          const isOwn = Boolean(existing.ownerPeerId && existing.ownerPeerId === peerId);
+          if (!perms.manageTokens && !(perms.moveOwnTokens && isOwn)) return;
+        }
+      }
       setRoomState((prev) => {
         const exists = prev.tokens.some((t) => t.id === token.id);
         return {
@@ -1103,6 +1204,15 @@ export function useTableSync(params: {
   const lastMoveEmitRef = useRef<number>(0);
   const moveToken = useCallback(
     (tokenId: string, x: number, y: number, commit: boolean) => {
+      const role = profileRef.current.role;
+      const peerId = profileRef.current.peerId;
+      const perms = resolveEffectivePermissions(roomStateRef.current, peerId, role);
+      const existing = roomStateRef.current.tokens.find((t) => t.id === tokenId);
+      if (role !== 'gm' && existing) {
+        if (existing.locked || existing.hiddenFromPlayers) return;
+        const isOwn = Boolean(existing.ownerPeerId && existing.ownerPeerId === peerId);
+        if (!perms.manageTokens && !(perms.moveOwnTokens && isOwn)) return;
+      }
       if (commit) {
         setRoomState((prev) => ({
           ...prev,
@@ -1126,6 +1236,15 @@ export function useTableSync(params: {
 
   const deleteToken = useCallback(
     (tokenId: string) => {
+      if (!canEditPermission('manageTokens')) return;
+      const existing = roomStateRef.current.tokens.find((t) => t.id === tokenId);
+      if (
+        existing &&
+        profileRef.current.role !== 'gm' &&
+        (existing.locked || existing.hiddenFromPlayers)
+      ) {
+        return;
+      }
       setRoomState((prev) => ({
         ...prev,
         tokens: prev.tokens.filter((t) => t.id !== tokenId),
@@ -1136,11 +1255,12 @@ export function useTableSync(params: {
         { type: 'token:deleted', tokenId, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const upsertPin = useCallback(
     (pin: TablePin) => {
+      if (!canEditPermission('pins')) return;
       setRoomState((prev) => {
         const exists = prev.pins.some((p) => p.id === pin.id);
         return {
@@ -1156,11 +1276,12 @@ export function useTableSync(params: {
         { type: 'pin:upserted', pin, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const deletePin = useCallback(
     (pinId: string) => {
+      if (!canEditPermission('pins')) return;
       setRoomState((prev) => ({
         ...prev,
         pins: prev.pins.filter((p) => p.id !== pinId),
@@ -1171,11 +1292,12 @@ export function useTableSync(params: {
         { type: 'pin:deleted', pinId, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const addDrawing = useCallback(
     (drawing: TableDrawing) => {
+      if (!canEditPermission('draw')) return;
       setRoomState((prev) => ({
         ...prev,
         drawings: [...prev.drawings, drawing],
@@ -1186,10 +1308,11 @@ export function useTableSync(params: {
         { type: 'drawing:added', drawing, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const undoDrawing = useCallback(() => {
+    if (!canEditPermission('draw')) return;
     const cur = roomStateRef.current.drawings;
     if (cur.length === 0) return;
     const isGm = profileRef.current.role === 'gm';
@@ -1212,7 +1335,7 @@ export function useTableSync(params: {
       isGm ? { type: 'drawing:undo', roomId } : { type: 'drawing:undo', roomId, authorId: peerId },
       { type: 'drawing:replaced', drawings: nextDrawings, fromPeerId: peerId }
     );
-  }, [roomId, emitWs]);
+  }, [roomId, emitWs, canEditPermission]);
 
   const eraseDrawings = useCallback(
     (drawingIds: string[]) => {
@@ -1244,12 +1367,13 @@ export function useTableSync(params: {
   );
 
   const clearDrawings = useCallback(() => {
+    if (profileRef.current.role !== 'gm' && !canEditPermission('eraseAny')) return;
     setRoomState((prev) => ({ ...prev, drawings: [], updatedAt: Date.now() }));
     emitWs(
       { type: 'drawing:clear', roomId },
       { type: 'drawing:replaced', drawings: [], fromPeerId: profileRef.current.peerId }
     );
-  }, [roomId, emitWs]);
+  }, [roomId, emitWs, canEditPermission]);
 
   const setPlayerPermissions = useCallback(
     (targetPeerId: string, permissions: Partial<PlayerTablePermissions>) => {
@@ -1282,6 +1406,7 @@ export function useTableSync(params: {
 
   const toggleFog = useCallback(
     (enabled: boolean) => {
+      if (!canEditPermission('fog')) return;
       setRoomState((prev) => ({ ...prev, fogEnabled: enabled, updatedAt: Date.now() }));
       emitWs(
         { type: 'fog:toggle', roomId, enabled },
@@ -1293,11 +1418,12 @@ export function useTableSync(params: {
         }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const addFogShape = useCallback(
     (shape: TableFogShape) => {
+      if (!canEditPermission('fog')) return;
       const nextShapes = [...roomStateRef.current.fogShapes, shape];
       setRoomState((prev) => ({
         ...prev,
@@ -1314,11 +1440,12 @@ export function useTableSync(params: {
         }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const upsertProp = useCallback(
     (prop: TableMapProp) => {
+      if (!canEditPermission('map') && !canEditPermission('manageTokens')) return;
       setRoomState((prev) => {
         const exists = prev.props.some((p) => p.id === prop.id);
         return {
@@ -1334,11 +1461,12 @@ export function useTableSync(params: {
         { type: 'prop:upserted', prop, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const deleteProp = useCallback(
     (propId: string) => {
+      if (!canEditPermission('map') && !canEditPermission('manageTokens')) return;
       setRoomState((prev) => ({
         ...prev,
         props: prev.props.filter((p) => p.id !== propId),
@@ -1349,11 +1477,12 @@ export function useTableSync(params: {
         { type: 'prop:deleted', propId, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const upsertWall = useCallback(
     (wall: TableWallSegment) => {
+      if (!canEditPermission('fog')) return;
       setRoomState((prev) => {
         const exists = prev.walls.some((w) => w.id === wall.id);
         return {
@@ -1369,11 +1498,12 @@ export function useTableSync(params: {
         { type: 'wall:upserted', wall, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const deleteWall = useCallback(
     (wallId: string) => {
+      if (!canEditPermission('fog')) return;
       setRoomState((prev) => ({
         ...prev,
         walls: prev.walls.filter((w) => w.id !== wallId),
@@ -1384,26 +1514,28 @@ export function useTableSync(params: {
         { type: 'wall:deleted', wallId, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const clearWalls = useCallback(() => {
+    if (!canEditPermission('fog')) return;
     setRoomState((prev) => ({ ...prev, walls: [], updatedAt: Date.now() }));
     emitWs(
       { type: 'wall:clear', roomId },
       { type: 'wall:cleared', fromPeerId: profileRef.current.peerId }
     );
-  }, [roomId, emitWs]);
+  }, [roomId, emitWs, canEditPermission]);
 
   const toggleDynamicVision = useCallback(
     (enabled: boolean) => {
+      if (!canEditPermission('fog')) return;
       setRoomState((prev) => ({ ...prev, dynamicVision: enabled, updatedAt: Date.now() }));
       emitWs(
         { type: 'vision:toggle', roomId, enabled },
         { type: 'vision:toggled', dynamicVision: enabled, fromPeerId: profileRef.current.peerId }
       );
     },
-    [roomId, emitWs]
+    [roomId, emitWs, canEditPermission]
   );
 
   const updateCombat = useCallback(
@@ -1424,6 +1556,7 @@ export function useTableSync(params: {
 
   const updateSoundscape = useCallback(
     (soundscape: TableSoundscapeState) => {
+      if (profileRef.current.role !== 'gm') return;
       const clean = sanitizeSoundscapeState({
         ...soundscape,
         updatedBy: profileRef.current.name,
@@ -1443,6 +1576,7 @@ export function useTableSync(params: {
   );
 
   const clearFog = useCallback(() => {
+    if (!canEditPermission('fog')) return;
     setRoomState((prev) => ({ ...prev, fogShapes: [], updatedAt: Date.now() }));
     emitWs(
       { type: 'fog:clear', roomId },
@@ -1453,7 +1587,7 @@ export function useTableSync(params: {
         fromPeerId: profileRef.current.peerId,
       }
     );
-  }, [roomId, emitWs]);
+  }, [roomId, emitWs, canEditPermission]);
 
   const emitPing = useCallback(
     (ping: TablePingEvent) => {
@@ -1643,6 +1777,7 @@ export function useTableSync(params: {
 
   const importRoomSnapshot = useCallback(
     (imported: TableRoomState) => {
+      if (profileRef.current.role !== 'gm') return;
       const normalized = {
         ...normalizeRoomState(imported, roomId),
         roomId,
@@ -1674,6 +1809,12 @@ export function useTableSync(params: {
     if (!party) return false;
     return Boolean(getDmTokenForRoom(party.roomId)) || party.hostPeerId === profile.peerId;
   }, [party, profile.peerId]);
+
+  const canClaimGm = useMemo(() => {
+    if (party) return isHostDm;
+    if (serverRoomOwner !== null) return serverRoomOwner;
+    return Boolean(getDmTokenForRoom(roomId));
+  }, [party, isHostDm, serverRoomOwner, roomId]);
 
   const createParty = useCallback(
     async (opts?: { title?: string; maxPlayers?: number; bindCurrentRoom?: boolean; firestoreUid?: string | null }) => {
@@ -1889,6 +2030,7 @@ export function useTableSync(params: {
     participants,
     party,
     isHostDm,
+    canClaimGm,
     partyBusy,
     partyError,
     setPartyError,

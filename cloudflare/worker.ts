@@ -781,6 +781,26 @@ export class ArcaneTableRoomDO extends Actor<Env> {
     this.sql`INSERT OR REPLACE INTO room_kv (key, value) VALUES (${'party_auth'}, ${JSON.stringify(auth)})`;
   }
 
+  private loadOwnerHash(): string {
+    const rows = this.sql<{ value: string }>`SELECT value FROM room_kv WHERE key = ${'owner_dm_token_hash'} LIMIT 1`;
+    return rows.length > 0 && typeof rows[0].value === 'string' ? rows[0].value : '';
+  }
+
+  private saveOwnerHash(hash: string) {
+    this.sql`INSERT OR IGNORE INTO room_kv (key, value) VALUES (${'owner_dm_token_hash'}, ${hash})`;
+  }
+
+  private isRoomInitialized(): boolean {
+    const initRows = this.sql<{ value: string }>`SELECT value FROM room_kv WHERE key = ${'room_initialized'} LIMIT 1`;
+    if (initRows.length > 0) return true;
+    const stateRows = this.sql<{ value: string }>`SELECT value FROM room_kv WHERE key = ${'state'} LIMIT 1`;
+    return stateRows.length > 0;
+  }
+
+  private markRoomInitialized() {
+    this.sql`INSERT OR REPLACE INTO room_kv (key, value) VALUES (${'room_initialized'}, ${'1'})`;
+  }
+
   protected async onRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const roomFromQuery = sanitizeRoomId(url.searchParams.get('room') || this.name || this.roomId);
@@ -939,19 +959,27 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         }
       }
 
-      const state = this.loadState(reqRoomId);
-      const existingPeers = this.getConnectedPeers();
+      const dmTokenHash = dmToken ? sha256HexSync(dmToken) : '';
+      let isRoomOwner = false;
+      let enforcedRole: 'gm' | 'player' = 'player';
+      if (partyAuth) {
+        isRoomOwner = isAuthorizedDm;
+        enforcedRole = isAuthorizedDm ? 'gm' : 'player';
+      } else {
+        let ownerHash = this.loadOwnerHash();
+        if (!ownerHash && msg.peer?.role === 'gm' && dmTokenHash) {
+          this.saveOwnerHash(dmTokenHash);
+          ownerHash = this.loadOwnerHash() || dmTokenHash;
+        }
+        isRoomOwner = Boolean(ownerHash && dmTokenHash && ownerHash === dmTokenHash);
+        enforcedRole = isRoomOwner && msg.peer?.role === 'gm' ? 'gm' : 'player';
+      }
 
-      // Hydrate brand-new empty room if client brought custom local state
-      if (
-        existingPeers.length === 0 &&
-        state.tokens.length === 0 &&
-        state.props.length === 0 &&
-        state.pins.length === 0 &&
-        state.walls.length === 0 &&
-        !state.map.imageUrl &&
-        msg.initialState
-      ) {
+      const wasInitialized = this.isRoomInitialized();
+      this.loadState(reqRoomId);
+
+      // Hydrate brand-new empty room only when the room owner joins for the very first time
+      if (!wasInitialized && enforcedRole === 'gm' && msg.initialState && typeof msg.initialState === 'object') {
         const normalized = normalizeRoomState(msg.initialState, reqRoomId);
         const hydrated: TableRoomState = {
           ...normalized,
@@ -966,14 +994,7 @@ export class ArcaneTableRoomDO extends Actor<Env> {
         };
         this.saveState(hydrated);
       }
-
-      const enforcedRole: 'gm' | 'player' = partyAuth
-        ? isAuthorizedDm
-          ? 'gm'
-          : 'player'
-        : msg.peer?.role === 'gm'
-        ? 'gm'
-        : 'player';
+      this.markRoomInitialized();
 
       const profile: TableParticipant = {
         peerId,
@@ -1015,6 +1036,7 @@ export class ArcaneTableRoomDO extends Actor<Env> {
           participants: this.getConnectedPeers(),
           yourPeerId: peerId,
           yourRole: enforcedRole,
+          isRoomOwner,
           party: partyAuth?.party ?? null,
           latestSeq: this.nextSeq,
         } satisfies TableWsServerMessage)
@@ -2004,9 +2026,9 @@ export default {
 
     if (url.pathname === '/a2a' && request.method === 'POST') {
       const requestedRoom = url.searchParams.get('room');
-      const roomId = sanitizeRoomId(requestedRoom || 'arcane-hall');
-      let currentSnapshot = roomId === 'arcane-hall' ? getEdgeCachedSnapshot() : null;
-      if (!currentSnapshot || requestedRoom) {
+      const roomId = requestedRoom ? sanitizeRoomId(requestedRoom) : null;
+      let currentSnapshot = roomId ? getEdgeCachedSnapshot(roomId) : null;
+      if (roomId && !currentSnapshot) {
         try {
           const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName(roomId));
           await roomStub.setName(roomId);
@@ -2019,21 +2041,42 @@ export default {
             const snapJson = (await snapRes.json()) as { snapshot?: DndTableSnapshot | null };
             if (snapJson.snapshot) {
               currentSnapshot = snapJson.snapshot;
-              if (roomId === 'arcane-hall') {
-                setEdgeCachedSnapshot(snapJson.snapshot);
-              }
+              setEdgeCachedSnapshot(roomId, snapJson.snapshot);
             }
           }
         } catch {
           // Non-fatal fallback to message-embedded snapshot
         }
       }
-      return handleEdgeA2ARequest(request, env, currentSnapshot);
+      return handleEdgeA2ARequest(request, env, currentSnapshot, roomId);
     }
 
     // 2b. MCP Streamable HTTP adapter over the shared deterministic Command Kernel.
     if (url.pathname === '/mcp') {
-      return handleMcpRequest(request, env, getEdgeCachedSnapshot());
+      const requestedRoom = url.searchParams.get('room');
+      const roomId = requestedRoom ? sanitizeRoomId(requestedRoom) : null;
+      let mcpSnapshot = roomId ? getEdgeCachedSnapshot(roomId) : null;
+      if (roomId && !mcpSnapshot) {
+        try {
+          const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName(roomId));
+          await roomStub.setName(roomId);
+          const snapRes = await roomStub.fetch(
+            new Request(`https://table-room.internal/a2a-snapshot?room=${encodeURIComponent(roomId)}`, {
+              method: 'GET',
+            })
+          );
+          if (snapRes.ok) {
+            const snapJson = (await snapRes.json()) as { snapshot?: DndTableSnapshot | null };
+            if (snapJson.snapshot) {
+              mcpSnapshot = snapJson.snapshot;
+              setEdgeCachedSnapshot(roomId, snapJson.snapshot);
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+      return handleMcpRequest(request, env, mcpSnapshot, roomId);
     }
 
     if (url.pathname.startsWith('/api/a2a/equol/')) {
@@ -2288,15 +2331,19 @@ export default {
     }
 
     if (url.pathname === '/api/a2a/table-state') {
-      const roomId = sanitizeRoomId(url.searchParams.get('room') || 'arcane-hall');
+      const requestedRoom = url.searchParams.get('room');
+      if (!requestedRoom) {
+        return jsonResponse({ snapshot: null, activeBrowsers: 0 }, 200);
+      }
+      const roomId = sanitizeRoomId(requestedRoom);
       const roomStub = env.ARCANE_TABLE_ROOM.get(env.ARCANE_TABLE_ROOM.idFromName(roomId));
       await roomStub.setName(roomId);
       if (request.method === 'POST') {
         const clonedBody = await request.text();
         try {
           const parsed = JSON.parse(clonedBody) as { snapshot?: DndTableSnapshot };
-          if (parsed?.snapshot && roomId === 'arcane-hall') {
-            setEdgeCachedSnapshot(parsed.snapshot);
+          if (parsed?.snapshot) {
+            setEdgeCachedSnapshot(roomId, parsed.snapshot);
           }
         } catch {
           // Let DO validate malformed JSON

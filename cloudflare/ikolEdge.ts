@@ -44,7 +44,7 @@ export interface EdgeA2AEnv {
 
 const edgeTaskMemory = new Map<string, A2ATask>();
 const edgeContextHistory = new Map<string, A2AMessage[]>();
-let edgeCachedSnapshot: DndTableSnapshot | null = null;
+const edgeSnapshotsByRoom = new Map<string, DndTableSnapshot>();
 
 function rememberEdgeTask(task: A2ATask) {
   if (edgeTaskMemory.has(task.id)) {
@@ -67,12 +67,20 @@ function rememberEdgeContextTurn(contextId: string, userMsg: A2AMessage, agentMs
   edgeContextHistory.set(contextId, [...prev, userMsg, agentMsg].slice(-12));
 }
 
-export function setEdgeCachedSnapshot(snapshot: DndTableSnapshot) {
-  edgeCachedSnapshot = snapshot;
+export function setEdgeCachedSnapshot(roomId: string, snapshot: DndTableSnapshot) {
+  if (!roomId) return;
+  if (edgeSnapshotsByRoom.has(roomId)) {
+    edgeSnapshotsByRoom.delete(roomId);
+  } else if (edgeSnapshotsByRoom.size >= 40) {
+    const oldest = edgeSnapshotsByRoom.keys().next().value;
+    if (oldest) edgeSnapshotsByRoom.delete(oldest);
+  }
+  edgeSnapshotsByRoom.set(roomId, snapshot);
 }
 
-export function getEdgeCachedSnapshot(): DndTableSnapshot | null {
-  return edgeCachedSnapshot;
+export function getEdgeCachedSnapshot(roomId?: string | null): DndTableSnapshot | null {
+  if (!roomId) return null;
+  return edgeSnapshotsByRoom.get(roomId) || null;
 }
 
 function corsHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -271,7 +279,8 @@ function extractActionFromMessage(message: A2AMessage): InternalAgentAction {
 function executeDeterministicAction(
   action: InternalAgentAction,
   currentSnapshot: DndTableSnapshot | null,
-  requestId?: string
+  requestId?: string,
+  roomId?: string | null
 ) {
   const execution = arcaneCommandKernel.execute(action, currentSnapshot, {
     source: 'a2a',
@@ -281,12 +290,13 @@ function executeDeterministicAction(
   if (!execution.ok) throw new Error(`${execution.code}: ${execution.message}`);
   if (action.type === 'update_scene' && execution.stateChanged && currentSnapshot) {
     const campaignState = execution.structuredData.campaignState;
-    if (campaignState && typeof campaignState === 'object') {
-      edgeCachedSnapshot = {
+    const effectiveRoomId = roomId || currentSnapshot.canvasContext?.roomId || null;
+    if (campaignState && typeof campaignState === 'object' && effectiveRoomId) {
+      setEdgeCachedSnapshot(effectiveRoomId, {
         ...currentSnapshot,
         campaignState: campaignState as DndTableSnapshot['campaignState'],
         updatedAt: String((campaignState as { updatedAt?: string }).updatedAt || currentSnapshot.updatedAt),
-      };
+      });
     }
   }
   return execution;
@@ -457,7 +467,8 @@ async function generateWithCloudflareWorkersAi(params: {
 async function runEdgeIkolCoDmTurn(
   message: A2AMessage,
   env: EdgeA2AEnv,
-  latestSnapshot: DndTableSnapshot | null
+  latestSnapshot: DndTableSnapshot | null,
+  roomId?: string | null
 ): Promise<A2ATask> {
   const taskId = message.taskId || crypto.randomUUID();
   const contextId = message.contextId || crypto.randomUUID();
@@ -465,6 +476,7 @@ async function runEdgeIkolCoDmTurn(
   const queryText = extractTextFromParts(message.parts) || 'ادامه صحنه فعلی را پیشنهاد بده.';
 
   let incomingSnapshot: DndTableSnapshot | null = latestSnapshot;
+  let effectiveRoomId: string | null = roomId || latestSnapshot?.canvasContext?.roomId || null;
   let resumedRollSummary: string | undefined;
 
   for (const part of message.parts || []) {
@@ -474,12 +486,18 @@ async function runEdgeIkolCoDmTurn(
         const ctxPayload = dataObj as unknown as DndStoryContextPayload;
         if (ctxPayload.tableSnapshot) {
           incomingSnapshot = ctxPayload.tableSnapshot;
-          edgeCachedSnapshot = ctxPayload.tableSnapshot;
+          effectiveRoomId = effectiveRoomId || ctxPayload.tableSnapshot.canvasContext?.roomId || null;
+          if (effectiveRoomId) {
+            setEdgeCachedSnapshot(effectiveRoomId, ctxPayload.tableSnapshot);
+          }
         }
       } else if (dataObj.schema === 'arcane-dice.hitl-roll-resume.v1') {
         if (dataObj.tableSnapshot && typeof dataObj.tableSnapshot === 'object') {
           incomingSnapshot = dataObj.tableSnapshot as DndTableSnapshot;
-          edgeCachedSnapshot = incomingSnapshot;
+          effectiveRoomId = effectiveRoomId || incomingSnapshot.canvasContext?.roomId || null;
+          if (effectiveRoomId) {
+            setEdgeCachedSnapshot(effectiveRoomId, incomingSnapshot);
+          }
         }
         resumedRollSummary = queryText;
       }
@@ -710,10 +728,16 @@ async function runEdgeIkolCoDmTurn(
 
   const structured = parseIkolModelOutput(modelResult.rawText);
 
-  if (structured.sceneUpdate && edgeCachedSnapshot) {
-    const baseScene = edgeCachedSnapshot.campaignState || createDefaultCampaignState();
+  const targetSnapshot =
+    incomingSnapshot || (effectiveRoomId ? getEdgeCachedSnapshot(effectiveRoomId) : null);
+  if (structured.sceneUpdate && targetSnapshot && effectiveRoomId) {
+    const baseScene = targetSnapshot.campaignState || createDefaultCampaignState();
     const updated = mergeCampaignState(baseScene, structured.sceneUpdate);
-    edgeCachedSnapshot = { ...edgeCachedSnapshot, campaignState: updated, updatedAt: updated.updatedAt };
+    setEdgeCachedSnapshot(effectiveRoomId, {
+      ...targetSnapshot,
+      campaignState: updated,
+      updatedAt: updated.updatedAt,
+    });
   }
 
   const responseParts: A2APart[] = [
@@ -798,7 +822,8 @@ function buildAuthHeaders(authToken?: string): Record<string, string> {
 export async function handleEdgeA2ARequest(
   request: Request,
   env: EdgeA2AEnv,
-  latestSnapshot: DndTableSnapshot | null
+  latestSnapshot: DndTableSnapshot | null,
+  roomId?: string | null
 ): Promise<Response> {
   const url = new URL(request.url);
   const rpc = (await request.json().catch(() => null)) as A2AJsonRpcRequest<any> | null;
@@ -826,12 +851,12 @@ export async function handleEdgeA2ARequest(
     try {
       let task: A2ATask;
       if (isConversationalCoDmMessage(message)) {
-        task = await runEdgeIkolCoDmTurn(message, env, latestSnapshot);
+        task = await runEdgeIkolCoDmTurn(message, env, latestSnapshot, roomId);
       } else {
         const taskId = message.taskId || crypto.randomUUID();
         const contextId = message.contextId || crypto.randomUUID();
         const action = extractActionFromMessage(message);
-        const execution = executeDeterministicAction(action, latestSnapshot, taskId);
+        const execution = executeDeterministicAction(action, latestSnapshot, taskId, roomId);
         const { summaryText, structuredData } = execution;
         const responseMessage: A2AMessage = {
           messageId: crypto.randomUUID(),
@@ -912,11 +937,12 @@ export async function handleEdgeA2ARequest(
             completedTask = await runEdgeIkolCoDmTurn(
               { ...message, taskId: prelimTaskId, contextId: prelimContextId },
               env,
-              latestSnapshot
+              latestSnapshot,
+              roomId
             );
           } else {
             const action = extractActionFromMessage(message);
-            const execution = executeDeterministicAction(action, latestSnapshot, prelimTaskId);
+            const execution = executeDeterministicAction(action, latestSnapshot, prelimTaskId, roomId);
             const { summaryText, structuredData } = execution;
             const responseMessage: A2AMessage = {
               messageId: crypto.randomUUID(),

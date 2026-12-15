@@ -79,6 +79,9 @@ interface RecoveryEventEntry {
 interface RoomRecord {
   state: TableRoomState;
   peers: Map<string, { client: ConnectedClient; profile: TableParticipant }>;
+  ownerDmTokenHash?: string;
+  fallbackOwnerPeerId?: string;
+  initialized: boolean;
   lastActiveAt: number;
   nextSeq: number;
   recoveryLog: RecoveryEventEntry[];
@@ -164,6 +167,11 @@ function getPartyDb(): DatabaseSync {
       PRIMARY KEY (code, peer_id),
       FOREIGN KEY (code) REFERENCES parties(code) ON DELETE CASCADE ON UPDATE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS room_owners (
+      room_id TEXT PRIMARY KEY,
+      dm_token_hash TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
   partyDbInstance = db;
   return db;
@@ -216,6 +224,21 @@ function getPartyByRoomId(roomId: string): DbPartyRow | undefined {
     | undefined;
 }
 
+function getRoomOwnerHash(roomId: string): string {
+  const db = getPartyDb();
+  const row = db
+    .prepare(`SELECT dm_token_hash FROM room_owners WHERE room_id = ? LIMIT 1`)
+    .get(roomId) as { dm_token_hash?: string } | undefined;
+  return typeof row?.dm_token_hash === 'string' ? row.dm_token_hash : '';
+}
+
+function claimRoomOwnerHash(roomId: string, dmTokenHash: string): void {
+  const db = getPartyDb();
+  db.prepare(
+    `INSERT OR IGNORE INTO room_owners (room_id, dm_token_hash, updated_at) VALUES (?, ?, ?)`
+  ).run(roomId, dmTokenHash, Date.now());
+}
+
 function isMemberKicked(code: string, peerId: string): boolean {
   const db = getPartyDb();
   const row = db
@@ -250,7 +273,7 @@ function rememberAsset(id: string, entry: StoredAsset) {
   assets.set(id, entry);
 }
 
-function getOrCreateRoom(roomId: string, initialState?: TableRoomState): RoomRecord {
+function getOrCreateRoom(roomId: string): RoomRecord {
   const existing = rooms.get(roomId);
   if (existing) {
     existing.lastActiveAt = Date.now();
@@ -269,24 +292,14 @@ function getOrCreateRoom(roomId: string, initialState?: TableRoomState): RoomRec
     if (oldestKey) rooms.delete(oldestKey);
   }
 
-  const normalized =
-    initialState && typeof initialState === 'object'
-      ? normalizeRoomState(initialState, roomId)
-      : createDefaultRoomState(roomId);
-  const state: TableRoomState = {
-    ...normalized,
-    tokens: normalized.tokens.slice(0, MAX_TOKENS_PER_ROOM),
-    props: normalized.props.slice(0, MAX_PROPS_PER_ROOM),
-    pins: normalized.pins.slice(0, MAX_PINS_PER_ROOM),
-    drawings: normalized.drawings.slice(0, MAX_DRAWINGS_PER_ROOM),
-    walls: normalized.walls.slice(0, MAX_WALLS_PER_ROOM),
-    fogShapes: normalized.fogShapes.slice(0, MAX_FOG_SHAPES_PER_ROOM),
-    updatedAt: Date.now(),
-  };
+  const state: TableRoomState = createDefaultRoomState(roomId);
+  const storedOwnerHash = getRoomOwnerHash(roomId);
 
   const created: RoomRecord = {
     state,
     peers: new Map(),
+    ownerDmTokenHash: storedOwnerHash || undefined,
+    initialized: false,
     lastActiveAt: Date.now(),
     nextSeq: 0,
     recoveryLog: [],
@@ -967,16 +980,31 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
           }
         }
 
-        const room = getOrCreateRoom(roomId, msg.initialState);
-        if (
-          room.peers.size === 0 &&
-          room.state.tokens.length === 0 &&
-          room.state.props.length === 0 &&
-          room.state.pins.length === 0 &&
-          room.state.walls.length === 0 &&
-          !room.state.map.imageUrl &&
-          msg.initialState
-        ) {
+        const room = getOrCreateRoom(roomId);
+
+        let isRoomOwner = false;
+        let enforcedRole: 'gm' | 'player' = 'player';
+        if (partyRow) {
+          isRoomOwner = isAuthorizedDm;
+          enforcedRole = isAuthorizedDm ? 'gm' : 'player';
+        } else {
+          if (!room.ownerDmTokenHash && !room.fallbackOwnerPeerId && msg.peer?.role === 'gm') {
+            if (dmTokenHash) {
+              claimRoomOwnerHash(roomId, dmTokenHash);
+              room.ownerDmTokenHash = getRoomOwnerHash(roomId) || dmTokenHash;
+            } else {
+              room.fallbackOwnerPeerId = peerId;
+            }
+          }
+          if (room.ownerDmTokenHash) {
+            isRoomOwner = Boolean(dmTokenHash && dmTokenHash === room.ownerDmTokenHash);
+          } else if (room.fallbackOwnerPeerId) {
+            isRoomOwner = room.fallbackOwnerPeerId === peerId;
+          }
+          enforcedRole = isRoomOwner && msg.peer?.role === 'gm' ? 'gm' : 'player';
+        }
+
+        if (!room.initialized && enforcedRole === 'gm' && msg.initialState && typeof msg.initialState === 'object') {
           const normalized = normalizeRoomState(msg.initialState, roomId);
           room.state = {
             ...normalized,
@@ -990,19 +1018,12 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
             updatedAt: Date.now(),
           };
         }
+        room.initialized = true;
 
         client.roomId = roomId;
         client.peerId = peerId;
 
         const cleanName = String(msg.peer?.name || 'Adventurer').slice(0, 40);
-        // Server-authoritative role enforcement: if room belongs to a registered DM party, only dmToken grants 'gm'
-        const enforcedRole: 'gm' | 'player' = partyRow
-          ? isAuthorizedDm
-            ? 'gm'
-            : 'player'
-          : msg.peer?.role === 'gm'
-          ? 'gm'
-          : 'player';
 
         if (partyRow) {
           upsertPartyMember(partyRow.code, peerId, cleanName, enforcedRole);
@@ -1036,6 +1057,7 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
           participants: Array.from(room.peers.values()).map((p) => p.profile),
           yourPeerId: peerId,
           yourRole: enforcedRole,
+          isRoomOwner,
           party: partySummary,
           latestSeq: room.nextSeq,
         });
@@ -2098,11 +2120,28 @@ export function attachTableSocketIo(httpServer: HttpServer): SocketIOServer {
         ack?: (res: { ok: boolean; recovered?: boolean; channel?: string }) => void
       ) => {
         const roomId = sanitizeRoomId(payload?.roomId);
-        const peerId = String(payload?.peerId || '').slice(0, 64);
+        const peerId = sanitizePeerId(payload?.peerId);
         const channel = sanitizeVoiceChannel(payload?.channel ?? payload?.voiceChannel);
         if (!peerId) {
           ack?.({ ok: false });
           return;
+        }
+        const partyRow = getPartyByRoomId(roomId);
+        if (partyRow) {
+          if (isMemberKicked(partyRow.code, peerId)) {
+            ack?.({ ok: false });
+            return;
+          }
+          if (partyRow.locked === 1 && partyRow.host_peer_id !== peerId) {
+            const db = getPartyDb();
+            const isActiveMember = db
+              .prepare(`SELECT 1 FROM party_members WHERE code = ? AND peer_id = ? AND kicked = 0`)
+              .get(partyRow.code, peerId);
+            if (!isActiveMember) {
+              ack?.({ ok: false });
+              return;
+            }
+          }
         }
         if (joinedRoomId && joinedPeerId) {
           socket.leave(`voice:${joinedRoomId}`);

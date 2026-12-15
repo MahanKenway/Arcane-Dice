@@ -806,6 +806,22 @@ export async function resumeEquolTaskWithRoll(params: {
  *  3) CustomEvent ('arcane:a2a:request' -> 'arcane:a2a:response')
  *  4) window.postMessage + BroadcastChannel('arcane-dice-a2a')
  */
+function resolveDefaultClientRoomId(): string {
+  if (typeof window === 'undefined') return 'default';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = params.get('room');
+    if (fromUrl && /^[a-zA-Z0-9_-]{1,48}$/.test(fromUrl)) return fromUrl;
+    const personal = localStorage.getItem('arcane_table_personal_room_v1');
+    if (personal && personal !== 'arcane-hall' && /^[a-zA-Z0-9_-]{1,48}$/.test(personal)) {
+      return personal;
+    }
+  } catch {
+    // Ignore storage / URL read error
+  }
+  return 'default';
+}
+
 export class ArcaneTableInternalAgent {
   private handlers: InternalAgentBridgeHandlers;
   private eventSource: EventSource | null = null;
@@ -813,6 +829,7 @@ export class ArcaneTableInternalAgent {
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private boundCustomEvent: ((e: Event) => void) | null = null;
   private boundMessageEvent: ((e: MessageEvent) => void) | null = null;
+  private roomId: string = resolveDefaultClientRoomId();
 
   constructor(handlers: InternalAgentBridgeHandlers) {
     this.handlers = handlers;
@@ -820,6 +837,47 @@ export class ArcaneTableInternalAgent {
 
   public updateHandlers(handlers: InternalAgentBridgeHandlers) {
     this.handlers = handlers;
+  }
+
+  public setRoomId(nextRoomId?: string | null) {
+    const clean =
+      typeof nextRoomId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(nextRoomId.trim())
+        ? nextRoomId.trim()
+        : resolveDefaultClientRoomId();
+    if (clean === this.roomId) return;
+    this.roomId = clean;
+    if (typeof window !== 'undefined' && this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+      this.connectSse();
+    }
+  }
+
+  private connectSse() {
+    if (typeof window === 'undefined') return;
+    const isStaticGhPages = window.location.hostname.endsWith('github.io');
+    if (isStaticGhPages || typeof EventSource === 'undefined') return;
+    try {
+      this.eventSource = new EventSource(
+        `/api/a2a/table-events?room=${encodeURIComponent(this.roomId)}`
+      );
+      this.eventSource.addEventListener('edge-ready', () => {
+        this.eventSource?.close();
+        this.eventSource = null;
+      });
+      this.eventSource.addEventListener('table-command', (evt: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(evt.data);
+          if (parsed?.action) {
+            this.executeLocalAction(parsed.action as InternalAgentAction);
+          }
+        } catch {
+          // Ignore malformed event data
+        }
+      });
+    } catch {
+      this.eventSource = null;
+    }
   }
 
   public getAgentCard(): A2AAgentCard {
@@ -875,15 +933,19 @@ export class ArcaneTableInternalAgent {
     if (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')) {
       return;
     }
+    if (snapshot.canvasContext?.roomId) {
+      this.setRoomId(snapshot.canvasContext.roomId);
+    }
     if (this.syncTimer !== null) {
       clearTimeout(this.syncTimer);
     }
     this.syncTimer = setTimeout(() => {
       this.syncTimer = null;
-      fetch('/api/a2a/table-state', {
+      const activeRoom = snapshot.canvasContext?.roomId || this.roomId || resolveDefaultClientRoomId();
+      fetch(`/api/a2a/table-state?room=${encodeURIComponent(activeRoom)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshot }),
+        body: JSON.stringify({ roomId: activeRoom, snapshot }),
       }).catch(() => {
         // Offline / static hosting fallback: keep local in-browser channels active
       });
@@ -892,7 +954,6 @@ export class ArcaneTableInternalAgent {
 
   public mount() {
     if (typeof window === 'undefined') return;
-    const isStaticGhPages = window.location.hostname.endsWith('github.io');
 
     // 1. Expose global in-page Internal Agent handle for Equol extensions/scripts
     (window as any).__ARCANE_INTERNAL_AGENT__ = {
@@ -904,28 +965,8 @@ export class ArcaneTableInternalAgent {
       executeAction: (action: InternalAgentAction) => this.executeLocalAction(action),
     };
 
-    // 2. Subscribe to server SSE bridge so remote Equol A2A requests control the table
-    if (!isStaticGhPages && typeof EventSource !== 'undefined') {
-      try {
-        this.eventSource = new EventSource('/api/a2a/table-events');
-        this.eventSource.addEventListener('edge-ready', () => {
-          this.eventSource?.close();
-          this.eventSource = null;
-        });
-        this.eventSource.addEventListener('table-command', (evt: MessageEvent) => {
-          try {
-            const parsed = JSON.parse(evt.data);
-            if (parsed?.action) {
-              this.executeLocalAction(parsed.action as InternalAgentAction);
-            }
-          } catch {
-            // Ignore malformed event data
-          }
-        });
-      } catch {
-        this.eventSource = null;
-      }
-    }
+    // 2. Subscribe to room-scoped server SSE bridge so remote Equol A2A requests control only this room
+    this.connectSse();
 
     // 3. Same-origin BroadcastChannel bridge (for multi-tab Equol integration)
     if (typeof BroadcastChannel !== 'undefined') {
