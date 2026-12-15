@@ -53,14 +53,14 @@ export default function LanguageTogglePill({
         aria-pressed={lang === 'fa'}
         lang="fa"
         className={cn(
-          'px-2.5 py-0.5 rounded-full text-[11px] font-sans font-medium transition-all cursor-pointer leading-tight',
+          'px-2 py-0.5 rounded-full text-[11px] font-mono font-medium transition-all cursor-pointer leading-tight',
           lang === 'fa'
             ? 'bg-[#dfc088]/25 text-[#faf0d7] border border-[#dfc088]/55 shadow-xs'
             : 'text-slate-400 hover:text-slate-200 border border-transparent'
         )}
         title="فارسی"
       >
-        فارسی
+        FA
       </button>
     </div>
   );

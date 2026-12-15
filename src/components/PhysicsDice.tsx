@@ -6,10 +6,35 @@ export type DiceNotationInput =
   | { sides: string | number; qty?: number }
   | Array<string | { sides: string | number; qty?: number }>;
 
+export type DicePhysicsPreset = 'dice' | 'table';
+
+const PHYSICS_PRESETS: Record<
+  DicePhysicsPreset,
+  { scale: number; spinForce: number; throwForce: number; startingHeight: number }
+> = {
+  dice: {
+    scale: 14,
+    spinForce: 6,
+    throwForce: 5,
+    startingHeight: 8,
+  },
+  table: {
+    scale: 6.2,
+    spinForce: 5.5,
+    throwForce: 3.8,
+    startingHeight: 6.5,
+  },
+};
+
 export interface PhysicsDiceRef {
-  roll: (notation: DiceNotationInput, themeColor?: string, theme?: string) => Promise<any>;
+  roll: (
+    notation: DiceNotationInput,
+    themeColor?: string,
+    theme?: string,
+    preset?: DicePhysicsPreset
+  ) => Promise<any>;
   clear: () => void;
-  updateConfig: (themeColor?: string, theme?: string) => Promise<void>;
+  updateConfig: (themeColor?: string, theme?: string, preset?: DicePhysicsPreset) => Promise<void>;
   isReady: boolean;
 }
 
@@ -18,6 +43,7 @@ interface PhysicsDiceProps {
   initialTheme?: string;
   initialThemeColor?: string;
   isVisible?: boolean;
+  physicsPreset?: DicePhysicsPreset;
 }
 
 function resolveAssetConfig() {
@@ -186,12 +212,18 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
   const [isReady, setIsReady] = useState(false);
 
   // Track themes whose meshes + textures have actually settled in world.onscreen.js
-  // and the last applied theme + themeColor pair so color switches always re-apply cleanly.
+  // and the last applied theme + themeColor + physics preset so switches always re-apply cleanly.
   const settledThemesRef = useRef<Set<string>>(new Set());
-  const appliedConfigRef = useRef<{ theme: string; themeColor?: string } | null>(null);
+  const appliedConfigRef = useRef<{
+    theme: string;
+    themeColor?: string;
+    preset: DicePhysicsPreset;
+  } | null>(null);
   const prefetchedThemesRef = useRef<Set<string>>(new Set());
   const themeResolversRef = useRef<Map<string, Array<() => void>>>(new Map());
   const opQueueRef = useRef<Promise<any>>(Promise.resolve());
+  const activeRollRef = useRef(false);
+  const rollEpochRef = useRef(0);
   const lastSyncedSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const contextLostRef = useRef(false);
 
@@ -201,15 +233,24 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
     return next;
   };
 
-  const waitForThemeSettle = async (box: any, targetTheme: string, themeColor?: string) => {
-    const opts = resolveDiceBoxOptions(targetTheme, themeColor);
+  const waitForThemeSettle = async (
+    box: any,
+    targetTheme: string,
+    themeColor?: string,
+    targetPreset: DicePhysicsPreset = 'dice'
+  ) => {
+    const opts: Record<string, any> = {
+      ...resolveDiceBoxOptions(targetTheme, themeColor),
+      ...PHYSICS_PRESETS[targetPreset],
+    };
     const normalizedTheme = opts.theme as string;
     const normalizedColor = opts.themeColor as string | undefined;
 
     const alreadySettled = settledThemesRef.current.has(normalizedTheme);
     const sameConfig =
       appliedConfigRef.current?.theme === normalizedTheme &&
-      appliedConfigRef.current?.themeColor === normalizedColor;
+      appliedConfigRef.current?.themeColor === normalizedColor &&
+      appliedConfigRef.current?.preset === targetPreset;
 
     if (alreadySettled && sameConfig) {
       return;
@@ -218,7 +259,11 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
     if (alreadySettled) {
       await box.updateConfig(opts);
       await waitAnimationFrames(1);
-      appliedConfigRef.current = { theme: normalizedTheme, themeColor: normalizedColor };
+      appliedConfigRef.current = {
+        theme: normalizedTheme,
+        themeColor: normalizedColor,
+        preset: targetPreset,
+      };
       return;
     }
 
@@ -244,7 +289,11 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
 
       await waitAnimationFrames(1);
       settledThemesRef.current.add(normalizedTheme);
-      appliedConfigRef.current = { theme: normalizedTheme, themeColor: normalizedColor };
+      appliedConfigRef.current = {
+        theme: normalizedTheme,
+        themeColor: normalizedColor,
+        preset: targetPreset,
+      };
     } finally {
       if (settleTimeoutId !== undefined) {
         clearTimeout(settleTimeoutId);
@@ -333,6 +382,9 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
     );
     const uniqueCanvasId = `dice-canvas-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+    const initialPreset: DicePhysicsPreset = props.physicsPreset || 'dice';
+    const initialPresetConfig = PHYSICS_PRESETS[initialPreset];
+
     const box = new DiceBox({
       container: '#physics-dice-box',
       id: uniqueCanvasId,
@@ -341,16 +393,16 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
       theme: initialOptions.theme,
       ...(initialOptions.themeColor ? { themeColor: initialOptions.themeColor } : {}),
       offscreen: false,
-      scale: 14,
-      spinForce: 6,
-      throwForce: 5,
+      scale: initialPresetConfig.scale,
+      spinForce: initialPresetConfig.spinForce,
+      throwForce: initialPresetConfig.throwForce,
       gravity: 1,
       mass: 1,
       friction: 0.8,
       restitution: 0,
       linearDamping: 0.5,
       angularDamping: 0.4,
-      startingHeight: 8,
+      startingHeight: initialPresetConfig.startingHeight,
       settleTimeout: 5000,
       delay: 10,
       enableShadows: true,
@@ -409,6 +461,7 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
         appliedConfigRef.current = {
           theme: initialOptions.theme,
           themeColor: initialOptions.themeColor,
+          preset: initialPreset,
         };
         prefetchedThemesRef.current.add(initialOptions.theme);
 
@@ -451,6 +504,19 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
     if (!isReady || props.isVisible === false) return;
     syncCanvasSize(true);
   }, [isReady, props.isVisible]);
+
+  useEffect(() => {
+    if (!isReady) return;
+    const targetPreset: DicePhysicsPreset = props.physicsPreset || 'dice';
+    enqueueOp(async () => {
+      if (contextLostRef.current || activeRollRef.current) return;
+      const box = diceBoxRef.current;
+      if (!box) return;
+      const currentTheme = appliedConfigRef.current?.theme || props.initialTheme || 'diceOfRolling';
+      const currentColor = appliedConfigRef.current?.themeColor ?? props.initialThemeColor;
+      await waitForThemeSettle(box, currentTheme, currentColor, targetPreset);
+    });
+  }, [isReady, props.physicsPreset, props.initialTheme, props.initialThemeColor]);
 
   useEffect(() => {
     if (!isReady) return;
@@ -524,51 +590,73 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
   }, [isReady]);
 
   useImperativeHandle(ref, () => ({
-    roll: (notation: DiceNotationInput, themeColor?: string, theme?: string) =>
-      enqueueOp(async () => {
-        if (contextLostRef.current) return null;
+    roll: (
+      notation: DiceNotationInput,
+      themeColor?: string,
+      theme?: string,
+      preset?: DicePhysicsPreset
+    ) => {
+      if (activeRollRef.current || contextLostRef.current) {
+        return Promise.resolve(null);
+      }
+      activeRollRef.current = true;
+      const myEpoch = rollEpochRef.current;
 
-        let box = diceBoxRef.current;
-        if (!box && initPromiseRef.current) {
-          box = await Promise.race([
-            initPromiseRef.current,
-            new Promise((r) => setTimeout(() => r(null), 6000)),
-          ]);
-        }
-        if (!box) return null;
-
-        syncCanvasSize(true);
-
-        const options = resolveDiceBoxOptions(theme || props.initialTheme || 'diceOfRolling', themeColor);
-        await waitForThemeSettle(box, options.theme, options.themeColor);
-
-        const preparedNotation = normalizeNotation(notation);
-
-        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      return enqueueOp(async () => {
         try {
-          const rollPromise = box.roll(preparedNotation, options);
-          const result = await Promise.race([
-            rollPromise,
-            new Promise<null>((resolve) => {
-              timeoutId = setTimeout(() => {
-                console.warn('DiceBox roll timed out after 9500ms, resetting board.');
-                try {
-                  box.clear();
-                } catch {
-                  // ignore cleanup errors
-                }
-                resolve(null);
-              }, 9500);
-            }),
-          ]);
-          return result;
+          if (contextLostRef.current || rollEpochRef.current !== myEpoch) return null;
+
+          let box = diceBoxRef.current;
+          if (!box && initPromiseRef.current) {
+            box = await Promise.race([
+              initPromiseRef.current,
+              new Promise((r) => setTimeout(() => r(null), 6000)),
+            ]);
+          }
+          if (!box || rollEpochRef.current !== myEpoch) return null;
+
+          syncCanvasSize(true);
+
+          const targetPreset: DicePhysicsPreset = preset || props.physicsPreset || 'dice';
+          const options = resolveDiceBoxOptions(theme || props.initialTheme || 'diceOfRolling', themeColor);
+          await waitForThemeSettle(box, options.theme, options.themeColor, targetPreset);
+          if (rollEpochRef.current !== myEpoch) return null;
+
+          const preparedNotation = normalizeNotation(notation);
+
+          let timeoutId: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const rollPromise = box.roll(preparedNotation, options);
+            const result = await Promise.race([
+              rollPromise,
+              new Promise<null>((resolve) => {
+                timeoutId = setTimeout(() => {
+                  console.warn('DiceBox roll timed out after 9500ms, resetting board.');
+                  try {
+                    box.clear();
+                  } catch {
+                    // ignore cleanup errors
+                  }
+                  resolve(null);
+                }, 9500);
+              }),
+            ]);
+            return rollEpochRef.current === myEpoch ? result : null;
+          } finally {
+            if (timeoutId !== undefined) {
+              clearTimeout(timeoutId);
+            }
+          }
         } finally {
-          if (timeoutId !== undefined) {
-            clearTimeout(timeoutId);
+          if (rollEpochRef.current === myEpoch) {
+            activeRollRef.current = false;
           }
         }
-      }),
+      });
+    },
     clear: () => {
+      rollEpochRef.current += 1;
+      activeRollRef.current = false;
       if (diceBoxRef.current) {
         try {
           diceBoxRef.current.clear();
@@ -577,21 +665,29 @@ export const PhysicsDice = forwardRef<PhysicsDiceRef, PhysicsDiceProps>((props, 
         }
       }
     },
-    updateConfig: (themeColor?: string, theme?: string) =>
+    updateConfig: (themeColor?: string, theme?: string, preset?: DicePhysicsPreset) =>
       enqueueOp(async () => {
-        if (contextLostRef.current) return;
+        if (contextLostRef.current || activeRollRef.current) return;
         const box = diceBoxRef.current;
         if (!box) return;
+        const targetPreset: DicePhysicsPreset = preset || props.physicsPreset || 'dice';
         const options = resolveDiceBoxOptions(theme || props.initialTheme || 'diceOfRolling', themeColor);
-        await waitForThemeSettle(box, options.theme, options.themeColor);
+        await waitForThemeSettle(box, options.theme, options.themeColor, targetPreset);
       }),
     isReady,
   }));
 
+  const activePreset: DicePhysicsPreset = props.physicsPreset || 'dice';
+
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 w-screen h-screen z-40 pointer-events-none mix-blend-normal overflow-hidden"
+      data-preset={activePreset}
+      className={
+        activePreset === 'table'
+          ? 'fixed inset-0 w-screen h-screen z-[25] pointer-events-none mix-blend-normal overflow-hidden'
+          : 'fixed inset-0 w-screen h-screen z-40 pointer-events-none mix-blend-normal overflow-hidden'
+      }
       style={{ width: '100vw', height: '100vh' }}
     />
   );

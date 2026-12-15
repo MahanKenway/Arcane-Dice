@@ -101,6 +101,9 @@ const CHECK_LABELS_FA: Record<string, string> = {
   'INT Check': 'چک هوش (INT)',
   'WIS Check': 'چک بینش (WIS)',
   'CHA Check': 'چک کاریزما (CHA)',
+  'Death Save': 'تاس مرگ و زندگی',
+  Concentration: 'تمرکز (CON)',
+  'Concentration Save': 'تاس حفظ تمرکز',
 };
 
 export function translateRollNotation(notation: string, lang: AppLanguage): string {
@@ -118,6 +121,9 @@ export function translateCheckLabel(label: string | undefined, lang: AppLanguage
   return label
     .replace(/\(Hit\)/g, '(ضربه)')
     .replace(/\(Dmg\)/g, '(دمیج)')
+    .replace(/\bDeath Save\b/g, 'تاس مرگ و زندگی')
+    .replace(/\bConcentration\b/g, 'حفظ تمرکز')
+    .replace(/\bSave\b/g, 'پرتاب نجات')
     .replace(/\bCheck\b/g, 'چک')
     .replace(/\bAttack\b/g, 'حمله')
     .replace(/\bDamage\b/g, 'دمیج')

@@ -1,16 +1,24 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", "Vazirmatn", system-ui, -apple-system, sans-serif;
+  --font-sans: "Manrope", "Vazirmatn", system-ui, -apple-system, sans-serif;
   --font-serif: "Cormorant Garamond", "Amiri", Georgia, serif;
   --font-mono: "JetBrains Mono", monospace;
 }
 
 @layer base {
   body {
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+  }
+
+  [dir="ltr"] button,
+  [dir="ltr"] input,
+  [dir="ltr"] select,
+  [dir="ltr"] textarea {
+    font-feature-settings: "cv02", "cv03", "cv04", "ss01";
   }
 
   [dir="rtl"],
@@ -123,3 +131,8 @@ textarea:focus-visible,
   pointer-events: none !important;
   z-index: 40 !important;
 }
+
+#physics-dice-box[data-preset="table"] canvas {
+  z-index: 25 !important;
+}
+

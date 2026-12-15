@@ -302,12 +302,76 @@
         }
       },
       "required": ["code", "peerId", "ownerUid", "name", "role", "kicked", "joinedAt"]
+    },
+    "CampaignSave": {
+      "title": "CampaignSave",
+      "description": "Cloud-saved Arcane Table VTT campaign snapshot owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "roomId": {
+          "type": "string",
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mapName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "tokenCount": {
+          "type": "number"
+        },
+        "pinCount": {
+          "type": "number"
+        },
+        "snapshot": {
+          "type": "object",
+          "description": "Native Firestore map of the normalized room state excluding large inline data URLs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "title",
+        "roomId",
+        "mapName",
+        "tokenCount",
+        "pinCount",
+        "snapshot",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}/voicePreferences/{prefId}": {
       "schema": { "$ref": "#/entities/VoiceStudioPreferences" },
       "description": "Authenticated user personal Web Audio DSP and PTT preferences."
+    },
+    "/users/{userId}/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/CampaignSave" },
+      "description": "Authenticated user cloud-saved Arcane Table campaign snapshots."
     },
     "/voiceRooms/{roomId}": {
       "schema": { "$ref": "#/entities/VoiceRoom" },

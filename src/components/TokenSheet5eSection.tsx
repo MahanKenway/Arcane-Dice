@@ -16,6 +16,7 @@ import { L, useAppLanguage } from '../i18n';
 import { createUid } from '../table/presets';
 import { createDefaultTokenStats5e } from '../table/validation';
 import type {
+  TableCombatFxEvent,
   TableCombatState,
   TableSharedRoll,
   TableToken,
@@ -24,6 +25,7 @@ import type {
 
 interface TokenSheet5eSectionProps {
   token: TableToken;
+  targetToken?: TableToken | null;
   canEdit: boolean;
   canManage: boolean;
   soundEnabled: boolean;
@@ -33,6 +35,10 @@ interface TokenSheet5eSectionProps {
   onUpsertToken: (token: TableToken) => void;
   onUpdateCombat: (combat: TableCombatState) => void;
   onBroadcastRoll: (roll: TableSharedRoll) => void;
+  onCombatFx?: (fx: Omit<TableCombatFxEvent, 'id' | 'timestamp'>) => void;
+  onRollTableNotation?: (
+    expr: string
+  ) => Promise<{ total: number; rolls: number[]; clean: string } | null>;
 }
 
 const ABILITY_KEYS: Array<{
@@ -81,6 +87,7 @@ function evaluateDiceExpression(expr: string): { total: number; rolls: number[];
 
 export default function TokenSheet5eSection({
   token,
+  targetToken = null,
   canEdit,
   canManage,
   soundEnabled,
@@ -90,6 +97,8 @@ export default function TokenSheet5eSection({
   onUpsertToken,
   onUpdateCombat,
   onBroadcastRoll,
+  onCombatFx,
+  onRollTableNotation,
 }: TokenSheet5eSectionProps) {
   const { lang, isFa } = useAppLanguage();
   const stats: TableTokenStats5e = token.stats5e || createDefaultTokenStats5e();
@@ -97,6 +106,7 @@ export default function TokenSheet5eSection({
   const [newAtkBonus, setNewAtkBonus] = useState('5');
   const [newAtkDamage, setNewAtkDamage] = useState('1d8+3');
   const [showAddAttack, setShowAddAttack] = useState(false);
+  const rollingRef = React.useRef(false);
 
   const patchStats = (patch: Partial<TableTokenStats5e>) => {
     onUpsertToken({
@@ -108,45 +118,64 @@ export default function TokenSheet5eSection({
     });
   };
 
-  const handleRollAbility = (label: string, score: number) => {
-    const { mod, text } = formatMod(score);
-    const raw = Math.floor(Math.random() * 20) + 1;
-    const total = raw + mod;
-    soundFx.rollStart(soundEnabled);
-    if (raw === 20) soundFx.criticalSuccess(soundEnabled);
-    else if (raw === 1) soundFx.criticalFailure(soundEnabled);
-    onBroadcastRoll({
-      id: createUid('roll'),
-      senderName: token.name || localPeerName,
-      senderColor: token.borderColor || localPeerColor,
-      checkLabel: `${label} Check`,
-      notation: `1d20${text}`,
-      total,
-      rolls: [raw],
-      isCriticalSuccess: raw === 20,
-      isCriticalFailure: raw === 1,
-      timestamp: Date.now(),
-    });
+  const handleRollAbility = async (label: string, score: number) => {
+    if (rollingRef.current) return;
+    rollingRef.current = true;
+    try {
+      const { mod, text } = formatMod(score);
+      soundFx.rollStart(soundEnabled);
+      const phys = onRollTableNotation ? await onRollTableNotation(`1d20${text}`) : null;
+      const raw = phys?.rolls[0] ?? Math.floor(Math.random() * 20) + 1;
+      const total = phys ? phys.total : raw + mod;
+      if (raw === 20) soundFx.criticalSuccess(soundEnabled);
+      else if (raw === 1) soundFx.criticalFailure(soundEnabled);
+      onBroadcastRoll({
+        id: createUid('roll'),
+        senderName: token.name || localPeerName,
+        senderColor: token.borderColor || localPeerColor,
+        checkLabel: `${label} Check`,
+        notation: `1d20${text}`,
+        total,
+        rolls: [raw],
+        isCriticalSuccess: raw === 20,
+        isCriticalFailure: raw === 1,
+        timestamp: Date.now(),
+      });
+    } finally {
+      rollingRef.current = false;
+    }
   };
 
-  const handleRollInitiative = () => {
-    const dexMod = formatMod(stats.dex).mod;
-    const totalBonus = dexMod + (stats.initBonus || 0);
-    const raw = Math.floor(Math.random() * 20) + 1;
-    const total = raw + totalBonus;
-    soundFx.rollStart(soundEnabled);
-    onBroadcastRoll({
-      id: createUid('roll'),
-      senderName: token.name || localPeerName,
-      senderColor: token.borderColor || localPeerColor,
-      checkLabel: 'Initiative',
-      notation: `1d20${totalBonus >= 0 ? `+${totalBonus}` : totalBonus}`,
-      total,
-      rolls: [raw],
-      isCriticalSuccess: raw === 20,
-      isCriticalFailure: raw === 1,
-      timestamp: Date.now(),
-    });
+  const handleRollInitiative = async () => {
+    if (rollingRef.current) return;
+    rollingRef.current = true;
+    let total = 0;
+    let dexMod = 0;
+    try {
+      dexMod = formatMod(stats.dex).mod;
+      const totalBonus = dexMod + (stats.initBonus || 0);
+      const bonusStr = totalBonus >= 0 ? `+${totalBonus}` : `${totalBonus}`;
+      soundFx.rollStart(soundEnabled);
+      const phys = onRollTableNotation ? await onRollTableNotation(`1d20${bonusStr}`) : null;
+      const raw = phys?.rolls[0] ?? Math.floor(Math.random() * 20) + 1;
+      total = phys ? phys.total : raw + totalBonus;
+      if (raw === 20) soundFx.criticalSuccess(soundEnabled);
+      else if (raw === 1) soundFx.criticalFailure(soundEnabled);
+      onBroadcastRoll({
+        id: createUid('roll'),
+        senderName: token.name || localPeerName,
+        senderColor: token.borderColor || localPeerColor,
+        checkLabel: 'Initiative',
+        notation: `1d20${bonusStr}`,
+        total,
+        rolls: [raw],
+        isCriticalSuccess: raw === 20,
+        isCriticalFailure: raw === 1,
+        timestamp: Date.now(),
+      });
+    } finally {
+      rollingRef.current = false;
+    }
 
     const existing = combat.entries.find((e) => e.tokenId === token.id);
     if (existing) {
@@ -175,37 +204,185 @@ export default function TokenSheet5eSection({
     }
   };
 
-  const handleRollAttack = (atkName: string, bonus: number) => {
-    const raw = Math.floor(Math.random() * 20) + 1;
-    const total = raw + bonus;
-    soundFx.rollStart(soundEnabled);
-    if (raw === 20) soundFx.criticalSuccess(soundEnabled);
-    else if (raw === 1) soundFx.criticalFailure(soundEnabled);
-    onBroadcastRoll({
-      id: createUid('roll'),
-      senderName: token.name || localPeerName,
-      senderColor: token.borderColor || localPeerColor,
-      checkLabel: `${atkName} (Hit)`,
-      notation: `1d20${bonus >= 0 ? `+${bonus}` : bonus}`,
-      total,
-      rolls: [raw],
-      isCriticalSuccess: raw === 20,
-      isCriticalFailure: raw === 1,
-      timestamp: Date.now(),
-    });
+  const handleRollAttack = async (atkName: string, bonus: number) => {
+    if (rollingRef.current) return;
+    rollingRef.current = true;
+    try {
+      const bonusStr = bonus >= 0 ? `+${bonus}` : `${bonus}`;
+      soundFx.rollStart(soundEnabled);
+      const isSpellLike = /fire|bolt|ray|eldritch|spell|arcane|magic|blast|wand|staff/i.test(atkName);
+      if (isSpellLike) {
+        soundFx.spellCast(soundEnabled);
+      } else {
+        soundFx.swordSlash(soundEnabled);
+      }
+
+      const phys = onRollTableNotation ? await onRollTableNotation(`1d20${bonusStr}`) : null;
+      const raw = phys?.rolls[0] ?? Math.floor(Math.random() * 20) + 1;
+      const total = phys ? phys.total : raw + bonus;
+
+      let attackOutcome: TableSharedRoll['attackOutcome'];
+      if (targetToken) {
+        if (raw === 20) attackOutcome = 'crit_hit';
+        else if (raw === 1) attackOutcome = 'crit_miss';
+        else attackOutcome = total >= targetToken.ac ? 'hit' : 'miss';
+      }
+
+      if (raw === 20) soundFx.criticalSuccess(soundEnabled);
+      else if (raw === 1) soundFx.criticalFailure(soundEnabled);
+      else if (attackOutcome === 'hit') soundFx.hitImpact(soundEnabled);
+      else if (attackOutcome === 'miss') soundFx.missWhoosh(soundEnabled);
+
+      if (onCombatFx) {
+        const fxX = targetToken ? targetToken.x : token.x;
+        const fxY = targetToken ? targetToken.y : token.y;
+        const isMiss = attackOutcome === 'miss' || attackOutcome === 'crit_miss';
+        onCombatFx({
+          kind: isMiss ? 'miss' : isSpellLike ? 'spell' : 'slash',
+          x: token.x,
+          y: token.y,
+          targetX: fxX,
+          targetY: fxY,
+          color: isMiss ? '#94a3b8' : isSpellLike ? '#38bdf8' : '#f59e0b',
+          label:
+            attackOutcome === 'crit_hit'
+              ? 'CRIT!'
+              : attackOutcome === 'hit'
+              ? 'HIT'
+              : attackOutcome === 'crit_miss'
+              ? 'FUMBLE'
+              : attackOutcome === 'miss'
+              ? 'MISS'
+              : atkName,
+          isCrit: raw === 20,
+        });
+      }
+
+      onBroadcastRoll({
+        id: createUid('roll'),
+        senderName: token.name || localPeerName,
+        senderColor: token.borderColor || localPeerColor,
+        checkLabel: `${atkName} (Hit)`,
+        notation: `1d20${bonusStr}`,
+        total,
+        rolls: [raw],
+        isCriticalSuccess: raw === 20,
+        isCriticalFailure: raw === 1,
+        targetTokenId: targetToken?.id,
+        targetName: targetToken?.name,
+        targetAc: targetToken?.ac,
+        attackOutcome,
+        timestamp: Date.now(),
+      });
+    } finally {
+      rollingRef.current = false;
+    }
   };
 
-  const handleRollDamage = (atkName: string, damageExpr: string) => {
-    const res = evaluateDiceExpression(damageExpr);
-    soundFx.click(soundEnabled);
+  const handleRollDamage = async (atkName: string, damageExpr: string) => {
+    if (rollingRef.current) return;
+    rollingRef.current = true;
+    try {
+      soundFx.rollStart(soundEnabled);
+      const phys = onRollTableNotation ? await onRollTableNotation(damageExpr) : null;
+      const res = phys || evaluateDiceExpression(damageExpr);
+      soundFx.hitImpact(soundEnabled);
+      if (onCombatFx && targetToken) {
+        onCombatFx({
+          kind: 'hit',
+          x: targetToken.x,
+          y: targetToken.y,
+          color: '#f43f5e',
+          label: `-${res.total}`,
+        });
+      }
+      onBroadcastRoll({
+        id: createUid('roll'),
+        senderName: token.name || localPeerName,
+        senderColor: token.borderColor || localPeerColor,
+        checkLabel: `${atkName} (Dmg)`,
+        notation: res.clean,
+        total: res.total,
+        rolls: res.rolls,
+        targetTokenId: targetToken?.id,
+        targetName: targetToken?.name,
+        suggestedDamage: Math.max(0, res.total),
+        timestamp: Date.now(),
+      });
+    } finally {
+      rollingRef.current = false;
+    }
+  };
+
+  const handleRollDeathSave = async () => {
+    if (!canEdit || rollingRef.current) return;
+    rollingRef.current = true;
+    let raw = 10;
+    try {
+      soundFx.rollStart(soundEnabled);
+      const phys = onRollTableNotation ? await onRollTableNotation('1d20') : null;
+      raw = phys?.rolls[0] ?? Math.floor(Math.random() * 20) + 1;
+    } finally {
+      rollingRef.current = false;
+    }
+
+    if (raw === 20) {
+      soundFx.criticalSuccess(soundEnabled);
+      soundFx.healChime(soundEnabled);
+      onUpsertToken({
+        ...token,
+        hpCurrent: Math.max(1, token.hpCurrent),
+        stats5e: {
+          ...stats,
+          deathSaves: { successes: 0, failures: 0 },
+        },
+      });
+      onCombatFx?.({
+        kind: 'heal',
+        x: token.x,
+        y: token.y,
+        color: '#34d399',
+        label: '+1 HP',
+        isCrit: true,
+      });
+    } else if (raw === 1) {
+      soundFx.criticalFailure(soundEnabled);
+      patchStats({
+        deathSaves: {
+          successes: stats.deathSaves.successes,
+          failures: Math.min(3, stats.deathSaves.failures + 2),
+        },
+      });
+    } else if (raw >= 10) {
+      soundFx.click(soundEnabled);
+      patchStats({
+        deathSaves: {
+          successes: Math.min(3, stats.deathSaves.successes + 1),
+          failures: stats.deathSaves.failures,
+        },
+      });
+    } else {
+      soundFx.missWhoosh(soundEnabled);
+      patchStats({
+        deathSaves: {
+          successes: stats.deathSaves.successes,
+          failures: Math.min(3, stats.deathSaves.failures + 1),
+        },
+      });
+    }
+
     onBroadcastRoll({
       id: createUid('roll'),
       senderName: token.name || localPeerName,
       senderColor: token.borderColor || localPeerColor,
-      checkLabel: `${atkName} (Dmg)`,
-      notation: res.clean,
-      total: res.total,
-      rolls: res.rolls,
+      checkLabel: 'Death Save',
+      notation: '1d20',
+      total: raw,
+      rolls: [raw],
+      dcTarget: 10,
+      dcPassed: raw >= 10,
+      isCriticalSuccess: raw === 20,
+      isCriticalFailure: raw === 1,
       timestamp: Date.now(),
     });
   };
@@ -374,20 +551,32 @@ export default function TokenSheet5eSection({
               : 'border-white/10 bg-[#14121e]'
           )}
         >
-          <div className="flex items-center justify-between text-[11px]">
+          <div className="flex items-center justify-between text-[11px] gap-1.5">
             <span className="flex items-center gap-1 text-rose-200 font-medium">
               <Skull weight="duotone" className="w-3.5 h-3.5 text-rose-300" />
               <span>{L(lang, 'Death Saves', 'تاس مرگ و زندگی')}</span>
             </span>
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => patchStats({ deathSaves: { successes: 0, failures: 0 } })}
-                className="text-[10px] text-slate-400 hover:text-white cursor-pointer"
-              >
-                {L(lang, 'Reset', 'ریست')}
-              </button>
-            )}
+            <div className="flex items-center gap-1.5">
+              {canEdit && token.hpCurrent === 0 && (
+                <button
+                  type="button"
+                  onClick={handleRollDeathSave}
+                  className="px-2 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 border border-rose-300/45 text-rose-100 text-[10px] font-semibold cursor-pointer flex items-center gap-1"
+                >
+                  <DiceFive className="w-3 h-3" />
+                  <span>{L(lang, 'Roll d20', 'تاس d20')}</span>
+                </button>
+              )}
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => patchStats({ deathSaves: { successes: 0, failures: 0 } })}
+                  className="text-[10px] text-slate-400 hover:text-white cursor-pointer"
+                >
+                  {L(lang, 'Reset', 'ریست')}
+                </button>
+              )}
+            </div>
           </div>
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-1">

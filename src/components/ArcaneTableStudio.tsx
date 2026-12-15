@@ -6,10 +6,12 @@ import {
   ArrowsOutSimple,
   Broadcast,
   Camera,
+  ChatCircleText,
   Check,
   CloudRain,
   Compass,
   Copy,
+  CrosshairSimple,
   CrownSimple,
   Cube,
   Cursor,
@@ -20,6 +22,7 @@ import {
   Eye,
   EyeSlash,
   Feather,
+  Fire,
   Flame,
   HandGrabbing,
   Heart,
@@ -43,6 +46,7 @@ import {
   Plus,
   Ruler,
   ShieldCheck,
+  ShieldWarning,
   SidebarSimple,
   SignIn,
   Snowflake,
@@ -60,6 +64,7 @@ import {
 import { cn } from '../utils';
 import { soundFx } from '../utils/soundFx';
 import type { RollResult, DiceType } from '../gameLogic';
+import type { DiceNotationInput } from './PhysicsDice';
 import ArcaneTableCanvas, {
   type ArcaneTableCanvasHandle,
   type CanvasSnapOverride,
@@ -74,6 +79,7 @@ import {
   CHARACTER_3D_CATALOG,
   getPropBlueprintImageUrl,
   MODEL_3D_CATALOG,
+  parseTableRollMiniDice,
   type Character3DCatalogItem,
   type Character3DCategory,
   type Model3DCatalogItem,
@@ -83,11 +89,14 @@ import {
   createStarterTokenFromPreset,
   createUid,
   DND_CONDITIONS,
+  isTokenInsideSpellTemplate,
   PIN_CATEGORY_META,
   prepareAndUploadGlbModel,
   prepareAndUploadTableImage,
+  SPELL_TEMPLATE_PRESETS,
   STARTER_MAP_PRESETS,
   STARTER_TOKEN_PRESETS,
+  type SpellTemplatePreset,
   type StarterTokenPreset,
 } from '../table/presets';
 import {
@@ -96,12 +105,15 @@ import {
   type FogBrushMode,
   type PinCategory,
   type TableAtmospherePreset,
+  type TableCombatFxEvent,
   type TableCombatState,
+  type TableHandout,
   type TableMapProp,
   type TablePin,
   type TablePingEvent,
   type TableSharedRoll,
   type TableSoundscapeMood,
+  type TableSpellTemplate,
   type TableToken,
   type TableToolMode,
   type TokenCrop,
@@ -126,6 +138,7 @@ import {
   VOICE_SOUNDBOARD_CUES,
 } from '../table/voiceAudioEngine';
 import PartyInvitePanel from './PartyInvitePanel';
+import TableCommsPanel from './TableCommsPanel';
 import VoiceStudioPanel from './VoiceStudioPanel';
 import type {
   IkolCanvasContextSummary,
@@ -156,6 +169,13 @@ interface ArcaneTableStudioProps {
   latestDiceRoll: RollResult | null;
   onOpenDiceMode: () => void;
   onTableRollReceived?: (roll: TableSharedRoll) => void;
+  onRollTablePhysicsDice?: (
+    notation: DiceNotationInput
+  ) => Promise<{
+    rolls: Array<{ type: DiceType; value: number }>;
+    total: number;
+  } | null>;
+  onClearTablePhysicsDice?: () => void;
   onCanvasContextChange?: (ctx: IkolCanvasContextSummary) => void;
   pendingIkolPin?: IkolMapHookSuggestion | null;
   onConsumePendingIkolPin?: () => void;
@@ -178,7 +198,7 @@ interface CustomTokenDraft {
 }
 
 const ACCENT_COLORS = ['#e5c17b', '#38bdf8', '#34d399', '#c084fc', '#fb923c', '#f43f5e'];
-const QUICK_ROLL_DICE: DiceType[] = ['d20', 'd12', 'd10', 'd8', 'd6', 'd4'];
+const QUICK_ROLL_DICE: DiceType[] = ['d20', 'd12', 'd10', 'd8', 'd6', 'd4', 'd100'];
 const HEX_CLIP_PATH = 'polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)';
 
 function computeTokenCrop(draft: CustomTokenDraft): TokenCrop | undefined {
@@ -203,6 +223,8 @@ export default function ArcaneTableStudio({
   latestDiceRoll,
   onOpenDiceMode,
   onTableRollReceived,
+  onRollTablePhysicsDice,
+  onClearTablePhysicsDice,
   onCanvasContextChange,
   pendingIkolPin,
   onConsumePendingIkolPin,
@@ -248,8 +270,13 @@ export default function ArcaneTableStudio({
   const [tableNotice, setTableNotice] = useState<string | null>(null);
 
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+  const [targetTokenId, setTargetTokenId] = useState<string | null>(null);
   const [selectedPropId, setSelectedPropId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [armedTemplatePreset, setArmedTemplatePreset] = useState<SpellTemplatePreset>(
+    SPELL_TEMPLATE_PRESETS[0]
+  );
   const [tokenInspectorTab, setTokenInspectorTab] = useState<'vitals' | 'sheet'>('vitals');
   const [hpCurrentDraft, setHpCurrentDraft] = useState<string>('');
   const [hpMaxDraft, setHpMaxDraft] = useState<string>('');
@@ -259,10 +286,20 @@ export default function ArcaneTableStudio({
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<'tokens' | 'map' | 'voice'>('tokens');
+  const [activeTab, setActiveTab] = useState<'tokens' | 'map' | 'comms' | 'voice'>('tokens');
   const [zoomPercent, setZoomPercent] = useState<number>(100);
   const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(null);
   const [activePings, setActivePings] = useState<TablePingEvent[]>([]);
+  const [activeCombatFx, setActiveCombatFx] = useState<TableCombatFxEvent[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [presentedHandout, setPresentedHandout] = useState<TableHandout | null>(null);
+  const [concentrationPrompt, setConcentrationPrompt] = useState<{
+    tokenId: string;
+    tokenName: string;
+    tokenColor: string;
+    dc: number;
+    conMod: number;
+  } | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   // Shared live backdrop state for dashersw/liquid-glass-js WebGL surfaces
@@ -296,6 +333,9 @@ export default function ArcaneTableStudio({
   const rtcSignalHandlerRef = useRef<(fromPeerId: string, signal: any) => void>(() => {});
   const soundboardBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pingTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const fxTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const lastSeenChatCountRef = useRef<number>(0);
+  const lastPresentedHandoutTsRef = useRef<number>(0);
   const [soundboardBanner, setSoundboardBanner] = useState<string | null>(null);
   const [voiceSyncMeta, setVoiceSyncMeta] = useState<{
     voiceJoined: boolean;
@@ -318,6 +358,8 @@ export default function ArcaneTableStudio({
       }
       pingTimersRef.current.forEach((t) => clearTimeout(t));
       pingTimersRef.current.clear();
+      fxTimersRef.current.forEach((t) => clearTimeout(t));
+      fxTimersRef.current.clear();
       ambientEngineRef.current?.dispose();
       ambientEngineRef.current = null;
     };
@@ -326,8 +368,11 @@ export default function ArcaneTableStudio({
   // Clear selection when switching rooms so stale inspector overlays don't linger
   useEffect(() => {
     setSelectedTokenId(null);
+    setTargetTokenId(null);
     setSelectedPropId(null);
     setSelectedPinId(null);
+    setSelectedTemplateId(null);
+    setConcentrationPrompt(null);
   }, [roomId]);
 
   const showSoundboardBanner = useCallback((label: string) => {
@@ -350,11 +395,21 @@ export default function ArcaneTableStudio({
     pingTimersRef.current.add(timer);
   }, []);
 
+  const pushTransientCombatFx = useCallback((fx: TableCombatFxEvent) => {
+    setActiveCombatFx((prev) => [...prev.slice(-10), fx]);
+    const timer = setTimeout(() => {
+      fxTimersRef.current.delete(timer);
+      setActiveCombatFx((prev) => prev.filter((item) => item.id !== fx.id));
+    }, 950);
+    fxTimersRef.current.add(timer);
+  }, []);
+
   const sync = useTableSync({
     roomId,
     profile,
     voiceState: voiceSyncMeta,
     onRemotePing: handleRemotePing,
+    onCombatFx: pushTransientCombatFx,
     onWebRtcSignal: (fromPeerId, signal) => {
       rtcSignalHandlerRef.current(fromPeerId, signal);
     },
@@ -376,6 +431,63 @@ export default function ArcaneTableStudio({
       setTableNotice(message);
     },
   });
+
+  const emitCombatFx = useCallback(
+    (partial: Omit<TableCombatFxEvent, 'id' | 'timestamp'>) => {
+      const fx: TableCombatFxEvent = {
+        ...partial,
+        id: createUid('fx'),
+        timestamp: Date.now(),
+      };
+      pushTransientCombatFx(fx);
+      sync.emitCombatFx(fx);
+    },
+    [pushTransientCombatFx, sync.emitCombatFx]
+  );
+
+  // Track unread chat messages & auto-present shared Handouts
+  useEffect(() => {
+    const count = sync.roomState.chatMessages.length;
+    if (activeTab === 'comms' && drawerOpen) {
+      lastSeenChatCountRef.current = count;
+      setUnreadChatCount(0);
+    } else if (count > lastSeenChatCountRef.current) {
+      const added = sync.roomState.chatMessages.slice(lastSeenChatCountRef.current);
+      const visibleNew = added.filter(
+        (m) =>
+          m.senderPeerId !== profile.peerId &&
+          (!m.recipientPeerId || m.recipientPeerId === profile.peerId)
+      );
+      if (visibleNew.length > 0) {
+        setUnreadChatCount((u) => u + visibleNew.length);
+      }
+      lastSeenChatCountRef.current = count;
+    } else if (count < lastSeenChatCountRef.current) {
+      lastSeenChatCountRef.current = count;
+    }
+  }, [sync.roomState.chatMessages, activeTab, drawerOpen, profile.peerId]);
+
+  useEffect(() => {
+    let newest: TableHandout | null = null;
+    for (const h of sync.roomState.handouts) {
+      if (!h.presentedAt) continue;
+      if (h.recipientPeerId && h.recipientPeerId !== profile.peerId && profile.role !== 'gm') {
+        continue;
+      }
+      if (
+        h.presentedAt > lastPresentedHandoutTsRef.current &&
+        Date.now() - h.presentedAt < 25000 &&
+        (!newest || h.presentedAt > (newest.presentedAt || 0))
+      ) {
+        newest = h;
+      }
+    }
+    if (newest && newest.presentedAt) {
+      lastPresentedHandoutTsRef.current = newest.presentedAt;
+      setPresentedHandout(newest);
+      soundFx.healChime(soundEnabled);
+    }
+  }, [sync.roomState.handouts, profile.peerId, profile.role, soundEnabled]);
 
   const isGm = profile.role === 'gm';
   const effectiveIsGmView = isGm && isGmView;
@@ -407,6 +519,13 @@ export default function ArcaneTableStudio({
     else if (toolMode === 'measure' && !effectivePermissions.measure) setToolMode('select');
     else if (toolMode === 'draw' && !effectivePermissions.draw) setToolMode('select');
     else if (
+      toolMode === 'template' &&
+      !isGm &&
+      !effectivePermissions.draw &&
+      !effectivePermissions.manageTokens
+    ) {
+      setToolMode('select');
+    } else if (
       toolMode === 'eraser' &&
       !effectivePermissions.draw &&
       !effectivePermissions.eraseAny &&
@@ -463,7 +582,53 @@ export default function ArcaneTableStudio({
   const lastForwardedRollIdRef = useRef<string | null>(null);
   const emittedAppRollIdsRef = useRef<Set<string>>(new Set());
   const lastObservedTableRollIdRef = useRef<string | null>(null);
+  const localPhysicsRolledIdsRef = useRef<Set<string>>(new Set());
+  const quickRollLockRef = useRef(false);
   const mountTimeRef = useRef<number>(Date.now());
+  const tableRollClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [activeTableRollBanner, setActiveTableRollBanner] = useState<TableSharedRoll | null>(null);
+
+  const scheduleTableDiceCleanup = useCallback(
+    (shared: TableSharedRoll) => {
+      setActiveTableRollBanner(shared);
+      if (tableRollClearTimerRef.current !== null) {
+        clearTimeout(tableRollClearTimerRef.current);
+      }
+      tableRollClearTimerRef.current = setTimeout(() => {
+        tableRollClearTimerRef.current = null;
+        setActiveTableRollBanner(null);
+        onClearTablePhysicsDice?.();
+      }, 9000);
+    },
+    [onClearTablePhysicsDice]
+  );
+
+  const dismissTableDiceBanner = useCallback(() => {
+    if (tableRollClearTimerRef.current !== null) {
+      clearTimeout(tableRollClearTimerRef.current);
+      tableRollClearTimerRef.current = null;
+    }
+    setActiveTableRollBanner(null);
+    onClearTablePhysicsDice?.();
+  }, [onClearTablePhysicsDice]);
+
+  useEffect(() => {
+    if (!isActive) {
+      if (tableRollClearTimerRef.current !== null) {
+        clearTimeout(tableRollClearTimerRef.current);
+        tableRollClearTimerRef.current = null;
+      }
+      setActiveTableRollBanner(null);
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    return () => {
+      if (tableRollClearTimerRef.current !== null) {
+        clearTimeout(tableRollClearTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!latestDiceRoll || latestDiceRoll.id === lastForwardedRollIdRef.current) return;
@@ -486,20 +651,49 @@ export default function ArcaneTableStudio({
     sync.broadcastRoll(shared);
   }, [latestDiceRoll, profile.name, profile.color, sync.broadcastRoll]);
 
-  // Reverse sync: every Quick Roll, 5e Sheet roll, Initiative roll, or remote Party roll flows into Arcane Dice
+  // Reverse sync: every Quick Roll, 5e Sheet roll, Initiative roll, or remote Party roll flows into Arcane Dice & visually drops miniature 3D physics dice when on the Table
   useEffect(() => {
-    if (!onTableRollReceived) return;
     const latest = sync.roomState.recentRolls[0];
     if (!latest || latest.id === lastObservedTableRollIdRef.current) return;
     lastObservedTableRollIdRef.current = latest.id;
-    if (emittedAppRollIdsRef.current.has(latest.id)) return;
-    if (latest.timestamp < mountTimeRef.current - 5000 || Date.now() - latest.timestamp > 25000) {
-      return;
+
+    const isFresh =
+      latest.timestamp >= mountTimeRef.current - 5000 && Date.now() - latest.timestamp <= 25000;
+
+    if (isActive && isFresh) {
+      scheduleTableDiceCleanup(latest);
+      if (!localPhysicsRolledIdsRef.current.has(latest.id) && onRollTablePhysicsDice) {
+        localPhysicsRolledIdsRef.current.add(latest.id);
+        const specs = parseTableRollMiniDice(latest);
+        if (specs.length > 0) {
+          const counts: Record<string, number> = {};
+          for (const s of specs) {
+            counts[s.dieType] = (counts[s.dieType] || 0) + 1;
+          }
+          const notationItems = Object.entries(counts).map(([dieType, qty]) => ({
+            sides: dieType,
+            qty,
+          }));
+          if (notationItems.length > 0) {
+            void onRollTablePhysicsDice(notationItems);
+          }
+        }
+      }
     }
+
+    if (!onTableRollReceived) return;
+    if (emittedAppRollIdsRef.current.has(latest.id)) return;
+    if (!isFresh) return;
     lastForwardedRollIdRef.current = latest.id;
     emittedAppRollIdsRef.current.add(latest.id);
     onTableRollReceived(latest);
-  }, [sync.roomState.recentRolls, onTableRollReceived]);
+  }, [
+    sync.roomState.recentRolls,
+    isActive,
+    onTableRollReceived,
+    onRollTablePhysicsDice,
+    scheduleTableDiceCleanup,
+  ]);
 
   // Synchronize ambient party soundscape locally across all clients
   useEffect(() => {
@@ -636,28 +830,90 @@ export default function ArcaneTableStudio({
     onConsumePendingIkolPin,
   ]);
 
-  const handleQuickTableRoll = (dice: DiceType) => {
-    soundFx.rollStart(soundEnabled);
-    const sides = parseInt(dice.slice(1), 10);
-    const val = Math.floor(Math.random() * sides) + 1;
-    const isCrit = dice === 'd20' && val === 20;
-    const isFail = dice === 'd20' && val === 1;
-    const shared: TableSharedRoll = {
-      id: createUid('roll'),
-      senderName: profile.name,
-      senderColor: profile.color,
-      checkLabel: `Quick ${dice.toUpperCase()}`,
-      notation: `1${dice}`,
-      total: val,
-      rolls: [val],
-      isCriticalSuccess: isCrit,
-      isCriticalFailure: isFail,
-      timestamp: Date.now(),
-    };
-    sync.broadcastRoll(shared);
-    if (isCrit) soundFx.criticalSuccess(soundEnabled);
-    else if (isFail) soundFx.criticalFailure(soundEnabled);
-    else soundFx.click(soundEnabled);
+  const rollTableNotation = useCallback(
+    async (
+      expr: string
+    ): Promise<{ total: number; rolls: number[]; clean: string } | null> => {
+      const clean = expr.replace(/\s+/g, '').toLowerCase();
+      const match = clean.match(/^(\d*)d(\d+)([+-]\d+)?$/);
+      if (!match) {
+        const flat = parseInt(clean, 10);
+        if (Number.isFinite(flat)) return { total: flat, rolls: [flat], clean: String(flat) };
+        return null;
+      }
+      const count = Math.max(1, Math.min(20, parseInt(match[1] || '1', 10)));
+      const sides = Math.max(2, Math.min(100, parseInt(match[2], 10)));
+      const bonus = parseInt(match[3] || '0', 10);
+      const cleanNotation = `${count}d${sides}${bonus !== 0 ? (bonus > 0 ? `+${bonus}` : bonus) : ''}`;
+      const supportedSides = [4, 6, 8, 10, 12, 20, 100];
+
+      if (onRollTablePhysicsDice && supportedSides.includes(sides)) {
+        const phys = await onRollTablePhysicsDice(`${count}d${sides}`);
+        if (phys && phys.rolls.length > 0) {
+          const vals = phys.rolls.map((r) => r.value);
+          const sum = vals.reduce((acc, v) => acc + v, 0);
+          return {
+            total: sum + bonus,
+            rolls: vals,
+            clean: cleanNotation,
+          };
+        }
+      }
+
+      const rolls: number[] = [];
+      let sum = 0;
+      for (let i = 0; i < count; i += 1) {
+        const v = Math.floor(Math.random() * sides) + 1;
+        rolls.push(v);
+        sum += v;
+      }
+      return {
+        total: sum + bonus,
+        rolls,
+        clean: cleanNotation,
+      };
+    },
+    [onRollTablePhysicsDice]
+  );
+
+  const handleBroadcastTablePhysicsRoll = useCallback(
+    (shared: TableSharedRoll) => {
+      localPhysicsRolledIdsRef.current.add(shared.id);
+      scheduleTableDiceCleanup(shared);
+      sync.broadcastRoll(shared);
+    },
+    [sync.broadcastRoll, scheduleTableDiceCleanup]
+  );
+
+  const handleQuickTableRoll = async (dice: DiceType) => {
+    if (quickRollLockRef.current) return;
+    quickRollLockRef.current = true;
+    try {
+      soundFx.rollStart(soundEnabled);
+      const res = await rollTableNotation(`1${dice}`);
+      const sides = parseInt(dice.slice(1), 10);
+      const val = res?.rolls[0] ?? Math.floor(Math.random() * sides) + 1;
+      const isCrit = dice === 'd20' && val === 20;
+      const isFail = dice === 'd20' && val === 1;
+      const shared: TableSharedRoll = {
+        id: createUid('roll'),
+        senderName: profile.name,
+        senderColor: profile.color,
+        checkLabel: `Quick ${dice.toUpperCase()}`,
+        notation: `1${dice}`,
+        total: res?.total ?? val,
+        rolls: res?.rolls ?? [val],
+        isCriticalSuccess: isCrit,
+        isCriticalFailure: isFail,
+        timestamp: Date.now(),
+      };
+      handleBroadcastTablePhysicsRoll(shared);
+      if (isCrit) soundFx.criticalSuccess(soundEnabled);
+      else if (isFail) soundFx.criticalFailure(soundEnabled);
+      else soundFx.click(soundEnabled);
+    } finally {
+      quickRollLockRef.current = false;
+    }
   };
 
   const selectedToken = useMemo(() => {
@@ -665,6 +921,146 @@ export default function ArcaneTableStudio({
     if (!tok || (tok.hiddenFromPlayers && !effectiveIsGmView)) return null;
     return tok;
   }, [sync.roomState.tokens, selectedTokenId, effectiveIsGmView]);
+
+  const targetToken = useMemo(() => {
+    const tok = sync.roomState.tokens.find((t) => t.id === targetTokenId) || null;
+    if (!tok || (tok.hiddenFromPlayers && !effectiveIsGmView)) return null;
+    return tok;
+  }, [sync.roomState.tokens, targetTokenId, effectiveIsGmView]);
+
+  const selectedTemplate = useMemo(
+    () => sync.roomState.spellTemplates.find((t) => t.id === selectedTemplateId) || null,
+    [sync.roomState.spellTemplates, selectedTemplateId]
+  );
+
+  const applyRollHpToToken = useCallback(
+    (amount: number, mode: 'damage' | 'half' | 'heal', explicitTokenId?: string) => {
+      const recipient =
+        (explicitTokenId
+          ? sync.roomState.tokens.find((t) => t.id === explicitTokenId)
+          : null) ||
+        targetToken ||
+        selectedToken;
+      if (!recipient) return;
+      const canModify =
+        isGm ||
+        effectivePermissions.manageTokens ||
+        (effectivePermissions.moveOwnTokens && recipient.ownerPeerId === profile.peerId);
+      if (!canModify) return;
+
+      const safeAmt = Math.max(0, Math.round(amount));
+      if (mode === 'heal') {
+        const nextHp = Math.min(recipient.hpMax, recipient.hpCurrent + safeAmt);
+        const nextStats = recipient.stats5e
+          ? { ...recipient.stats5e, deathSaves: { successes: 0, failures: 0 } }
+          : recipient.stats5e;
+        sync.upsertToken({
+          ...recipient,
+          hpCurrent: nextHp,
+          stats5e: nextStats,
+        });
+        soundFx.healChime(soundEnabled);
+        emitCombatFx({
+          kind: 'heal',
+          x: recipient.x,
+          y: recipient.y,
+          color: '#34d399',
+          label: `+${safeAmt} HP`,
+        });
+      } else {
+        const applied = mode === 'half' ? Math.floor(safeAmt / 2) : safeAmt;
+        const nextHp = Math.max(0, recipient.hpCurrent - applied);
+        sync.upsertToken({
+          ...recipient,
+          hpCurrent: nextHp,
+        });
+        soundFx.hitImpact(soundEnabled);
+        emitCombatFx({
+          kind: 'hit',
+          x: recipient.x,
+          y: recipient.y,
+          color: '#f43f5e',
+          label: `-${applied} HP`,
+        });
+        if (applied > 0 && nextHp > 0 && recipient.conditions.includes('Concentrating')) {
+          const conScore = recipient.stats5e?.con ?? 10;
+          setConcentrationPrompt({
+            tokenId: recipient.id,
+            tokenName: recipient.name,
+            tokenColor: recipient.borderColor || '#dfc088',
+            dc: Math.max(10, Math.floor(applied / 2)),
+            conMod: Math.floor((conScore - 10) / 2),
+          });
+        }
+      }
+    },
+    [
+      sync.roomState.tokens,
+      targetToken,
+      selectedToken,
+      isGm,
+      effectivePermissions.manageTokens,
+      effectivePermissions.moveOwnTokens,
+      profile.peerId,
+      sync.upsertToken,
+      soundEnabled,
+      emitCombatFx,
+    ]
+  );
+
+  const handleRollConcentrationSave = useCallback(async () => {
+    if (!concentrationPrompt || quickRollLockRef.current) return;
+    quickRollLockRef.current = true;
+    try {
+      const tok = sync.roomState.tokens.find((t) => t.id === concentrationPrompt.tokenId);
+      const modStr =
+        concentrationPrompt.conMod >= 0
+          ? `+${concentrationPrompt.conMod}`
+          : String(concentrationPrompt.conMod);
+      soundFx.rollStart(soundEnabled);
+      const phys = await rollTableNotation(`1d20${modStr}`);
+      const raw = phys?.rolls[0] ?? Math.floor(Math.random() * 20) + 1;
+      const total = phys ? phys.total : raw + concentrationPrompt.conMod;
+      const passed = total >= concentrationPrompt.dc;
+
+      if (passed) {
+        soundFx.healChime(soundEnabled);
+      } else {
+        soundFx.criticalFailure(soundEnabled);
+        if (tok) {
+          sync.upsertToken({
+            ...tok,
+            conditions: tok.conditions.filter((c) => c !== 'Concentrating'),
+          });
+        }
+      }
+
+      handleBroadcastTablePhysicsRoll({
+        id: createUid('roll'),
+        senderName: concentrationPrompt.tokenName,
+        senderColor: concentrationPrompt.tokenColor,
+        checkLabel: 'Concentration',
+        notation: `1d20${modStr}`,
+        total,
+        rolls: [raw],
+        dcTarget: concentrationPrompt.dc,
+        dcPassed: passed,
+        isCriticalSuccess: raw === 20,
+        isCriticalFailure: raw === 1,
+        timestamp: Date.now(),
+      });
+      setConcentrationPrompt(null);
+    } finally {
+      quickRollLockRef.current = false;
+    }
+  }, [
+    concentrationPrompt,
+    sync.roomState.tokens,
+    soundEnabled,
+    rollTableNotation,
+    sync.upsertToken,
+    handleBroadcastTablePhysicsRoll,
+  ]);
 
   const effectiveSnap =
     sync.roomState.map.gridType === 'none'
@@ -828,12 +1224,18 @@ export default function ArcaneTableStudio({
         setToolMode('eraser');
       } else if (key === 'f' && effectivePermissions.fog) setToolMode('fog');
       else if (key === 'l' && effectivePermissions.fog) setToolMode('wall');
-      else if (key === 'q' && effectivePermissions.ping) setToolMode('ping');
+      else if (
+        key === 'a' &&
+        (isGm || effectivePermissions.draw || effectivePermissions.manageTokens)
+      ) {
+        setToolMode('template');
+      } else if (key === 'q' && effectivePermissions.ping) setToolMode('ping');
       else if (key === 'escape') {
         setToolMode('select');
         setSelectedTokenId(null);
         setSelectedPropId(null);
         setSelectedPinId(null);
+        setSelectedTemplateId(null);
       }
     };
 
@@ -957,6 +1359,36 @@ export default function ArcaneTableStudio({
       setToolMode('select');
     },
     [profile.name, soundEnabled, sync.upsertPin]
+  );
+
+  const handlePlaceTemplateAt = useCallback(
+    (x: number, y: number) => {
+      soundFx.spellCast(soundEnabled);
+      const tpl: TableSpellTemplate = {
+        id: createUid('tpl'),
+        label: langRef.current === 'fa' ? armedTemplatePreset.faLabel : armedTemplatePreset.label,
+        shape: armedTemplatePreset.shape,
+        x,
+        y,
+        sizeFt: armedTemplatePreset.sizeFt,
+        widthFt: armedTemplatePreset.widthFt,
+        rotationDeg: 0,
+        color: armedTemplatePreset.color,
+        opacity: 0.24,
+        ownerPeerId: profile.peerId,
+        createdAt: Date.now(),
+      };
+      sync.upsertTemplate(tpl);
+      setSelectedTemplateId(tpl.id);
+      emitCombatFx({
+        kind: 'spell',
+        x,
+        y,
+        color: tpl.color,
+        label: tpl.label.split(' ')[0],
+      });
+    },
+    [armedTemplatePreset, profile.peerId, soundEnabled, sync.upsertTemplate, emitCombatFx]
   );
 
   const handleUploadBattlemap = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1513,6 +1945,13 @@ export default function ArcaneTableStudio({
       allowed: effectivePermissions.fog,
     },
     {
+      id: 'template',
+      label: L(lang, 'AoE Spell Templates', 'الگوی جادو (AoE)'),
+      shortcut: 'A',
+      icon: <Fire weight="duotone" className="w-4 h-4" />,
+      allowed: isGm || effectivePermissions.draw || effectivePermissions.manageTokens,
+    },
+    {
       id: 'ping',
       label: L(lang, 'Ping', 'پینگ روی نقشه'),
       shortcut: 'Q',
@@ -1541,9 +1980,12 @@ export default function ArcaneTableStudio({
             localPeerName={profile.name}
             localPeerColor={profile.color}
             selectedTokenId={selectedTokenId}
+            targetTokenId={targetTokenId}
             selectedPropId={selectedPropId}
             selectedPinId={selectedPinId}
+            selectedTemplateId={selectedTemplateId}
             activePings={activePings}
+            activeFx={activeCombatFx}
             participants={voice.effectiveVoiceParticipants}
             remoteCursors={sync.remoteCursors}
             drawerOpen={drawerOpen}
@@ -1553,6 +1995,7 @@ export default function ArcaneTableStudio({
             onSelectPin={handleSelectPin}
             onPlaceTokenAt={handlePlaceTokenAt}
             onPlacePinAt={handlePlacePinAt}
+            onPlaceTemplateAt={handlePlaceTemplateAt}
             onMoveToken={sync.moveToken}
             onUpsertProp={sync.upsertProp}
             onMovePin={sync.upsertPin}
@@ -1582,16 +2025,22 @@ export default function ArcaneTableStudio({
             localPeerName={profile.name}
             localPeerColor={profile.color}
             selectedTokenId={selectedTokenId}
+            targetTokenId={targetTokenId}
             selectedPropId={selectedPropId}
             selectedPinId={selectedPinId}
+            selectedTemplateId={selectedTemplateId}
             activePings={activePings}
+            activeFx={activeCombatFx}
             participants={voice.effectiveVoiceParticipants}
             remoteCursors={sync.remoteCursors}
             onSelectToken={handleSelectToken}
             onSelectProp={handleSelectProp}
             onSelectPin={handleSelectPin}
+            onSelectTemplate={setSelectedTemplateId}
             onPlaceTokenAt={handlePlaceTokenAt}
             onPlacePinAt={handlePlacePinAt}
+            onPlaceTemplateAt={handlePlaceTemplateAt}
+            onUpsertTemplate={sync.upsertTemplate}
             onMoveToken={sync.moveToken}
             onUpsertProp={sync.upsertProp}
             onMovePin={sync.upsertPin}
@@ -1632,7 +2081,8 @@ export default function ArcaneTableStudio({
             handleSelectToken(tok.id);
             canvasRef.current?.focusPoint(tok.x, tok.y);
           }}
-          onBroadcastRoll={sync.broadcastRoll}
+          onBroadcastRoll={handleBroadcastTablePhysicsRoll}
+          onRollTableNotation={rollTableNotation}
           onAskIkolTurn={handleAskIkolTurnFromBar}
         />
 
@@ -1909,11 +2359,12 @@ export default function ArcaneTableStudio({
           )}
         </LiquidGlassSurface>
 
-        {/* Top-Left Contextual Tool Bar (Draw / Eraser / Fog / Wall / Armed Token) */}
+        {/* Top-Left Contextual Tool Bar (Draw / Eraser / Fog / Wall / Template / Armed Token) */}
         {(toolMode === 'draw' ||
           toolMode === 'eraser' ||
           toolMode === 'fog' ||
           toolMode === 'wall' ||
+          toolMode === 'template' ||
           toolMode === 'token') && (
           <LiquidGlassSurface
             borderRadius={8}
@@ -2199,6 +2650,91 @@ export default function ArcaneTableStudio({
                 </button>
               </div>
             )}
+
+            {toolMode === 'template' && (
+              <div dir={isFa ? 'rtl' : 'ltr'} className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1">
+                  {SPELL_TEMPLATE_PRESETS.map((preset) => {
+                    const active = armedTemplatePreset.id === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setArmedTemplatePreset(preset)}
+                        className={cn(
+                          'px-2 py-1 rounded border text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors',
+                          active
+                            ? 'bg-[#dfc088]/22 border-[#dfc088]/65 text-[#faf0d7] font-semibold'
+                            : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white'
+                        )}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: preset.color }}
+                        />
+                        <span>{isFa ? preset.faLabel : preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {selectedTemplate && (
+                  <div className="flex items-center gap-1.5 ps-2 border-s border-white/15">
+                    {selectedTemplate.shape !== 'circle' && (
+                      <label className="flex items-center gap-1 text-[11px] text-slate-300">
+                        <span>{L(lang, 'Angle', 'زاویه')}:</span>
+                        <input
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={5}
+                          value={selectedTemplate.rotationDeg}
+                          onChange={(e) =>
+                            sync.upsertTemplate({
+                              ...selectedTemplate,
+                              rotationDeg: Number(e.target.value),
+                            })
+                          }
+                          className="w-20 accent-[#dfc088]"
+                        />
+                      </label>
+                    )}
+                    <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono text-[#faf0d7]">
+                      {
+                        sync.roomState.tokens.filter(
+                          (t) =>
+                            !(t.hiddenFromPlayers && !effectiveIsGmView) &&
+                            isTokenInsideSpellTemplate(t, selectedTemplate, sync.roomState.map)
+                        ).length
+                      }{' '}
+                      {L(lang, 'hit', 'هدف')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sync.deleteTemplate(selectedTemplate.id);
+                        setSelectedTemplateId(null);
+                      }}
+                      className="p-1 rounded bg-rose-950/50 text-rose-200 hover:bg-rose-900/70 cursor-pointer"
+                      title={L(lang, 'Delete selected AoE', 'حذف محدوده‌ی انتخاب‌شده')}
+                    >
+                      <Trash className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                {sync.roomState.spellTemplates.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sync.clearTemplates();
+                      setSelectedTemplateId(null);
+                    }}
+                    className="px-2 py-1 rounded bg-rose-950/45 border border-rose-400/35 text-[11px] text-rose-200 hover:bg-rose-900/60 cursor-pointer"
+                  >
+                    {L(lang, 'Clear All AoE', 'پاک کردن همه')}
+                  </button>
+                )}
+              </div>
+            )}
           </LiquidGlassSurface>
         )}
 
@@ -2348,6 +2884,28 @@ export default function ArcaneTableStudio({
                 )}
                 <button
                   type="button"
+                  onClick={() =>
+                    setTargetTokenId((prev) =>
+                      prev === selectedToken.id ? null : selectedToken.id
+                    )
+                  }
+                  className={cn(
+                    'px-2 py-1 rounded border text-[11px] flex items-center gap-1 cursor-pointer shrink-0 transition-colors',
+                    targetTokenId === selectedToken.id
+                      ? 'bg-rose-500/25 border-rose-400/65 text-rose-100 font-semibold'
+                      : 'bg-white/[0.06] hover:bg-rose-500/15 border-white/12 text-slate-300'
+                  )}
+                  title={L(lang, 'Mark as Combat Target (compare AC & auto-apply damage)', 'تنظیم به عنوان هدف نبرد (مقایسه زره و دمیج خودکار)')}
+                >
+                  <CrosshairSimple weight="duotone" className="w-3.5 h-3.5" />
+                  <span>
+                    {targetTokenId === selectedToken.id
+                      ? L(lang, 'Targeted', 'هدف نبرد')
+                      : L(lang, 'Target', 'نشانه‌گیری')}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSelectedTokenId(null)}
                   className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
                   aria-label="Close token inspector"
@@ -2387,6 +2945,7 @@ export default function ArcaneTableStudio({
               {tokenInspectorTab === 'sheet' ? (
                 <TokenSheet5eSection
                   token={selectedToken}
+                  targetToken={targetToken && targetToken.id !== selectedToken.id ? targetToken : null}
                   canEdit={canEditOwnToken}
                   canManage={canManageSelectedToken}
                   soundEnabled={soundEnabled}
@@ -2395,7 +2954,9 @@ export default function ArcaneTableStudio({
                   combat={sync.roomState.combat}
                   onUpsertToken={sync.upsertToken}
                   onUpdateCombat={sync.updateCombat}
-                  onBroadcastRoll={sync.broadcastRoll}
+                  onBroadcastRoll={handleBroadcastTablePhysicsRoll}
+                  onCombatFx={emitCombatFx}
+                  onRollTableNotation={rollTableNotation}
                 />
               ) : (
                 <>
@@ -3469,14 +4030,14 @@ export default function ArcaneTableStudio({
                 )}
               </div>
 
-              <div role="tablist" aria-label={L(lang, 'Studio panels', 'بخش‌های میز')} className="grid grid-cols-3 text-xs font-sans">
+              <div role="tablist" aria-label={L(lang, 'Studio panels', 'بخش‌های میز')} className="grid grid-cols-4 text-[11px] font-sans">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'tokens'}
                   onClick={() => setActiveTab('tokens')}
                   className={cn(
-                    'py-2 flex items-center justify-center gap-1.5 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
+                    'py-2 flex items-center justify-center gap-1 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
                     activeTab === 'tokens'
                       ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
                       : 'border-transparent text-slate-400 hover:text-white'
@@ -3491,7 +4052,7 @@ export default function ArcaneTableStudio({
                   aria-selected={activeTab === 'map'}
                   onClick={() => setActiveTab('map')}
                   className={cn(
-                    'py-2 flex items-center justify-center gap-1.5 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
+                    'py-2 flex items-center justify-center gap-1 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
                     activeTab === 'map'
                       ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
                       : 'border-transparent text-slate-400 hover:text-white'
@@ -3503,17 +4064,41 @@ export default function ArcaneTableStudio({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={activeTab === 'comms'}
+                  onClick={() => {
+                    setActiveTab('comms');
+                    setUnreadChatCount(0);
+                    lastSeenChatCountRef.current = sync.roomState.chatMessages.length;
+                  }}
+                  className={cn(
+                    'py-2 flex items-center justify-center gap-1 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap relative',
+                    activeTab === 'comms'
+                      ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  )}
+                >
+                  <ChatCircleText weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
+                  <span>{L(lang, 'Chat', 'چت')}</span>
+                  {unreadChatCount > 0 && (
+                    <span className="px-1 min-w-4 h-4 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                      {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={activeTab === 'voice'}
                   onClick={() => setActiveTab('voice')}
                   className={cn(
-                    'py-2 flex items-center justify-center gap-1.5 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
+                    'py-2 flex items-center justify-center gap-1 border-b-2 -mb-px cursor-pointer transition-colors whitespace-nowrap',
                     activeTab === 'voice'
                       ? 'border-[#dfc088] text-[#faf0d7] font-semibold'
                       : 'border-transparent text-slate-400 hover:text-white'
                   )}
                 >
                   <Microphone weight="duotone" className="w-3.5 h-3.5 text-[#dfc088]" />
-                  <span>{L(lang, 'Voice', 'ویس و گروه')}</span>
+                  <span>{L(lang, 'Voice', 'ویس')}</span>
                 </button>
               </div>
             </div>
@@ -4530,7 +5115,25 @@ export default function ArcaneTableStudio({
                 </>
               )}
 
-              {/* TAB 3: VOICE CHAT, PARTY & SHARED DICE FEED */}
+              {/* TAB 3: CHAT, WHISPERS, HANDOUTS & CLOUD CAMPAIGNS */}
+              {activeTab === 'comms' && (
+                <TableCommsPanel
+                  roomState={sync.roomState}
+                  participants={voice.effectiveVoiceParticipants}
+                  localPeerId={profile.peerId}
+                  localPeerName={profile.name}
+                  localPeerColor={profile.color}
+                  isGm={isGm}
+                  soundEnabled={soundEnabled}
+                  onSendChat={sync.sendChatMessage}
+                  onUpsertHandout={sync.upsertHandout}
+                  onDeleteHandout={sync.deleteHandout}
+                  onPresentHandout={setPresentedHandout}
+                  onImportSnapshot={sync.importRoomSnapshot}
+                />
+              )}
+
+              {/* TAB 4: VOICE CHAT, PARTY & SHARED DICE FEED */}
               {activeTab === 'voice' && (
                 <>
                   <PartyInvitePanel
@@ -4936,36 +5539,109 @@ export default function ArcaneTableStudio({
                       </p>
                     ) : (
                       <div className="divide-y divide-white/[0.06]">
-                        {sync.roomState.recentRolls.slice(0, 8).map((r) => (
-                          <div
-                            key={r.id}
-                            className="py-2 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-medium text-slate-200 truncate">
-                                {r.senderName} · {translateCheckLabel(r.checkLabel, lang)}
-                              </div>
-                              <div className="text-[11px] font-mono text-slate-400 truncate tabular-nums">
-                                <span dir="ltr" className="inline-block">
-                                  {translateRollNotation(r.notation, lang)} [{r.rolls.join(', ')}]
+                        {sync.roomState.recentRolls.slice(0, 8).map((r) => {
+                          const canApplyRecipient = Boolean(
+                            r.targetTokenId || targetToken || selectedToken
+                          );
+                          return (
+                            <div
+                              key={r.id}
+                              className="py-2 flex flex-col gap-1 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-medium text-slate-200 truncate flex items-center gap-1.5">
+                                    <span className="truncate">
+                                      {r.senderName} · {translateCheckLabel(r.checkLabel, lang)}
+                                    </span>
+                                    {r.attackOutcome && (
+                                      <span
+                                        className={cn(
+                                          'px-1.5 py-0.2 rounded text-[9px] font-bold uppercase shrink-0',
+                                          r.attackOutcome === 'crit_hit' || r.attackOutcome === 'hit'
+                                            ? 'bg-emerald-500/25 text-emerald-200'
+                                            : 'bg-rose-500/20 text-rose-200'
+                                        )}
+                                      >
+                                        {r.attackOutcome === 'crit_hit'
+                                          ? 'CRIT HIT'
+                                          : r.attackOutcome === 'hit'
+                                          ? `HIT${r.targetAc ? ` AC ${r.targetAc}` : ''}`
+                                          : r.attackOutcome === 'crit_miss'
+                                          ? 'FUMBLE'
+                                          : `MISS${r.targetAc ? ` AC ${r.targetAc}` : ''}`}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] font-mono text-slate-400 truncate tabular-nums">
+                                    <span dir="ltr" className="inline-block">
+                                      {translateRollNotation(r.notation, lang)} [{r.rolls.join(', ')}]
+                                    </span>
+                                    {r.targetName && (
+                                      <span className="ms-1.5 text-slate-500">→ {r.targetName}</span>
+                                    )}
+                                  </div>
+                                </div>
+                                <span
+                                  dir="ltr"
+                                  className={cn(
+                                    'font-serif text-xl font-bold tabular-nums shrink-0',
+                                    r.isCriticalSuccess
+                                      ? 'text-amber-300'
+                                      : r.isCriticalFailure
+                                      ? 'text-rose-400'
+                                      : 'text-[#faf6ee]'
+                                  )}
+                                >
+                                  {r.total}
                                 </span>
                               </div>
-                            </div>
-                            <span
-                              dir="ltr"
-                              className={cn(
-                                'font-serif text-xl font-bold tabular-nums shrink-0',
-                                r.isCriticalSuccess
-                                  ? 'text-amber-300'
-                                  : r.isCriticalFailure
-                                  ? 'text-rose-400'
-                                  : 'text-[#faf6ee]'
+                              {canApplyRecipient && r.total > 0 && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      applyRollHpToToken(
+                                        r.suggestedDamage ?? r.total,
+                                        'damage',
+                                        r.targetTokenId
+                                      )
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-rose-950/45 hover:bg-rose-900/65 border border-rose-400/35 text-[10px] text-rose-200 cursor-pointer"
+                                  >
+                                    -{r.suggestedDamage ?? r.total} {L(lang, 'Dmg', 'دمیج')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      applyRollHpToToken(
+                                        r.suggestedDamage ?? r.total,
+                                        'half',
+                                        r.targetTokenId
+                                      )
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-amber-950/40 hover:bg-amber-900/60 border border-amber-400/30 text-[10px] text-amber-200 cursor-pointer"
+                                  >
+                                    ½
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      applyRollHpToToken(
+                                        r.suggestedDamage ?? r.total,
+                                        'heal',
+                                        r.targetTokenId
+                                      )
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-400/35 text-[10px] text-emerald-200 cursor-pointer"
+                                  >
+                                    +{r.suggestedDamage ?? r.total} {L(lang, 'Heal', 'درمان')}
+                                  </button>
+                                </div>
                               )}
-                            >
-                              {r.total}
-                            </span>
-                          </div>
-                        ))}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </section>
@@ -5122,6 +5798,220 @@ export default function ArcaneTableStudio({
             </>
           )}
         </LiquidGlassSurface>
+
+        {/* Compact Floating Miniature Physics Roll Result Strip */}
+        {activeTableRollBanner && (
+          <div
+            role="status"
+            dir={isFa ? 'rtl' : 'ltr'}
+            className="absolute bottom-14 start-1/2 -translate-x-1/2 z-20 pointer-events-auto flex flex-wrap items-center justify-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0c0a14]/95 border border-[#dfc088]/40 shadow-[0_12px_32px_rgba(0,0,0,0.72)] text-xs max-w-[92vw]"
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: activeTableRollBanner.senderColor || '#dfc088' }}
+            />
+            <span className="text-slate-200 font-medium truncate max-w-[130px]">
+              {activeTableRollBanner.senderName}
+            </span>
+            <span className="text-slate-400 truncate max-w-[130px]">
+              {translateCheckLabel(activeTableRollBanner.checkLabel, lang)}
+            </span>
+            {activeTableRollBanner.attackOutcome && (
+              <span
+                className={cn(
+                  'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0',
+                  activeTableRollBanner.attackOutcome === 'crit_hit' ||
+                    activeTableRollBanner.attackOutcome === 'hit'
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45'
+                    : 'bg-rose-500/20 text-rose-200 border border-rose-400/40'
+                )}
+              >
+                {activeTableRollBanner.attackOutcome === 'crit_hit'
+                  ? L(lang, 'CRIT HIT!', 'ضربه‌ی مهلک!')
+                  : activeTableRollBanner.attackOutcome === 'hit'
+                  ? L(
+                      lang,
+                      `HIT vs AC ${activeTableRollBanner.targetAc ?? ''}`,
+                      `اصابت (زره ${activeTableRollBanner.targetAc ?? ''})`
+                    )
+                  : activeTableRollBanner.attackOutcome === 'crit_miss'
+                  ? L(lang, 'FUMBLE', 'خطای کامل')
+                  : L(
+                      lang,
+                      `MISS vs AC ${activeTableRollBanner.targetAc ?? ''}`,
+                      `خطا (زره ${activeTableRollBanner.targetAc ?? ''})`
+                    )}
+              </span>
+            )}
+            <span dir="ltr" className="font-mono text-[11px] text-slate-300 shrink-0 tabular-nums">
+              {translateRollNotation(activeTableRollBanner.notation, lang)} [
+              {activeTableRollBanner.rolls.join(', ')}]
+            </span>
+            <strong
+              dir="ltr"
+              className={cn(
+                'font-serif text-lg font-bold leading-none tabular-nums shrink-0',
+                activeTableRollBanner.isCriticalSuccess
+                  ? 'text-amber-300'
+                  : activeTableRollBanner.isCriticalFailure
+                  ? 'text-rose-400'
+                  : 'text-[#faf6ee]'
+              )}
+            >
+              {activeTableRollBanner.total}
+            </strong>
+            {(targetToken || selectedToken || activeTableRollBanner.targetTokenId) &&
+              activeTableRollBanner.total > 0 && (
+                <div className="flex items-center gap-1 ps-1.5 border-s border-white/15">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyRollHpToToken(
+                        activeTableRollBanner.suggestedDamage ?? activeTableRollBanner.total,
+                        'damage',
+                        activeTableRollBanner.targetTokenId
+                      )
+                    }
+                    className="px-2 py-0.5 rounded-full bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/45 text-[10px] font-semibold text-rose-100 cursor-pointer"
+                  >
+                    -{activeTableRollBanner.suggestedDamage ?? activeTableRollBanner.total}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyRollHpToToken(
+                        activeTableRollBanner.suggestedDamage ?? activeTableRollBanner.total,
+                        'half',
+                        activeTableRollBanner.targetTokenId
+                      )
+                    }
+                    className="px-1.5 py-0.5 rounded-full bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-[10px] font-semibold text-amber-100 cursor-pointer"
+                  >
+                    ½
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyRollHpToToken(
+                        activeTableRollBanner.suggestedDamage ?? activeTableRollBanner.total,
+                        'heal',
+                        activeTableRollBanner.targetTokenId
+                      )
+                    }
+                    className="px-2 py-0.5 rounded-full bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/45 text-[10px] font-semibold text-emerald-100 cursor-pointer"
+                  >
+                    +{activeTableRollBanner.suggestedDamage ?? activeTableRollBanner.total}
+                  </button>
+                </div>
+              )}
+            <button
+              type="button"
+              onClick={dismissTableDiceBanner}
+              aria-label={L(lang, 'Clear tabletop dice', 'پاک کردن تاس‌های روی میز')}
+              title={L(lang, 'Clear tabletop dice', 'پاک کردن تاس‌های روی میز')}
+              className="p-0.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Automatic Concentration Check Prompt */}
+        {concentrationPrompt && (
+          <div
+            role="alert"
+            dir={isFa ? 'rtl' : 'ltr'}
+            className="fixed bottom-24 start-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-4 py-2 rounded-xl bg-[#131020]/96 border border-amber-400/55 shadow-[0_14px_38px_rgba(0,0,0,0.75)] text-xs"
+          >
+            <ShieldWarning weight="duotone" className="w-4 h-4 text-amber-300 shrink-0" />
+            <span className="text-slate-100">
+              {L(
+                lang,
+                `${concentrationPrompt.tokenName} took damage while Concentrating — DC ${concentrationPrompt.dc} CON Save`,
+                `${concentrationPrompt.tokenName} حین تمرکز ضربه خورد — تاس بنیه با سختی ${concentrationPrompt.dc}`
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={handleRollConcentrationSave}
+              className="px-2.5 py-1 rounded-lg bg-[#dfc088] hover:bg-[#ebcf9b] text-[#090810] font-semibold text-[11px] cursor-pointer"
+            >
+              {L(lang, 'Roll Save', 'تاس تمرکز')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConcentrationPrompt(null)}
+              className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              aria-label={L(lang, 'Dismiss', 'بستن')}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Presented Handout / Item Card Full Modal */}
+        {presentedHandout && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            dir={isFa ? 'rtl' : 'ltr'}
+            onClick={() => setPresentedHandout(null)}
+            className="fixed inset-0 z-50 bg-black/82 flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl bg-[#100e18] border border-[#dfc088]/45 shadow-[0_28px_80px_rgba(0,0,0,0.85)] overflow-hidden"
+            >
+              {presentedHandout.imageUrl && (
+                <div className="w-full max-h-60 overflow-hidden bg-[#090810] border-b border-white/10">
+                  <img
+                    src={presentedHandout.imageUrl}
+                    alt={presentedHandout.title}
+                    className="w-full h-56 object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                </div>
+              )}
+              <div className="p-5 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#dfc088]">
+                      {presentedHandout.rarity} · {presentedHandout.category}
+                    </div>
+                    <h3 className="font-serif text-2xl font-bold text-[#faf6ee] leading-tight mt-0.5">
+                      {presentedHandout.title}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPresentedHandout(null)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                    aria-label={L(lang, 'Close card', 'بستن کارت')}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                {presentedHandout.description && (
+                  <p className="text-sm text-slate-200 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
+                    {presentedHandout.description}
+                  </p>
+                )}
+                <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
+                  <span>
+                    {L(lang, `Shared by ${presentedHandout.createdBy}`, `ارسال از ${presentedHandout.createdBy}`)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPresentedHandout(null)}
+                    className="px-3 py-1 rounded-lg bg-[#dfc088] text-[#090810] font-semibold text-xs cursor-pointer"
+                  >
+                    {L(lang, 'Close', 'بستن')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </LiquidGlassBackdropProvider>
   );

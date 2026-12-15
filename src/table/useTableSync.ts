@@ -11,9 +11,12 @@ import { createDefaultTableRoomState } from './presets';
 import type {
   PartySummary,
   PlayerTablePermissions,
+  TableChatMessage,
+  TableCombatFxEvent,
   TableCombatState,
   TableDrawing,
   TableFogShape,
+  TableHandout,
   TableMapConfig,
   TableMapProp,
   TableParticipant,
@@ -22,6 +25,7 @@ import type {
   TableRoomState,
   TableSharedRoll,
   TableSoundscapeState,
+  TableSpellTemplate,
   TableToken,
   TableWallSegment,
   TableWsClientMessage,
@@ -34,10 +38,14 @@ import {
   normalizePartyCode,
   normalizeRoomState,
   resolveEffectivePermissions,
+  sanitizeChatMessage,
+  sanitizeCombatFx,
   sanitizeCombatState,
+  sanitizeHandout,
   sanitizePlayerPermissions,
   sanitizePlayerPermissionsMap,
   sanitizeSoundscapeState,
+  sanitizeSpellTemplate,
 } from './validation';
 
 const DB_NAME = 'arcane_table_vtt_db';
@@ -238,6 +246,7 @@ export function useTableSync(params: {
     voiceChannel: VoiceChannelId;
   };
   onRemotePing: (ping: TablePingEvent) => void;
+  onCombatFx?: (fx: TableCombatFxEvent) => void;
   onWebRtcSignal?: (fromPeerId: string, signal: WebRtcSignal) => void;
   onSoundboardCue?: (evt: { channel: VoiceChannelId; cueId: string; senderName: string; fromPeerId: string }) => void;
   onServerEnforcedRole?: (role: 'gm' | 'player') => void;
@@ -248,6 +257,7 @@ export function useTableSync(params: {
     profile,
     voiceState,
     onRemotePing,
+    onCombatFx,
     onWebRtcSignal,
     onSoundboardCue,
     onServerEnforcedRole,
@@ -295,6 +305,8 @@ export function useTableSync(params: {
 
   const onRemotePingRef = useRef(onRemotePing);
   onRemotePingRef.current = onRemotePing;
+  const onCombatFxRef = useRef(onCombatFx);
+  onCombatFxRef.current = onCombatFx;
   const onWebRtcSignalRef = useRef(onWebRtcSignal);
   onWebRtcSignalRef.current = onWebRtcSignal;
   const onSoundboardCueRef = useRef(onSoundboardCue);
@@ -397,13 +409,24 @@ export function useTableSync(params: {
         }
         break;
       }
-      case 'room:state':
+      case 'room:state': {
         hasJoinedRoomRef.current = true;
         partyBlockedRef.current = false;
         if (typeof msg.latestSeq === 'number' && msg.latestSeq > lastSeqRef.current) {
           lastSeqRef.current = msg.latestSeq;
         }
-        setRoomState(normalizeRoomState(msg.state, roomId));
+        const normalized = normalizeRoomState(msg.state, roomId);
+        setRoomState((prev) => {
+          const localWhispers =
+            prev.roomId === roomId
+              ? prev.chatMessages.filter((m) => Boolean(m.recipientPeerId))
+              : [];
+          if (localWhispers.length === 0) return normalized;
+          const merged = [...normalized.chatMessages, ...localWhispers]
+            .sort((a, b) => a.timestamp - b.timestamp)
+            .slice(-120);
+          return { ...normalized, chatMessages: merged };
+        });
         setParticipants(msg.participants);
         if (msg.party !== undefined) {
           setParty(msg.party);
@@ -412,6 +435,7 @@ export function useTableSync(params: {
           onServerEnforcedRoleRef.current?.(msg.yourRole);
         }
         break;
+      }
       case 'party:meta':
         setParty(msg.party);
         break;
@@ -652,13 +676,98 @@ export function useTableSync(params: {
       case 'webrtc:signal':
         onWebRtcSignalRef.current?.(msg.fromPeerId, msg.signal);
         break;
+      case 'template:upserted':
+        setRoomState((prev) => {
+          const exists = prev.spellTemplates.some((t) => t.id === msg.template.id);
+          return {
+            ...prev,
+            spellTemplates: exists
+              ? prev.spellTemplates.map((t) => (t.id === msg.template.id ? msg.template : t))
+              : [...prev.spellTemplates, msg.template],
+            version: prev.version + 1,
+            updatedAt: Date.now(),
+          };
+        });
+        break;
+      case 'template:deleted':
+        setRoomState((prev) => ({
+          ...prev,
+          spellTemplates: prev.spellTemplates.filter((t) => t.id !== msg.templateId),
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
+      case 'template:cleared':
+        setRoomState((prev) => ({
+          ...prev,
+          spellTemplates: [],
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
+      case 'chat:sent': {
+        const cleanMsg = sanitizeChatMessage(msg.message);
+        if (!cleanMsg) break;
+        const myPeerId = profileRef.current.peerId;
+        if (
+          cleanMsg.recipientPeerId &&
+          cleanMsg.recipientPeerId !== myPeerId &&
+          cleanMsg.senderPeerId !== myPeerId
+        ) {
+          break;
+        }
+        setRoomState((prev) =>
+          prev.chatMessages.some((m) => m.id === cleanMsg.id)
+            ? prev
+            : {
+                ...prev,
+                chatMessages: [...prev.chatMessages, cleanMsg].slice(-120),
+                updatedAt: Date.now(),
+              }
+        );
+        break;
+      }
+      case 'handout:upserted': {
+        const cleanHandout = sanitizeHandout(msg.handout);
+        if (!cleanHandout) break;
+        setRoomState((prev) => {
+          const exists = prev.handouts.some((h) => h.id === cleanHandout.id);
+          return {
+            ...prev,
+            handouts: exists
+              ? prev.handouts.map((h) => (h.id === cleanHandout.id ? cleanHandout : h))
+              : [cleanHandout, ...prev.handouts].slice(0, 60),
+            version: prev.version + 1,
+            updatedAt: Date.now(),
+          };
+        });
+        break;
+      }
+      case 'handout:deleted':
+        setRoomState((prev) => ({
+          ...prev,
+          handouts: prev.handouts.filter((h) => h.id !== msg.handoutId),
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+        }));
+        break;
+      case 'fx:emitted': {
+        const cleanFx = sanitizeCombatFx(msg.fx);
+        if (cleanFx) {
+          onCombatFxRef.current?.(cleanFx);
+        }
+        break;
+      }
+      case 'room:imported':
+        setRoomState(normalizeRoomState(msg.state, roomId));
+        break;
       case 'error':
         if (msg.message) {
           onTableErrorRef.current?.(msg.message);
         }
         break;
     }
-  }, []);
+  }, [roomId]);
 
   // Connect WebSocket (with ?room= DO routing + App Heartbeat + Jitter Backoff) + BroadcastChannel
   useEffect(() => {
@@ -1418,6 +1527,120 @@ export function useTableSync(params: {
     [roomId, emitWs]
   );
 
+  const upsertTemplate = useCallback(
+    (template: TableSpellTemplate) => {
+      const clean = sanitizeSpellTemplate(template);
+      if (!clean) return;
+      setRoomState((prev) => {
+        const exists = prev.spellTemplates.some((t) => t.id === clean.id);
+        return {
+          ...prev,
+          spellTemplates: exists
+            ? prev.spellTemplates.map((t) => (t.id === clean.id ? clean : t))
+            : [...prev.spellTemplates, clean].slice(-40),
+          updatedAt: Date.now(),
+        };
+      });
+      emitWs(
+        { type: 'template:upsert', roomId, template: clean },
+        { type: 'template:upserted', template: clean, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const deleteTemplate = useCallback(
+    (templateId: string) => {
+      setRoomState((prev) => ({
+        ...prev,
+        spellTemplates: prev.spellTemplates.filter((t) => t.id !== templateId),
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'template:delete', roomId, templateId },
+        { type: 'template:deleted', templateId, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const clearTemplates = useCallback(() => {
+    setRoomState((prev) => ({ ...prev, spellTemplates: [], updatedAt: Date.now() }));
+    emitWs(
+      { type: 'template:clear', roomId },
+      { type: 'template:cleared', fromPeerId: profileRef.current.peerId }
+    );
+  }, [roomId, emitWs]);
+
+  const sendChatMessage = useCallback(
+    (message: TableChatMessage) => {
+      const clean = sanitizeChatMessage(message);
+      if (!clean) return;
+      setRoomState((prev) => ({
+        ...prev,
+        chatMessages: prev.chatMessages.some((m) => m.id === clean.id)
+          ? prev.chatMessages
+          : [...prev.chatMessages, clean].slice(-120),
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'chat:send', roomId, message: clean },
+        { type: 'chat:sent', message: clean, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const upsertHandout = useCallback(
+    (handout: TableHandout) => {
+      const clean = sanitizeHandout(handout);
+      if (!clean) return;
+      setRoomState((prev) => {
+        const exists = prev.handouts.some((h) => h.id === clean.id);
+        return {
+          ...prev,
+          handouts: exists
+            ? prev.handouts.map((h) => (h.id === clean.id ? clean : h))
+            : [clean, ...prev.handouts].slice(0, 60),
+          updatedAt: Date.now(),
+        };
+      });
+      emitWs(
+        { type: 'handout:upsert', roomId, handout: clean },
+        { type: 'handout:upserted', handout: clean, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const deleteHandout = useCallback(
+    (handoutId: string) => {
+      setRoomState((prev) => ({
+        ...prev,
+        handouts: prev.handouts.filter((h) => h.id !== handoutId),
+        updatedAt: Date.now(),
+      }));
+      emitWs(
+        { type: 'handout:delete', roomId, handoutId },
+        { type: 'handout:deleted', handoutId, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
+  const emitCombatFx = useCallback(
+    (fx: TableCombatFxEvent) => {
+      const clean = sanitizeCombatFx(fx);
+      if (!clean) return;
+      onCombatFxRef.current?.(clean);
+      emitWs(
+        { type: 'fx:emit', roomId, fx: clean },
+        { type: 'fx:emitted', fx: clean, fromPeerId: profileRef.current.peerId }
+      );
+    },
+    [roomId, emitWs]
+  );
+
   const importRoomSnapshot = useCallback(
     (imported: TableRoomState) => {
       const normalized = {
@@ -1427,41 +1650,24 @@ export function useTableSync(params: {
       };
       setRoomState(normalized);
       saveRoomToIdb(normalized);
-      updateMap(normalized.map);
-      normalized.tokens.forEach((tok) => upsertToken(tok));
-      normalized.props.forEach((prop) => upsertProp(prop));
-      normalized.pins.forEach((pin) => upsertPin(pin));
-      emitWs({ type: 'wall:clear', roomId });
-      normalized.walls.forEach((wall) => upsertWall(wall));
-      emitWs(
-        { type: 'drawing:clear', roomId },
-        { type: 'drawing:replaced', drawings: normalized.drawings, fromPeerId: profileRef.current.peerId }
-      );
-      normalized.drawings.forEach((drw) => {
-        emitWs({ type: 'drawing:add', roomId, drawing: drw });
-      });
-      emitWs({ type: 'fog:clear', roomId });
-      normalized.fogShapes.forEach((shape) => {
-        emitWs({ type: 'fog:add', roomId, shape });
-      });
-      toggleFog(normalized.fogEnabled);
-      toggleDynamicVision(normalized.dynamicVision);
-      updateCombat(normalized.combat);
-      updateSoundscape(normalized.soundscape);
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        emitWs(
+          { type: 'room:import', roomId, state: normalized },
+          { type: 'room:imported', state: normalized, fromPeerId: profileRef.current.peerId }
+        );
+      } else if (bcRef.current) {
+        bcRef.current.postMessage({
+          sourcePeerId: profileRef.current.peerId,
+          serverMsg: {
+            type: 'room:imported',
+            state: normalized,
+            fromPeerId: profileRef.current.peerId,
+          } satisfies TableWsServerMessage,
+        });
+      }
     },
-    [
-      roomId,
-      updateMap,
-      upsertToken,
-      upsertProp,
-      upsertPin,
-      upsertWall,
-      toggleFog,
-      toggleDynamicVision,
-      updateCombat,
-      updateSoundscape,
-      emitWs,
-    ]
+    [roomId, emitWs]
   );
 
   const isHostDm = useMemo(() => {
@@ -1718,6 +1924,13 @@ export function useTableSync(params: {
     broadcastRoll,
     sendWebRtcSignal,
     emitSoundboardCue,
+    upsertTemplate,
+    deleteTemplate,
+    clearTemplates,
+    sendChatMessage,
+    upsertHandout,
+    deleteHandout,
+    emitCombatFx,
     importRoomSnapshot,
     createParty,
     joinPartyByCode,

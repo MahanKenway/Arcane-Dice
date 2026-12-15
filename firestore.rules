@@ -20,6 +20,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCampaignId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidRoomSlug(id) {
       return id is string && id.size() >= 1 && id.size() <= 48 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -67,6 +71,84 @@ service cloud.firestore {
         data.pttKey is string &&
         data.pttKey.size() >= 1 &&
         data.pttKey.size() <= 16 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCampaignSnapshotMap(snap) {
+      return snap is map &&
+        snap.keys().hasAll([
+          'roomId', 'version', 'updatedAt', 'map', 'tokens', 'props', 'pins',
+          'spellTemplates', 'drawings', 'walls', 'fogEnabled', 'dynamicVision',
+          'fogShapes', 'combat', 'soundscape', 'handouts', 'playerPermissions'
+        ]) &&
+        snap.keys().hasOnly([
+          'roomId', 'version', 'updatedAt', 'map', 'tokens', 'props', 'pins',
+          'spellTemplates', 'drawings', 'walls', 'fogEnabled', 'dynamicVision',
+          'fogShapes', 'combat', 'soundscape', 'handouts', 'playerPermissions'
+        ]) &&
+        isValidRoomSlug(snap.roomId) &&
+        snap.version is number &&
+        snap.updatedAt is number &&
+        snap.map is map &&
+        snap.tokens is list &&
+        snap.tokens.size() <= 200 &&
+        (snap.tokens.size() == 0 || snap.tokens[0] is map) &&
+        snap.props is list &&
+        snap.props.size() <= 200 &&
+        (snap.props.size() == 0 || snap.props[0] is map) &&
+        snap.pins is list &&
+        snap.pins.size() <= 200 &&
+        (snap.pins.size() == 0 || snap.pins[0] is map) &&
+        snap.spellTemplates is list &&
+        snap.spellTemplates.size() <= 40 &&
+        (snap.spellTemplates.size() == 0 || snap.spellTemplates[0] is map) &&
+        snap.drawings is list &&
+        snap.drawings.size() <= 400 &&
+        (snap.drawings.size() == 0 || snap.drawings[0] is map) &&
+        snap.walls is list &&
+        snap.walls.size() <= 400 &&
+        (snap.walls.size() == 0 || snap.walls[0] is map) &&
+        snap.fogEnabled is bool &&
+        snap.dynamicVision is bool &&
+        snap.fogShapes is list &&
+        snap.fogShapes.size() <= 400 &&
+        (snap.fogShapes.size() == 0 || snap.fogShapes[0] is map) &&
+        snap.combat is map &&
+        snap.soundscape is map &&
+        snap.handouts is list &&
+        snap.handouts.size() <= 60 &&
+        (snap.handouts.size() == 0 || snap.handouts[0] is map) &&
+        snap.playerPermissions is map;
+    }
+
+    function isValidCampaignSave(data, campaignId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'title', 'roomId', 'mapName',
+          'tokenCount', 'pinCount', 'snapshot', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'title', 'roomId', 'mapName',
+          'tokenCount', 'pinCount', 'snapshot', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidCampaignId(data.id) &&
+        data.id == campaignId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 80 &&
+        isValidRoomSlug(data.roomId) &&
+        data.mapName is string &&
+        data.mapName.size() >= 1 &&
+        data.mapName.size() <= 80 &&
+        data.tokenCount is number &&
+        data.tokenCount >= 0 &&
+        data.tokenCount <= 200 &&
+        data.pinCount is number &&
+        data.pinCount >= 0 &&
+        data.pinCount <= 200 &&
+        isValidCampaignSnapshotMap(data.snapshot) &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -218,6 +300,35 @@ service cloud.firestore {
           'pttEnabled', 'pttKey', 'updatedAt'
         ]);
       allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(prefId);
+    }
+
+    // 4b. User Cloud Campaign Saves (Strict Owner Isolation)
+    match /users/{userId}/campaigns/{campaignId} {
+      allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidCampaignId(campaignId);
+      allow list: if isVerifiedUser() && isOwner(userId) && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidCampaignId(campaignId) &&
+        isValidCampaignSave(incoming(), campaignId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidCampaignId(campaignId) &&
+        isValidCampaignSave(incoming(), campaignId) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'roomId', 'mapName', 'tokenCount', 'pinCount', 'snapshot', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidCampaignId(campaignId);
     }
 
     // 5. Serverless WebRTC Signaling Rooms (No room listing; lookup by explicit room slug)

@@ -35,11 +35,22 @@ export function loadNormalizedGlb(url: string): Promise<NormalizedGlbPrototype> 
           if (mesh.isMesh) {
             mesh.castShadow = true;
             mesh.receiveShadow = true;
+            if (mesh.geometry) {
+              mesh.geometry.userData = { ...(mesh.geometry.userData || {}), sharedResource: true };
+            }
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             mats.forEach((mat) => {
-              if (mat && 'envMapIntensity' in mat) {
+              if (!mat) return;
+              mat.userData = { ...(mat.userData || {}), sharedResource: true };
+              if ('envMapIntensity' in mat) {
                 (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.85;
               }
+              const std = mat as THREE.MeshStandardMaterial;
+              [std.map, std.alphaMap, std.emissiveMap, std.normalMap, std.roughnessMap, std.metalnessMap, std.aoMap].forEach((tex) => {
+                if (tex) {
+                  tex.userData = { ...(tex.userData || {}), sharedResource: true };
+                }
+              });
             });
           }
         });
@@ -84,28 +95,28 @@ export function loadNormalizedGlb(url: string): Promise<NormalizedGlbPrototype> 
 
 export function cloneGlbWithMaterials(proto: THREE.Group, opacity: number): THREE.Group {
   const clone = SkeletonUtils.clone(proto) as THREE.Group;
-  clone.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh && mesh.material) {
-      if (Array.isArray(mesh.material)) {
-        mesh.material = mesh.material.map((m) => {
-          const cm = m.clone();
-          if (opacity < 0.99) {
+  if (opacity < 0.99) {
+    clone.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh && mesh.material) {
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map((m) => {
+            const cm = m.clone();
+            cm.userData = { ...(cm.userData || {}), sharedResource: false };
             cm.transparent = true;
             cm.opacity = opacity;
-          }
-          return cm;
-        });
-      } else {
-        const cm = mesh.material.clone();
-        if (opacity < 0.99) {
+            return cm;
+          });
+        } else {
+          const cm = mesh.material.clone();
+          cm.userData = { ...(cm.userData || {}), sharedResource: false };
           cm.transparent = true;
           cm.opacity = opacity;
+          mesh.material = cm;
         }
-        mesh.material = cm;
       }
-    }
-  });
+    });
+  }
   return clone;
 }
 
@@ -436,17 +447,19 @@ export function snapMapCoords(
 export function disposeObject3D(obj: THREE.Object3D): void {
   obj.traverse((child) => {
     const mesh = child as THREE.Mesh;
-    if (mesh.geometry) {
+    if (mesh.geometry && !mesh.geometry.userData?.sharedResource) {
       mesh.geometry.dispose();
     }
     const mat = mesh.material;
     if (mat) {
       if (Array.isArray(mat)) {
         mat.forEach((m) => {
-          disposeMaterialTextures(m);
-          m.dispose();
+          if (m && !m.userData?.sharedResource) {
+            disposeMaterialTextures(m);
+            m.dispose();
+          }
         });
-      } else {
+      } else if (!mat.userData?.sharedResource) {
         disposeMaterialTextures(mat);
         mat.dispose();
       }
@@ -456,7 +469,7 @@ export function disposeObject3D(obj: THREE.Object3D): void {
 
 function disposeMaterialTextures(mat: THREE.Material): void {
   const std = mat as THREE.MeshStandardMaterial;
-  if (std.map) std.map.dispose();
-  if (std.alphaMap) std.alphaMap.dispose();
-  if (std.emissiveMap) std.emissiveMap.dispose();
+  if (std.map && !std.map.userData?.sharedResource) std.map.dispose();
+  if (std.alphaMap && !std.alphaMap.userData?.sharedResource) std.alphaMap.dispose();
+  if (std.emissiveMap && !std.emissiveMap.userData?.sharedResource) std.emissiveMap.dispose();
 }

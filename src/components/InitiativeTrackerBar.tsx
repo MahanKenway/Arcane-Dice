@@ -55,6 +55,9 @@ interface InitiativeTrackerBarProps {
   onUpdateTokenOwner: (tokenId: string, ownerPeerId?: string) => void;
   onSelectAndFocusToken: (token: TableToken) => void;
   onBroadcastRoll: (roll: TableSharedRoll) => void;
+  onRollTableNotation?: (
+    expr: string
+  ) => Promise<{ total: number; rolls: number[]; clean: string } | null>;
   onAskIkolTurn?: (payload: {
     token: TableToken;
     combat: TableCombatState;
@@ -92,10 +95,12 @@ export default function InitiativeTrackerBar({
   onUpdateTokenOwner,
   onSelectAndFocusToken,
   onBroadcastRoll,
+  onRollTableNotation,
   onAskIkolTurn,
 }: InitiativeTrackerBarProps) {
   const { lang, isFa } = useAppLanguage();
   const [rosterOpen, setRosterOpen] = useState(false);
+  const rollingRef = React.useRef(false);
 
   const tokenById = useMemo(() => {
     const map = new Map<string, TableToken>();
@@ -273,28 +278,39 @@ export default function InitiativeTrackerBar({
     });
   };
 
-  const handleRollSingleInitiative = (entry: TableCombatEntry) => {
-    if (!isGm) return;
-    const tok = tokenById.get(entry.tokenId);
-    const bonus = getInitBonus(tok);
-    const { raw, total } = rollD20Init(bonus);
-    soundFx.rollStart(soundEnabled);
-    onBroadcastRoll({
-      id: createUid('roll'),
-      senderName: tok?.name || localPeerName,
-      senderColor: tok?.borderColor || localPeerColor,
-      checkLabel: 'Initiative',
-      notation: `1d20${bonus >= 0 ? `+${bonus}` : bonus}`,
-      total,
-      rolls: [raw],
-      isCriticalSuccess: raw === 20,
-      isCriticalFailure: raw === 1,
-      timestamp: Date.now(),
-    });
-    const nextEntries = combat.entries.map((e) =>
-      e.id === entry.id ? { ...e, initiative: total, dexMod: getDexMod(tok) } : e
-    );
-    onUpdateCombat({ ...combat, entries: nextEntries });
+  const handleRollSingleInitiative = async (entry: TableCombatEntry) => {
+    if (!isGm || rollingRef.current) return;
+    rollingRef.current = true;
+    try {
+      const tok = tokenById.get(entry.tokenId);
+      const bonus = getInitBonus(tok);
+      const bonusStr = bonus >= 0 ? `+${bonus}` : `${bonus}`;
+      soundFx.rollStart(soundEnabled);
+      const phys = onRollTableNotation ? await onRollTableNotation(`1d20${bonusStr}`) : null;
+      const fallback = rollD20Init(bonus);
+      const raw = phys?.rolls[0] ?? fallback.raw;
+      const total = phys ? phys.total : fallback.total;
+      if (raw === 20) soundFx.criticalSuccess(soundEnabled);
+      else if (raw === 1) soundFx.criticalFailure(soundEnabled);
+      onBroadcastRoll({
+        id: createUid('roll'),
+        senderName: tok?.name || localPeerName,
+        senderColor: tok?.borderColor || localPeerColor,
+        checkLabel: 'Initiative',
+        notation: `1d20${bonusStr}`,
+        total,
+        rolls: [raw],
+        isCriticalSuccess: raw === 20,
+        isCriticalFailure: raw === 1,
+        timestamp: Date.now(),
+      });
+      const nextEntries = combat.entries.map((e) =>
+        e.id === entry.id ? { ...e, initiative: total, dexMod: getDexMod(tok) } : e
+      );
+      onUpdateCombat({ ...combat, entries: nextEntries });
+    } finally {
+      rollingRef.current = false;
+    }
   };
 
   const handleRollAllInitiative = () => {
@@ -387,7 +403,7 @@ export default function InitiativeTrackerBar({
       {/* Compact Top Pill/Toolbar Container */}
       <div
         dir={isFa ? 'rtl' : 'ltr'}
-        className="pointer-events-auto max-w-full bg-[#0c0b13]/92 backdrop-blur-md border border-white/15 rounded-lg shadow-[0_16px_42px_rgba(0,0,0,0.75)]"
+        className="pointer-events-auto max-w-full bg-[#0c0b13]/95 border border-white/15 rounded-lg shadow-[0_16px_42px_rgba(0,0,0,0.75)]"
       >
         {!combat.active ? (
           <div className="px-2.5 py-1.5 flex items-center gap-2 text-xs">

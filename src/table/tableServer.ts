@@ -35,9 +35,12 @@ import {
   normalizeRoomState,
   resolveEffectivePermissions,
   sanitizeCombatState,
+  sanitizeChatMessage,
+  sanitizeCombatFx,
   sanitizeDmToken,
   sanitizeDrawing,
   sanitizeFogShape,
+  sanitizeHandout,
   sanitizeMapPatch,
   sanitizeMapProp,
   sanitizePartyTitle,
@@ -48,6 +51,7 @@ import {
   sanitizeRoomId,
   sanitizeSharedRoll,
   sanitizeSoundscapeState,
+  sanitizeSpellTemplate,
   sanitizeToken,
   sanitizeVoiceChannel,
   sanitizeWallSegment,
@@ -94,6 +98,9 @@ const MAX_PINS_PER_ROOM = 250;
 const MAX_DRAWINGS_PER_ROOM = 400;
 const MAX_WALLS_PER_ROOM = 600;
 const MAX_FOG_SHAPES_PER_ROOM = 500;
+const MAX_TEMPLATES_PER_ROOM = 40;
+const MAX_CHAT_MESSAGES = 120;
+const MAX_HANDOUTS_PER_ROOM = 60;
 const MAX_ASSETS = 140;
 const MAX_RECOVERY_EVENTS = 120;
 const WS_PATH = '/ws/table';
@@ -1836,6 +1843,212 @@ export function attachTableWebSocketServer(httpServer: HttpServer): WebSocketSer
           if (target) {
             sendJson(target.client.ws, payload);
           }
+          break;
+        }
+
+        case 'template:upsert': {
+          const cleanTpl = sanitizeSpellTemplate(msg.template);
+          if (!cleanTpl) return;
+          const idx = room.state.spellTemplates.findIndex((t) => t.id === cleanTpl.id);
+          if (idx >= 0) {
+            const existing = room.state.spellTemplates[idx];
+            if (
+              senderRole !== 'gm' &&
+              !perms.manageTokens &&
+              existing.ownerPeerId !== client.peerId
+            ) {
+              denyPermission('You can only edit your own spell templates.');
+              return;
+            }
+            room.state.spellTemplates[idx] = {
+              ...cleanTpl,
+              ownerPeerId: existing.ownerPeerId || client.peerId,
+            };
+          } else {
+            if (room.state.spellTemplates.length >= MAX_TEMPLATES_PER_ROOM) {
+              room.state.spellTemplates.shift();
+            }
+            room.state.spellTemplates.push({
+              ...cleanTpl,
+              ownerPeerId: client.peerId,
+            });
+          }
+          const savedTpl =
+            room.state.spellTemplates.find((t) => t.id === cleanTpl.id) || cleanTpl;
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            { type: 'template:upserted', template: savedTpl, fromPeerId: client.peerId },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'template:delete': {
+          const existing = room.state.spellTemplates.find((t) => t.id === msg.templateId);
+          if (!existing) return;
+          if (
+            senderRole !== 'gm' &&
+            !perms.manageTokens &&
+            existing.ownerPeerId !== client.peerId
+          ) {
+            denyPermission('You can only remove your own spell templates.');
+            return;
+          }
+          room.state.spellTemplates = room.state.spellTemplates.filter(
+            (t) => t.id !== msg.templateId
+          );
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            { type: 'template:deleted', templateId: msg.templateId, fromPeerId: client.peerId },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'template:clear': {
+          if (senderRole !== 'gm' && !perms.manageTokens) {
+            denyPermission('Only the DM or token managers can clear all spell templates.');
+            return;
+          }
+          room.state.spellTemplates = [];
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            { type: 'template:cleared', fromPeerId: client.peerId },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'chat:send': {
+          const cleanChat = sanitizeChatMessage(msg.message);
+          if (!cleanChat) return;
+          const authoritativeChat = {
+            ...cleanChat,
+            senderPeerId: client.peerId,
+            senderName: senderEntry?.profile.name || cleanChat.senderName,
+            senderColor: senderEntry?.profile.color || cleanChat.senderColor,
+            senderRole,
+          };
+          if (authoritativeChat.recipientPeerId) {
+            const payload = appendRecovery(
+              room,
+              {
+                type: 'chat:sent',
+                message: authoritativeChat,
+                fromPeerId: client.peerId,
+              },
+              { targetPeerId: authoritativeChat.recipientPeerId }
+            );
+            const target = room.peers.get(authoritativeChat.recipientPeerId);
+            if (target) {
+              sendJson(target.client.ws, payload);
+            }
+          } else {
+            if (!room.state.chatMessages.some((m) => m.id === authoritativeChat.id)) {
+              room.state.chatMessages = [...room.state.chatMessages, authoritativeChat].slice(
+                -MAX_CHAT_MESSAGES
+              );
+              room.state.version += 1;
+              room.state.updatedAt = Date.now();
+            }
+            broadcastToRoom(
+              room,
+              { type: 'chat:sent', message: authoritativeChat, fromPeerId: client.peerId },
+              client.peerId
+            );
+          }
+          break;
+        }
+
+        case 'handout:upsert': {
+          if (senderRole !== 'gm' && !perms.pins) {
+            denyPermission('Only the DM (or pin-permitted players) can create or present handouts.');
+            return;
+          }
+          const cleanHandout = sanitizeHandout(msg.handout);
+          if (!cleanHandout) return;
+          const idx = room.state.handouts.findIndex((h) => h.id === cleanHandout.id);
+          if (idx >= 0) {
+            room.state.handouts[idx] = cleanHandout;
+          } else {
+            room.state.handouts = [cleanHandout, ...room.state.handouts].slice(
+              0,
+              MAX_HANDOUTS_PER_ROOM
+            );
+          }
+          room.state.version += 1;
+          room.state.updatedAt = Date.now();
+          broadcastToRoom(
+            room,
+            { type: 'handout:upserted', handout: cleanHandout, fromPeerId: client.peerId },
+            client.peerId
+          );
+          break;
+        }
+
+        case 'handout:delete': {
+          if (senderRole !== 'gm' && !perms.pins) {
+            denyPermission('Only the DM can remove party handouts.');
+            return;
+          }
+          const prevLen = room.state.handouts.length;
+          room.state.handouts = room.state.handouts.filter((h) => h.id !== msg.handoutId);
+          if (room.state.handouts.length !== prevLen) {
+            room.state.version += 1;
+            room.state.updatedAt = Date.now();
+            broadcastToRoom(
+              room,
+              { type: 'handout:deleted', handoutId: msg.handoutId, fromPeerId: client.peerId },
+              client.peerId
+            );
+          }
+          break;
+        }
+
+        case 'fx:emit': {
+          const cleanFx = sanitizeCombatFx(msg.fx);
+          if (!cleanFx) return;
+          broadcastToRoom(
+            room,
+            { type: 'fx:emitted', fx: cleanFx, fromPeerId: client.peerId },
+            client.peerId,
+            false
+          );
+          break;
+        }
+
+        case 'room:import': {
+          if (senderRole !== 'gm') {
+            denyPermission('Only the Dungeon Master can load or import a full campaign snapshot.');
+            return;
+          }
+          const imported = normalizeRoomState(msg.state, room.state.roomId);
+          room.state = {
+            ...imported,
+            roomId: room.state.roomId,
+            tokens: imported.tokens.slice(0, MAX_TOKENS_PER_ROOM),
+            props: imported.props.slice(0, MAX_PROPS_PER_ROOM),
+            pins: imported.pins.slice(0, MAX_PINS_PER_ROOM),
+            spellTemplates: imported.spellTemplates.slice(0, MAX_TEMPLATES_PER_ROOM),
+            drawings: imported.drawings.slice(0, MAX_DRAWINGS_PER_ROOM),
+            walls: imported.walls.slice(0, MAX_WALLS_PER_ROOM),
+            fogShapes: imported.fogShapes.slice(0, MAX_FOG_SHAPES_PER_ROOM),
+            chatMessages: imported.chatMessages.filter((m) => !m.recipientPeerId).slice(-MAX_CHAT_MESSAGES),
+            handouts: imported.handouts.slice(0, MAX_HANDOUTS_PER_ROOM),
+            version: room.state.version + 1,
+            updatedAt: Date.now(),
+          };
+          broadcastToRoom(
+            room,
+            { type: 'room:imported', state: room.state, fromPeerId: client.peerId },
+            client.peerId
+          );
           break;
         }
       }

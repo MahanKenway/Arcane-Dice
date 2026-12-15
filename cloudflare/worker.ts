@@ -37,9 +37,12 @@ import {
   normalizeRoomState,
   resolveEffectivePermissions,
   sanitizeCombatState,
+  sanitizeChatMessage,
+  sanitizeCombatFx,
   sanitizeDmToken,
   sanitizeDrawing,
   sanitizeFogShape,
+  sanitizeHandout,
   sanitizeMapPatch,
   sanitizeMapProp,
   sanitizePartyTitle,
@@ -50,6 +53,7 @@ import {
   sanitizeRoomId,
   sanitizeSharedRoll,
   sanitizeSoundscapeState,
+  sanitizeSpellTemplate,
   sanitizeToken,
   sanitizeVoiceChannel,
   sanitizeWallSegment,
@@ -88,6 +92,9 @@ const MAX_PINS_PER_ROOM = 250;
 const MAX_DRAWINGS_PER_ROOM = 400;
 const MAX_WALLS_PER_ROOM = 600;
 const MAX_FOG_SHAPES_PER_ROOM = 500;
+const MAX_TEMPLATES_PER_ROOM = 40;
+const MAX_CHAT_MESSAGES = 120;
+const MAX_HANDOUTS_PER_ROOM = 60;
 const MAX_RECOVERY_EVENTS = 120;
 
 interface RecoveryEventEntry {
@@ -1708,6 +1715,186 @@ export class ArcaneTableRoomDO extends Actor<Env> {
             }
           }
         }
+        break;
+      }
+
+      case 'template:upsert': {
+        const cleanTpl = sanitizeSpellTemplate(msg.template);
+        if (!cleanTpl) return;
+        const idx = state.spellTemplates.findIndex((t) => t.id === cleanTpl.id);
+        if (idx >= 0) {
+          const existing = state.spellTemplates[idx];
+          if (
+            senderRole !== 'gm' &&
+            !perms.manageTokens &&
+            existing.ownerPeerId !== sender.peerId
+          ) {
+            denyPermission('You can only edit your own spell templates.');
+            return;
+          }
+          state.spellTemplates[idx] = {
+            ...cleanTpl,
+            ownerPeerId: existing.ownerPeerId || sender.peerId,
+          };
+        } else {
+          if (state.spellTemplates.length >= MAX_TEMPLATES_PER_ROOM) {
+            state.spellTemplates.shift();
+          }
+          state.spellTemplates.push({
+            ...cleanTpl,
+            ownerPeerId: sender.peerId,
+          });
+        }
+        const savedTpl = state.spellTemplates.find((t) => t.id === cleanTpl.id) || cleanTpl;
+        state.version += 1;
+        state.updatedAt = Date.now();
+        this.saveState(state);
+        this.broadcast({ type: 'template:upserted', template: savedTpl, fromPeerId: sender.peerId }, sender.peerId);
+        break;
+      }
+
+      case 'template:delete': {
+        const existing = state.spellTemplates.find((t) => t.id === msg.templateId);
+        if (!existing) return;
+        if (
+          senderRole !== 'gm' &&
+          !perms.manageTokens &&
+          existing.ownerPeerId !== sender.peerId
+        ) {
+          denyPermission('You can only remove your own spell templates.');
+          return;
+        }
+        state.spellTemplates = state.spellTemplates.filter((t) => t.id !== msg.templateId);
+        state.version += 1;
+        state.updatedAt = Date.now();
+        this.saveState(state);
+        this.broadcast({ type: 'template:deleted', templateId: msg.templateId, fromPeerId: sender.peerId }, sender.peerId);
+        break;
+      }
+
+      case 'template:clear': {
+        if (senderRole !== 'gm' && !perms.manageTokens) {
+          denyPermission('Only the DM or token managers can clear all spell templates.');
+          return;
+        }
+        state.spellTemplates = [];
+        state.version += 1;
+        state.updatedAt = Date.now();
+        this.saveState(state);
+        this.broadcast({ type: 'template:cleared', fromPeerId: sender.peerId }, sender.peerId);
+        break;
+      }
+
+      case 'chat:send': {
+        const cleanChat = sanitizeChatMessage(msg.message);
+        if (!cleanChat) return;
+        const authoritativeChat = {
+          ...cleanChat,
+          senderPeerId: sender.peerId,
+          senderName: sender.name || cleanChat.senderName,
+          senderColor: sender.color || cleanChat.senderColor,
+          senderRole,
+        };
+        if (authoritativeChat.recipientPeerId) {
+          const payload = this.appendRecovery(
+            {
+              type: 'chat:sent',
+              message: authoritativeChat,
+              fromPeerId: sender.peerId,
+            },
+            { targetPeerId: authoritativeChat.recipientPeerId }
+          );
+          const serialized = JSON.stringify(payload);
+          for (const sock of this.ctx.getWebSockets()) {
+            if (sock === ws) continue;
+            const targetAtt = sock.deserializeAttachment() as AttachedPeerSocketData | null;
+            if (targetAtt?.peerId === authoritativeChat.recipientPeerId) {
+              try {
+                sock.send(serialized);
+                break;
+              } catch {
+                // Skip stale socket
+              }
+            }
+          }
+        } else {
+          if (!state.chatMessages.some((m) => m.id === authoritativeChat.id)) {
+            state.chatMessages = [...state.chatMessages, authoritativeChat].slice(-MAX_CHAT_MESSAGES);
+            state.version += 1;
+            state.updatedAt = Date.now();
+            this.saveState(state);
+          }
+          this.broadcast({ type: 'chat:sent', message: authoritativeChat, fromPeerId: sender.peerId }, sender.peerId);
+        }
+        break;
+      }
+
+      case 'handout:upsert': {
+        if (senderRole !== 'gm' && !perms.pins) {
+          denyPermission('Only the DM (or pin-permitted players) can create or present handouts.');
+          return;
+        }
+        const cleanHandout = sanitizeHandout(msg.handout);
+        if (!cleanHandout) return;
+        const idx = state.handouts.findIndex((h) => h.id === cleanHandout.id);
+        if (idx >= 0) {
+          state.handouts[idx] = cleanHandout;
+        } else {
+          state.handouts = [cleanHandout, ...state.handouts].slice(0, MAX_HANDOUTS_PER_ROOM);
+        }
+        state.version += 1;
+        state.updatedAt = Date.now();
+        this.saveState(state);
+        this.broadcast({ type: 'handout:upserted', handout: cleanHandout, fromPeerId: sender.peerId }, sender.peerId);
+        break;
+      }
+
+      case 'handout:delete': {
+        if (senderRole !== 'gm' && !perms.pins) {
+          denyPermission('Only the DM can remove party handouts.');
+          return;
+        }
+        const prevLen = state.handouts.length;
+        state.handouts = state.handouts.filter((h) => h.id !== msg.handoutId);
+        if (state.handouts.length !== prevLen) {
+          state.version += 1;
+          state.updatedAt = Date.now();
+          this.saveState(state);
+          this.broadcast({ type: 'handout:deleted', handoutId: msg.handoutId, fromPeerId: sender.peerId }, sender.peerId);
+        }
+        break;
+      }
+
+      case 'fx:emit': {
+        const cleanFx = sanitizeCombatFx(msg.fx);
+        if (!cleanFx) return;
+        this.broadcast({ type: 'fx:emitted', fx: cleanFx, fromPeerId: sender.peerId }, sender.peerId, false);
+        break;
+      }
+
+      case 'room:import': {
+        if (senderRole !== 'gm') {
+          denyPermission('Only the Dungeon Master can load or import a full campaign snapshot.');
+          return;
+        }
+        const imported = normalizeRoomState(msg.state, this.roomId);
+        const nextState: TableRoomState = {
+          ...imported,
+          roomId: this.roomId,
+          tokens: imported.tokens.slice(0, MAX_TOKENS_PER_ROOM),
+          props: imported.props.slice(0, MAX_PROPS_PER_ROOM),
+          pins: imported.pins.slice(0, MAX_PINS_PER_ROOM),
+          spellTemplates: imported.spellTemplates.slice(0, MAX_TEMPLATES_PER_ROOM),
+          drawings: imported.drawings.slice(0, MAX_DRAWINGS_PER_ROOM),
+          walls: imported.walls.slice(0, MAX_WALLS_PER_ROOM),
+          fogShapes: imported.fogShapes.slice(0, MAX_FOG_SHAPES_PER_ROOM),
+          chatMessages: imported.chatMessages.filter((m) => !m.recipientPeerId).slice(-MAX_CHAT_MESSAGES),
+          handouts: imported.handouts.slice(0, MAX_HANDOUTS_PER_ROOM),
+          version: state.version + 1,
+          updatedAt: Date.now(),
+        };
+        this.saveState(nextState);
+        this.broadcast({ type: 'room:imported', state: nextState, fromPeerId: sender.peerId }, sender.peerId);
         break;
       }
     }

@@ -28,12 +28,18 @@ import { soundFx } from './utils/soundFx';
 import { RollResult, DiceType } from './gameLogic';
 import { DiceIcon, DiceMaterial } from './components/DiceIcons';
 import { getNarrativeForRoll } from './narrations';
-import { PhysicsDice, PhysicsDiceRef } from './components/PhysicsDice';
+import {
+  PhysicsDice,
+  type DiceNotationInput,
+  type PhysicsDiceRef,
+} from './components/PhysicsDice';
 import BardicSoundscapes, { useBardicAudio } from './components/BardicSoundscapes';
 import ArcaneVault from './components/ArcaneVault';
 import A2ABridgeModal from './components/A2ABridgeModal';
 import ArcaneTableStudio from './components/ArcaneTableStudio';
 import LanguageTogglePill from './components/LanguageTogglePill';
+import PWAInstallButton from './components/PWAInstallButton';
+import OfflineIndicator from './components/OfflineIndicator';
 import {
   L,
   translateBackgroundName,
@@ -476,7 +482,13 @@ export default function App() {
 
   const physicsDiceRef = useRef<PhysicsDiceRef>(null);
   const rollAttemptIdRef = useRef(0);
+  const isRollingRef = useRef(false);
+  const tableRollLockRef = useRef(false);
   const [rainbowColor, setRainbowColor] = useState('#ff3366');
+  const materialRef = useRef(material);
+  materialRef.current = material;
+  const rainbowColorRef = useRef(rainbowColor);
+  rainbowColorRef.current = rainbowColor;
 
   useEffect(() => {
     try {
@@ -529,13 +541,14 @@ export default function App() {
     if (!isPhysicsReady || !physicsDiceRef.current || isRolling) return;
     const selectedMaterial = MATERIALS.find((m) => m.id === material) || MATERIALS[0];
     const targetHex = material === 'prismatic' ? rainbowColor : selectedMaterial.hex;
+    const targetPreset = workspaceMode === 'table' ? 'table' : 'dice';
     const last = lastAppliedConfigRef.current;
     if (last && last.theme === selectedMaterial.theme && last.hex === targetHex) {
       return;
     }
     lastAppliedConfigRef.current = { theme: selectedMaterial.theme, hex: targetHex };
-    physicsDiceRef.current.updateConfig(targetHex, selectedMaterial.theme);
-  }, [material, rainbowColor, isPhysicsReady, isRolling]);
+    physicsDiceRef.current.updateConfig(targetHex, selectedMaterial.theme, targetPreset);
+  }, [material, rainbowColor, isPhysicsReady, isRolling, workspaceMode]);
 
   useEffect(() => {
     const saved = localStorage.getItem('arcane_dice_history');
@@ -611,6 +624,9 @@ export default function App() {
   }, []);
 
   const handleRoll = async (singleDiceType?: DiceType, count: number = 1) => {
+    if (isRollingRef.current) return;
+    isRollingRef.current = true;
+
     const attemptId = ++rollAttemptIdRef.current;
     if (resultTimerRef.current !== null) {
       clearTimeout(resultTimerRef.current);
@@ -648,7 +664,10 @@ export default function App() {
             poolMap[type] = (poolMap[type] || 0) + poolCount;
           });
         if (Object.keys(poolMap).length === 0) {
-          if (rollAttemptIdRef.current === attemptId) setIsRolling(false);
+          if (rollAttemptIdRef.current === attemptId) {
+            isRollingRef.current = false;
+            setIsRolling(false);
+          }
           return;
         }
         if (applyGuidance) {
@@ -678,6 +697,7 @@ export default function App() {
 
       if (!notation || (Array.isArray(notation) && notation.length === 0)) {
         if (rollAttemptIdRef.current === attemptId) {
+          isRollingRef.current = false;
           setIsRolling(false);
         }
         return;
@@ -698,81 +718,93 @@ export default function App() {
         return;
       }
 
-      const rawRolls: { type: DiceType; value: number }[] = [];
+      const parsePhysicsBoxResult = (
+        boxResult: any,
+        d100PairExpected: number
+      ): { rawRolls: { type: DiceType; value: number }[]; parsedRolls: { type: DiceType; value: number }[] } => {
+        const rawRolls: { type: DiceType; value: number }[] = [];
 
-      if (result && Array.isArray(result)) {
-        result.forEach((group: any) => {
-          if (group) {
-            let typeStr = '';
-            if (group.dieType) {
-              typeStr = group.dieType.toLowerCase();
-            } else if (group.sides) {
-              const sidesStr = String(group.sides).toLowerCase();
-              typeStr = sidesStr.startsWith('d') ? sidesStr : `d${sidesStr}`;
-            } else {
-              typeStr = 'd20';
-            }
-            const groupType = typeStr as DiceType;
-            const rollsList = Array.isArray(group.rolls)
-              ? group.rolls
-              : group.value !== undefined
-              ? [{ value: group.value }]
-              : [];
+        if (boxResult && Array.isArray(boxResult)) {
+          boxResult.forEach((group: any) => {
+            if (group) {
+              let typeStr = '';
+              if (group.dieType) {
+                typeStr = group.dieType.toLowerCase();
+              } else if (group.sides) {
+                const sidesStr = String(group.sides).toLowerCase();
+                typeStr = sidesStr.startsWith('d') ? sidesStr : `d${sidesStr}`;
+              } else {
+                typeStr = 'd20';
+              }
+              const groupType = typeStr as DiceType;
+              const rollsList = Array.isArray(group.rolls)
+                ? group.rolls
+                : group.value !== undefined
+                ? [{ value: group.value }]
+                : [];
 
-            rollsList.forEach((r: any) => {
-              rawRolls.push({
-                type: groupType,
-                value: Number(r.value),
+              rollsList.forEach((r: any) => {
+                rawRolls.push({
+                  type: groupType,
+                  value: Number(r.value),
+                });
               });
-            });
-          }
-        });
-      }
-
-      let parsedRolls: { type: DiceType; value: number }[] = [];
-
-      if (rawRolls.length > 0) {
-        if (expectedD100Pairs > 0) {
-          const d100Tens: number[] = [];
-          const d10Ones: number[] = [];
-          const otherDice: { type: DiceType; value: number }[] = [];
-
-          rawRolls.forEach((r) => {
-            if (r.type === 'd100') {
-              d100Tens.push(r.value);
-            } else if (r.type === 'd10') {
-              d10Ones.push(r.value);
-            } else {
-              otherDice.push(r);
             }
-          });
-
-          const pairCount = Math.min(expectedD100Pairs, d100Tens.length);
-          for (let i = 0; i < pairCount; i++) {
-            const rawTens = d100Tens[i];
-            const tens = rawTens === 100 ? 0 : rawTens;
-            const rawOnes = i < d10Ones.length ? d10Ones[i] : 0;
-            const ones = rawOnes === 10 ? 0 : rawOnes;
-            const combined = tens + ones;
-            const pct = combined === 0 ? 100 : Math.min(100, Math.max(1, combined));
-            parsedRolls.push({ type: 'd100', value: pct });
-          }
-
-          for (let i = pairCount; i < d10Ones.length; i++) {
-            const val = d10Ones[i] === 0 ? 10 : d10Ones[i];
-            parsedRolls.push({ type: 'd10', value: val });
-          }
-
-          otherDice.forEach((r) => {
-            parsedRolls.push(r);
-          });
-        } else {
-          rawRolls.forEach((r) => {
-            const normalizedVal = r.type === 'd10' && r.value === 0 ? 10 : r.value;
-            parsedRolls.push({ type: r.type, value: normalizedVal });
           });
         }
-      }
+
+        const parsed: { type: DiceType; value: number }[] = [];
+        if (rawRolls.length > 0) {
+          if (d100PairExpected > 0) {
+            const d100Tens: number[] = [];
+            const d10Ones: number[] = [];
+            const otherDice: { type: DiceType; value: number }[] = [];
+
+            rawRolls.forEach((r) => {
+              if (r.type === 'd100') {
+                d100Tens.push(r.value);
+              } else if (r.type === 'd10') {
+                d10Ones.push(r.value);
+              } else {
+                otherDice.push(r);
+              }
+            });
+
+            const pairCount = Math.min(d100PairExpected, d100Tens.length);
+            for (let i = 0; i < pairCount; i++) {
+              const rawTens = d100Tens[i];
+              const tens = rawTens === 100 ? 0 : rawTens;
+              const rawOnes = i < d10Ones.length ? d10Ones[i] : 0;
+              const ones = rawOnes === 10 ? 0 : rawOnes;
+              const combined = tens + ones;
+              const pct = combined === 0 ? 100 : Math.min(100, Math.max(1, combined));
+              parsed.push({ type: 'd100', value: pct });
+            }
+
+            for (let i = pairCount; i < d10Ones.length; i++) {
+              const val = d10Ones[i] === 0 ? 10 : d10Ones[i];
+              parsed.push({ type: 'd10', value: val });
+            }
+
+            otherDice.forEach((r) => {
+              parsed.push(r);
+            });
+          } else {
+            rawRolls.forEach((r) => {
+              const normalizedVal = r.type === 'd10' && r.value === 0 ? 10 : r.value;
+              parsed.push({ type: r.type, value: normalizedVal });
+            });
+          }
+        }
+
+        return { rawRolls, parsedRolls: parsed };
+      };
+
+      const { rawRolls, parsedRolls: extractedRolls } = parsePhysicsBoxResult(
+        result,
+        expectedD100Pairs
+      );
+      let parsedRolls = extractedRolls;
 
       if (parsedRolls.length === 0) {
         if (isPoolRoll) {
@@ -917,6 +949,7 @@ export default function App() {
           setNarration(getNarrativeForRoll(rolledValue, sidesOfFirst, lang));
         }
         setIsRolling(false);
+        isRollingRef.current = false;
 
         if (rollData.isCriticalSuccess) {
           soundFx.criticalSuccess(soundEnabled);
@@ -932,6 +965,7 @@ export default function App() {
     } catch (err) {
       console.error('Roll failed:', err);
       if (rollAttemptIdRef.current === attemptId) {
+        isRollingRef.current = false;
         setIsRolling(false);
       }
     }
@@ -939,6 +973,7 @@ export default function App() {
 
   const handleClear = () => {
     rollAttemptIdRef.current += 1;
+    isRollingRef.current = false;
     if (resultTimerRef.current !== null) {
       clearTimeout(resultTimerRef.current);
       resultTimerRef.current = null;
@@ -985,7 +1020,11 @@ export default function App() {
       return;
     }
     e.stopPropagation();
-    if (isRolling) return;
+    if (isRollingRef.current || isRolling) return;
+    if (currentRoll) {
+      handleClear();
+      return;
+    }
     if (isMultiMode) {
       const poolTotal = (Object.values(selectedPool) as number[]).reduce((a, b) => a + b, 0);
       if (poolTotal > 0) {
@@ -1024,6 +1063,7 @@ export default function App() {
       if (
         workspaceMode === 'dice' &&
         e.code === 'Space' &&
+        !e.repeat &&
         !isVaultOpen &&
         !isA2ABridgeOpen &&
         !isHistoryOpen &&
@@ -1041,7 +1081,7 @@ export default function App() {
           return;
         }
         e.preventDefault();
-        if (isRolling) return;
+        if (isRollingRef.current || isRolling) return;
         if (isMultiMode) {
           const poolTotal = (Object.values(selectedPool) as number[]).reduce((a, b) => a + b, 0);
           if (poolTotal > 0) {
@@ -1305,6 +1345,7 @@ export default function App() {
       soundFx.click(soundEnabled);
       if (mode !== 'dice') {
         rollAttemptIdRef.current += 1;
+        isRollingRef.current = false;
         if (resultTimerRef.current !== null) {
           clearTimeout(resultTimerRef.current);
           resultTimerRef.current = null;
@@ -1326,6 +1367,115 @@ export default function App() {
     [soundEnabled]
   );
 
+  const handleRollTablePhysicsDice = useCallback(
+    async (notation: DiceNotationInput) => {
+      if (!physicsDiceRef.current || tableRollLockRef.current) return null;
+      tableRollLockRef.current = true;
+      const curMaterial = materialRef.current;
+      const curRainbow = rainbowColorRef.current;
+      const selectedMat = MATERIALS.find((m) => m.id === curMaterial) || MATERIALS[0];
+      const targetHex = curMaterial === 'prismatic' ? curRainbow : selectedMat.hex;
+
+      const countExpectedD100 = (input: DiceNotationInput): number => {
+        const items = Array.isArray(input) ? input : [input];
+        let totalPairs = 0;
+        for (const item of items) {
+          if (typeof item === 'string') {
+            const m = item.trim().match(/^(\d+)d100$/i);
+            if (m) totalPairs += parseInt(m[1], 10) || 1;
+          } else if (item && (item.sides === 100 || item.sides === '100' || item.sides === 'd100')) {
+            totalPairs += item.qty || 1;
+          }
+        }
+        return totalPairs;
+      };
+
+      const expectedD100Pairs = countExpectedD100(notation);
+
+      try {
+        const result = await physicsDiceRef.current.roll(
+          notation,
+          targetHex,
+          selectedMat.theme,
+          'table'
+        );
+        if (!result || !Array.isArray(result)) return null;
+
+        const rawRolls: { type: DiceType; value: number }[] = [];
+        result.forEach((group: any) => {
+          if (!group) return;
+          let typeStr = '';
+          if (group.dieType) {
+            typeStr = String(group.dieType).toLowerCase();
+          } else if (group.sides) {
+            const sidesStr = String(group.sides).toLowerCase();
+            typeStr = sidesStr.startsWith('d') ? sidesStr : `d${sidesStr}`;
+          } else {
+            typeStr = 'd20';
+          }
+          const groupType = (DICE_TYPES.includes(typeStr as DiceType) ? typeStr : 'd20') as DiceType;
+          const rollsList = Array.isArray(group.rolls)
+            ? group.rolls
+            : group.value !== undefined
+            ? [{ value: group.value }]
+            : [];
+          rollsList.forEach((r: any) => {
+            rawRolls.push({ type: groupType, value: Number(r.value) });
+          });
+        });
+
+        const parsed: { type: DiceType; value: number }[] = [];
+        if (expectedD100Pairs > 0) {
+          const d100Tens: number[] = [];
+          const d10Ones: number[] = [];
+          const others: { type: DiceType; value: number }[] = [];
+          rawRolls.forEach((r) => {
+            if (r.type === 'd100') d100Tens.push(r.value);
+            else if (r.type === 'd10') d10Ones.push(r.value);
+            else others.push(r);
+          });
+          const pairCount = Math.min(expectedD100Pairs, d100Tens.length);
+          for (let i = 0; i < pairCount; i++) {
+            const tens = d100Tens[i] === 100 ? 0 : d100Tens[i];
+            const rawOnes = i < d10Ones.length ? d10Ones[i] : 0;
+            const ones = rawOnes === 10 ? 0 : rawOnes;
+            const combined = tens + ones;
+            const pct = combined === 0 ? 100 : Math.min(100, Math.max(1, combined));
+            parsed.push({ type: 'd100', value: pct });
+          }
+          for (let i = pairCount; i < d10Ones.length; i++) {
+            parsed.push({ type: 'd10', value: d10Ones[i] === 0 ? 10 : d10Ones[i] });
+          }
+          others.forEach((r) => parsed.push(r));
+        } else {
+          rawRolls.forEach((r) => {
+            parsed.push({
+              type: r.type,
+              value: r.type === 'd10' && r.value === 0 ? 10 : r.value,
+            });
+          });
+        }
+
+        if (parsed.length === 0) return null;
+        return {
+          rolls: parsed,
+          total: parsed.reduce((sum, r) => sum + r.value, 0),
+        };
+      } catch (err) {
+        console.warn('Table miniature 3D physics roll failed:', err);
+        return null;
+      } finally {
+        tableRollLockRef.current = false;
+      }
+    },
+    []
+  );
+
+  const handleClearTablePhysicsDice = useCallback(() => {
+    tableRollLockRef.current = false;
+    physicsDiceRef.current?.clear();
+  }, []);
+
   return (
     <div
       onClick={workspaceMode === 'dice' ? handleBackgroundClick : undefined}
@@ -1336,6 +1486,7 @@ export default function App() {
       )}
     >
       {/* Atmospheric Campaign Backdrop */}
+      <OfflineIndicator />
       <div
         className="fixed inset-0 z-0 pointer-events-none bg-cover bg-center bg-no-repeat transition-all duration-1000"
         style={{
@@ -1356,14 +1507,14 @@ export default function App() {
         className={cn(
           'relative z-30 w-full px-4 sm:px-7 flex items-center justify-between gap-3',
           workspaceMode === 'table'
-            ? 'h-14 bg-[#0b0a12]/72 backdrop-blur-xl border-b border-white/12'
+            ? 'h-14 bg-[#0b0a12]/94 border-b border-white/12'
             : 'pt-4 pb-1'
         )}
       >
         <div className="flex items-center gap-3 min-w-0">
           <span
             dir={isFa ? 'rtl' : 'ltr'}
-            className="font-serif text-lg sm:text-2xl font-semibold tracking-wide text-[#f4efe6] whitespace-nowrap shrink-0 select-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
+            className="font-serif text-xl sm:text-2xl font-semibold tracking-[0.02em] text-[#f4efe6] whitespace-nowrap shrink-0 select-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
           >
             {workspaceMode === 'table'
               ? L(lang, 'Arcane Table', 'میز بازی آرکین')
@@ -1376,13 +1527,15 @@ export default function App() {
             aria-label={L(lang, 'Canvas studio controls', 'ابزارهای بالای تخته بازی')}
             className="flex items-center gap-1.5 shrink-0"
           >
+            <PWAInstallButton soundEnabled={soundEnabled} compact />
+
             <button
               type="button"
               onClick={() => {
                 soundFx.click(soundEnabled);
                 setIsA2ABridgeOpen(true);
               }}
-              className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-white/14 text-xs font-sans font-medium text-[#f5e3be] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-white/14 text-xs font-sans font-semibold tracking-[0.015em] text-[#f5e3be] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title={L(lang, 'Ask Ikol Co-DM', 'مشورت با ایکول')}
             >
               <Feather className="w-3.5 h-3.5 text-[#dfc088]" />
@@ -1392,7 +1545,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => switchWorkspaceMode('dice')}
-              className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-[#dfc088]/45 text-xs font-sans font-medium text-[#faf0d7] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="h-9 px-3.5 rounded-full bg-[#12101c] hover:bg-white/[0.1] border border-[#dfc088]/45 text-xs font-sans font-semibold tracking-[0.015em] text-[#faf0d7] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Dices className="w-3.5 h-3.5 text-[#dfc088]" />
               <span>{L(lang, 'Arcane Dice', 'صفحه تاس')}</span>
@@ -1422,7 +1575,7 @@ export default function App() {
         ) : (
           <nav
             aria-label={L(lang, 'Workspace controls', 'منوی بالا')}
-            className="liquid-glass-pill rounded-full border border-white/22 p-1 flex items-center gap-0.5 shrink-0"
+            className="liquid-glass-pill rounded-full border border-white/20 px-1.5 py-1 flex items-center gap-0.5 shrink-0 shadow-[0_12px_36px_rgba(0,0,0,0.48)]"
           >
             <button
               type="button"
@@ -1445,7 +1598,9 @@ export default function App() {
 
             <LanguageTogglePill soundEnabled={soundEnabled} className="mx-0.5" />
 
-            <span aria-hidden="true" className="w-px h-4 bg-white/15 mx-0.5" />
+            <PWAInstallButton soundEnabled={soundEnabled} />
+
+            <span aria-hidden="true" className="w-px h-4 bg-white/14 mx-0.5" />
 
             <button
               type="button"
@@ -1453,7 +1608,12 @@ export default function App() {
                 soundFx.click(soundEnabled);
                 setIsSettingsOpen(true);
               }}
-              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={cn(
+                'h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-semibold tracking-[0.015em] transition-colors cursor-pointer whitespace-nowrap shrink-0',
+                isSettingsOpen
+                  ? 'bg-white/14 text-[#faf0d7]'
+                  : 'text-slate-100 hover:bg-white/[0.08]'
+              )}
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-[#dfc088]" />
               <span className="hidden sm:inline">{L(lang, 'Customize', 'شخصی‌سازی')}</span>
@@ -1465,7 +1625,12 @@ export default function App() {
                 soundFx.click(soundEnabled);
                 setIsHistoryOpen(true);
               }}
-              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={cn(
+                'h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-semibold tracking-[0.015em] transition-colors cursor-pointer whitespace-nowrap shrink-0',
+                isHistoryOpen
+                  ? 'bg-white/14 text-[#faf0d7]'
+                  : 'text-slate-100 hover:bg-white/[0.08]'
+              )}
             >
               <History className="w-3.5 h-3.5 text-[#dfc088]" />
               <span className="hidden sm:inline">{L(lang, 'History', 'تاس‌های قبلی')}</span>
@@ -1477,7 +1642,7 @@ export default function App() {
                 soundFx.click(soundEnabled);
                 setIsA2ABridgeOpen(true);
               }}
-              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-[#f5e3be] hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-semibold tracking-[0.015em] text-[#f5e3be] hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title={L(lang, 'Ask Ikol Co-DM', 'همراه هوش مصنوعی (ایکول)')}
             >
               <Feather className="w-3.5 h-3.5 text-[#dfc088]" />
@@ -1487,7 +1652,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => switchWorkspaceMode('table')}
-              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-medium text-slate-100 hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-semibold tracking-[0.015em] bg-[#dfc088]/12 hover:bg-[#dfc088]/20 border border-[#dfc088]/30 text-[#faf0d7] transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title={L(lang, 'Open Tabletop Canvas & Voice Party', 'تخته بازی و چت صوتی گروه')}
             >
               <LayoutGrid className="w-3.5 h-3.5 text-[#dfc088]" />
@@ -1505,6 +1670,8 @@ export default function App() {
           latestDiceRoll={currentRoll}
           onOpenDiceMode={() => switchWorkspaceMode('dice')}
           onTableRollReceived={handleTableRollReceived}
+          onRollTablePhysicsDice={handleRollTablePhysicsDice}
+          onClearTablePhysicsDice={handleClearTablePhysicsDice}
           onCanvasContextChange={setCanvasContext}
           pendingIkolPin={pendingIkolPin}
           onConsumePendingIkolPin={handleConsumePendingIkolPin}
@@ -1512,16 +1679,15 @@ export default function App() {
         />
       </div>
 
-      {/* Full-Screen 3D Physics Dice Canvas Overlay (Pointer-Events None) */}
-      <div className={workspaceMode === 'dice' ? 'contents' : 'pointer-events-none opacity-0 invisible'}>
-        <PhysicsDice
-          ref={physicsDiceRef}
-          isVisible={workspaceMode === 'dice'}
-          initialTheme={initialDiceConfigRef.current.theme}
-          initialThemeColor={initialDiceConfigRef.current.hex}
-          onReady={() => setIsPhysicsReady(true)}
-        />
-      </div>
+      {/* Full-Screen 3D Physics Dice Canvas Overlay (Hero Scale in Dice Mode, Miniature Scale in Table Mode) */}
+      <PhysicsDice
+        ref={physicsDiceRef}
+        isVisible={true}
+        physicsPreset={workspaceMode === 'table' ? 'table' : 'dice'}
+        initialTheme={initialDiceConfigRef.current.theme}
+        initialThemeColor={initialDiceConfigRef.current.hex}
+        onReady={() => setIsPhysicsReady(true)}
+      />
 
       {/* Main Interactive Stage (Arcane Dice Mode) */}
       {workspaceMode === 'dice' && (
@@ -1792,13 +1958,20 @@ export default function App() {
                     {/* Clean Action Buttons */}
                     <div className="mt-5 flex items-center justify-center gap-2.5">
                       <button
-                        onClick={() => (lastRollWasPool ? handleRoll() : handleRoll(activeDice))}
+                        onClick={(e) => {
+                          if (e.detail > 0) e.currentTarget.blur();
+                          if (isRollingRef.current || isRolling) return;
+                          lastRollWasPool ? handleRoll() : handleRoll(activeDice);
+                        }}
                         className="px-5 py-2 rounded-full bg-[#13101d]/55 backdrop-blur-md border border-[#b99557]/80 hover:border-[#ebd5a7] text-[#f4efe6] font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
                       >
                         {L(lang, 'Roll Again', 'دوباره بنداز')}
                       </button>
                       <button
-                        onClick={handleClear}
+                        onClick={(e) => {
+                          if (e.detail > 0) e.currentTarget.blur();
+                          handleClear();
+                        }}
                         className="px-4 py-2 rounded-full bg-white/8 backdrop-blur-md border border-white/18 hover:bg-white/14 text-slate-200 font-sans text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
                       >
                         {L(lang, 'Clear', 'پاکش کن')}
@@ -2340,7 +2513,8 @@ export default function App() {
               return (
                 <button
                   key={dice}
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (e.detail > 0) e.currentTarget.blur();
                     if (isMultiMode) {
                       soundFx.click(soundEnabled);
                       setSelectedPool((prev) => ({
@@ -2348,6 +2522,7 @@ export default function App() {
                         [dice]: (prev[dice] || 0) + 1,
                       }));
                     } else {
+                      if (isRollingRef.current || isRolling) return;
                       handleRoll(dice);
                     }
                   }}
@@ -2380,7 +2555,11 @@ export default function App() {
               <>
                 <span aria-hidden="true" className="w-px h-5 bg-white/15 mx-1 shrink-0" />
                 <button
-                  onClick={() => handleRoll()}
+                  onClick={(e) => {
+                    if (e.detail > 0) e.currentTarget.blur();
+                    if (isRollingRef.current || isRolling) return;
+                    handleRoll();
+                  }}
                   className="h-9 px-4 rounded-full bg-[#e5cb94] hover:bg-[#f2dfb7] text-[#120e1b] font-sans text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {L(lang, 'Roll Pool', 'همه‌شو بنداز')}
@@ -2416,9 +2595,16 @@ export default function App() {
               className="history-modal fixed top-0 right-0 h-full w-80 md:w-96 liquid-glass-drawer z-50 border-l border-white/12 flex flex-col"
             >
               <div className="px-6 py-5 border-b border-white/10 flex justify-between items-center">
-                <h2 className="font-serif text-2xl font-semibold text-[#f4efe6]">
-                  {L(lang, 'Roll History', 'تاریخچه تاس‌ها')}
-                </h2>
+                <div>
+                  {!isFa && (
+                    <span className="block font-sans text-[11px] font-semibold uppercase tracking-[0.12em] text-[#dfc088]/85 mb-0.5">
+                      Session Chronicle
+                    </span>
+                  )}
+                  <h2 className="font-serif text-2xl font-semibold text-[#f4efe6] leading-tight">
+                    {L(lang, 'Roll History', 'تاریخچه تاس‌ها')}
+                  </h2>
+                </div>
                 <div className="flex items-center gap-1">
                   <button
                     onClick={clearHistory}
@@ -2448,11 +2634,13 @@ export default function App() {
                   history.map((roll) => (
                     <div key={roll.id} className="py-4 first:pt-1">
                       <div className="flex items-center justify-between text-xs text-slate-400 gap-2">
-                        <span className="font-sans font-medium text-slate-300 truncate">
+                        <span className="font-sans font-semibold text-slate-200 tracking-[0.01em] truncate">
                           {roll.checkLabel ? `${translateCheckLabel(roll.checkLabel, lang)} · ` : ''}
-                          {translateRollNotation(roll.notation, lang)}
+                          <span className="font-mono font-normal text-slate-400">
+                            {translateRollNotation(roll.notation, lang)}
+                          </span>
                         </span>
-                        <span className="font-mono tabular-nums shrink-0">
+                        <span className="font-mono text-[11px] tabular-nums shrink-0 text-slate-400">
                           {new Date(roll.timestamp).toLocaleTimeString([], {
                             hour: '2-digit',
                             minute: '2-digit',
@@ -2482,13 +2670,13 @@ export default function App() {
                           {roll.dcTarget != null && (
                             <span
                               className={cn(
-                                'font-sans font-medium',
+                                'font-sans font-semibold text-[11px]',
                                 roll.dcPassed ? 'text-emerald-300' : 'text-rose-300'
                               )}
                             >
                               {roll.dcPassed
-                                ? L(lang, `Pass (DC ${roll.dcTarget})`, `قبول شد (DC ${roll.dcTarget})`)
-                                : L(lang, `Fail (DC ${roll.dcTarget})`, `نشد (DC ${roll.dcTarget})`)}
+                                ? L(lang, `Pass · DC ${roll.dcTarget}`, `قبول شد (DC ${roll.dcTarget})`)
+                                : L(lang, `Fail · DC ${roll.dcTarget}`, `نشد (DC ${roll.dcTarget})`)}
                             </span>
                           )}
                         </div>
@@ -2526,9 +2714,16 @@ export default function App() {
               className="settings-modal fixed top-0 right-0 h-full w-[92vw] sm:w-[460px] md:w-[540px] liquid-glass-drawer z-50 border-l border-white/12 flex flex-col"
             >
               <div className="px-6 py-5 border-b border-white/10 flex justify-between items-center">
-                <h2 className="font-serif text-2xl font-semibold text-[#f4efe6]">
-                  {L(lang, 'Customize Table', 'چیدمان و ظاهر میز')}
-                </h2>
+                <div>
+                  {!isFa && (
+                    <span className="block font-sans text-[11px] font-semibold uppercase tracking-[0.12em] text-[#dfc088]/85 mb-0.5">
+                      Table Aesthetics & Audio
+                    </span>
+                  )}
+                  <h2 className="font-serif text-2xl font-semibold text-[#f4efe6] leading-tight">
+                    {L(lang, 'Customize Table', 'چیدمان و ظاهر میز')}
+                  </h2>
+                </div>
                 <button
                   onClick={() => setIsSettingsOpen(false)}
                   className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-white/8 transition-colors cursor-pointer"
@@ -2538,17 +2733,24 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-6 space-y-8 hide-scrollbar">
+              <div className="flex-1 overflow-y-auto p-6 space-y-7 hide-scrollbar">
                 {/* Ambient Audio Player */}
                 <BardicSoundscapes player={bardicPlayer} />
 
                 {/* Dice Finishes */}
-                <section className="space-y-3.5 pt-2 border-t border-white/10">
-                  <div className="flex items-center gap-2">
-                    <Palette className="w-4 h-4 text-[#dfc088]" />
-                    <h3 className="font-serif text-lg font-semibold text-[#f4efe6]">
-                      {L(lang, 'Dice Material', 'جنس و رنگ تاس‌ها')}
-                    </h3>
+                <section className="space-y-3.5 pt-4 border-t border-white/10">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Palette className="w-4 h-4 text-[#dfc088]" />
+                      <h3 className="font-serif text-lg font-semibold text-[#f4efe6]">
+                        {L(lang, 'Dice Material', 'جنس و رنگ تاس‌ها')}
+                      </h3>
+                    </div>
+                    {!isFa && (
+                      <span className="font-sans text-[11px] font-semibold uppercase tracking-[0.1em] text-slate-400">
+                        {MATERIALS.length} Finishes
+                      </span>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {MATERIALS.map((mat) => (
@@ -2562,12 +2764,12 @@ export default function App() {
                           'flex items-center gap-2.5 px-3 py-2.5 rounded-xl border transition-all duration-150 cursor-pointer',
                           isFa ? 'text-right' : 'text-left',
                           material === mat.id
-                            ? 'bg-white/12 border-[#dfc088]/70 text-white'
-                            : 'bg-black/30 border-white/8 text-slate-300 hover:border-white/25'
+                            ? 'bg-white/12 border-[#dfc088]/75 text-white ring-1 ring-[#dfc088]/25'
+                            : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
                         )}
                       >
                         <div className={cn('w-4 h-4 rounded-full shrink-0 border border-white/25', mat.color)} />
-                        <span className="text-xs font-sans font-medium truncate">
+                        <span className="text-xs font-sans font-semibold tracking-[0.01em] truncate">
                           {translateMaterialName(mat.id, mat.name, lang)}
                         </span>
                       </button>
@@ -2577,20 +2779,27 @@ export default function App() {
 
                 {/* Environment Backdrops */}
                 <section className="space-y-4 pt-4 border-t border-white/10">
-                  <div className="flex items-center gap-2">
-                    <ImageIcon className="w-4 h-4 text-[#dfc088]" />
-                    <h3 className="font-serif text-lg font-semibold text-[#f4efe6]">
-                      {L(lang, 'Environment', 'فضا و پس‌زمینه')}
-                    </h3>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <ImageIcon className="w-4 h-4 text-[#dfc088]" />
+                      <h3 className="font-serif text-lg font-semibold text-[#f4efe6]">
+                        {L(lang, 'Environment', 'فضا و پس‌زمینه')}
+                      </h3>
+                    </div>
+                    {!isFa && (
+                      <span className="font-sans text-[11px] font-semibold uppercase tracking-[0.1em] text-slate-400">
+                        Atmosphere
+                      </span>
+                    )}
                   </div>
 
                   {/* Opacity */}
-                  <div className="space-y-2">
+                  <div className="space-y-2 rounded-xl bg-black/25 border border-white/10 p-3.5">
                     <div className="flex justify-between items-center text-xs">
-                      <span className="font-sans text-slate-300">
+                      <span className="font-sans font-medium text-slate-200">
                         {L(lang, 'Backdrop Opacity', 'شفافیت عکس پس‌زمینه')}
                       </span>
-                      <span className="font-mono text-[#dfc088] tabular-nums">{Math.round(bgOpacity * 100)}%</span>
+                      <span className="font-mono font-medium text-[#dfc088] tabular-nums">{Math.round(bgOpacity * 100)}%</span>
                     </div>
                     <input
                       type="range"
@@ -2609,7 +2818,7 @@ export default function App() {
 
                   {/* Atmospheric Tint */}
                   <div className="space-y-2">
-                    <span className="text-xs font-sans text-slate-300 block">
+                    <span className="text-[11px] font-sans font-semibold uppercase tracking-[0.1em] text-slate-400 block">
                       {L(lang, 'Backdrop Tint', 'تم رنگی فضا')}
                     </span>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -2622,10 +2831,10 @@ export default function App() {
                             localStorage.setItem('arcane_dice_bg_tint', tint.id);
                           }}
                           className={cn(
-                            'py-2 px-3 rounded-xl text-xs font-sans font-medium transition-all border flex items-center gap-2 cursor-pointer whitespace-nowrap',
+                            'py-2 px-3 rounded-xl text-xs font-sans font-semibold tracking-[0.01em] transition-all border flex items-center gap-2 cursor-pointer whitespace-nowrap',
                             bgTint === tint.id
-                              ? 'bg-white/12 border-[#dfc088]/70 text-white'
-                              : 'bg-black/30 border-white/8 text-slate-300 hover:border-white/25'
+                              ? 'bg-white/12 border-[#dfc088]/75 text-white ring-1 ring-[#dfc088]/25'
+                              : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
                           )}
                         >
                           <div className={cn('w-3 h-3 rounded-full border border-white/25 shrink-0', tint.bgClass)} />
@@ -2637,15 +2846,15 @@ export default function App() {
 
                   {/* Custom Backdrops */}
                   <div className="space-y-2.5">
-                    <span className="text-xs font-sans text-slate-300 block">
+                    <span className="text-[11px] font-sans font-semibold uppercase tracking-[0.1em] text-slate-400 block">
                       {L(lang, 'Custom Backdrops', 'پس‌زمینه دلخواه خودت')}
                     </span>
                     <label className="flex flex-col items-center justify-center border border-dashed border-white/20 hover:border-[#dfc088]/70 rounded-xl p-4 cursor-pointer bg-black/20 hover:bg-black/35 transition-all">
                       <Upload className="w-4 h-4 text-[#dfc088] mb-1" />
-                      <span className="text-xs text-slate-200 font-sans font-medium">
+                      <span className="text-xs text-slate-200 font-sans font-semibold">
                         {L(lang, 'Upload Image or GIF', 'یه عکس یا گیف بفرست')}
                       </span>
-                      <span className="text-[11px] text-slate-400 mt-0.5">
+                      <span className="text-[11px] font-sans text-slate-400 mt-0.5">
                         {L(lang, 'PNG, JPG, GIF supported', 'فرمت‌های PNG، JPG و GIF')}
                       </span>
                       <input type="file" accept="image/*" onChange={handleBgUpload} className="hidden" />
@@ -2671,7 +2880,7 @@ export default function App() {
                             className={cn(
                               'relative h-16 rounded-xl overflow-hidden border transition-all cursor-pointer group flex items-center justify-center',
                               bgImage === bg.url
-                                ? 'border-[#dfc088]'
+                                ? 'border-[#dfc088] ring-1 ring-[#dfc088]/30'
                                 : 'border-white/10 hover:border-white/30'
                             )}
                           >
@@ -2680,7 +2889,7 @@ export default function App() {
                               style={{ backgroundImage: `url(${bg.url})` }}
                             />
                             <div className="absolute inset-0 bg-black/45" />
-                            <span className="relative z-10 px-2 text-center text-xs text-slate-100 font-medium truncate w-full">
+                            <span className="relative z-10 px-2 text-center text-xs font-sans text-slate-100 font-semibold truncate w-full">
                               {bg.name}
                             </span>
                             <button
@@ -2699,7 +2908,7 @@ export default function App() {
 
                   {/* Preset Environments */}
                   <div className="space-y-2.5">
-                    <span className="text-xs font-sans text-slate-300 block">
+                    <span className="text-[11px] font-sans font-semibold uppercase tracking-[0.1em] text-slate-400 block">
                       {L(lang, 'Preset Environments', 'محیط‌های آماده')}
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2714,7 +2923,7 @@ export default function App() {
                           className={cn(
                             'relative h-16 rounded-xl overflow-hidden border transition-all group flex items-center justify-center cursor-pointer',
                             bgImage === bg.url
-                              ? 'border-[#dfc088]'
+                              ? 'border-[#dfc088] ring-1 ring-[#dfc088]/30'
                               : 'border-white/10 hover:border-white/30'
                           )}
                         >
@@ -2723,7 +2932,7 @@ export default function App() {
                             style={{ backgroundImage: `url(${bg.url})` }}
                           />
                           <div className="absolute inset-0 bg-black/45 group-hover:bg-black/30 transition-colors" />
-                          <span className="relative z-10 px-2 font-sans text-xs text-slate-100 font-medium truncate">
+                          <span className="relative z-10 px-2 font-sans text-xs text-slate-100 font-semibold truncate">
                             {translateBackgroundName(bg.id, bg.name, lang)}
                           </span>
                         </button>
@@ -2737,11 +2946,11 @@ export default function App() {
                   <div className="flex items-center gap-3">
                     <Feather className="w-4 h-4 text-[#dfc088] shrink-0" />
                     <div>
-                      <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
-                        {L(lang, 'Ikol (ایکول)', 'ایکول — دستیار هوش مصنوعی')}
+                      <h3 className="text-base font-serif font-semibold text-[#f4efe6]">
+                        {L(lang, 'Ikol Co-DM Companion', 'ایکول — دستیار هوش مصنوعی')}
                       </h3>
-                      <p className="text-xs text-slate-400">
-                        {L(lang, 'D&D Co-DM & Storytelling Companion', 'همراه قصه‌گویی و مدیریت بازی')}
+                      <p className="text-xs font-sans text-slate-400">
+                        {L(lang, 'Storytelling oracle, rules guide & map hooks', 'همراه قصه‌گویی و مدیریت بازی')}
                       </p>
                     </div>
                   </div>
@@ -2752,7 +2961,7 @@ export default function App() {
                       setIsA2ABridgeOpen(true);
                       setIsSettingsOpen(false);
                     }}
-                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-[#dfc088]/35 text-xs font-sans font-medium text-[#f5e3be] transition-all flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-[#dfc088]/35 text-xs font-sans font-semibold text-[#f5e3be] transition-all flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     <span>{L(lang, 'Open', 'باز کن')}</span>
                     <ChevronRight className="w-3.5 h-3.5 text-[#dfc088]" />
@@ -2764,10 +2973,10 @@ export default function App() {
                   <div className="flex items-center gap-3">
                     <Binary className="w-4 h-4 text-[#dfc088] shrink-0" />
                     <div>
-                      <h3 className="text-sm font-serif font-semibold text-[#f4efe6]">
+                      <h3 className="text-base font-serif font-semibold text-[#f4efe6]">
                         {L(lang, 'Esoteric Code Sanctum', 'تالار کدهای باستانی')}
                       </h3>
-                      <p className="text-xs text-slate-400">
+                      <p className="text-xs font-sans text-slate-400">
                         {L(lang, 'Unlock exclusive compiler dice finishes', 'طرح‌های مخفی و باحال برای تاس')}
                       </p>
                     </div>
@@ -2779,7 +2988,7 @@ export default function App() {
                       setIsVaultOpen(true);
                       setIsSettingsOpen(false);
                     }}
-                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-white/15 text-xs font-sans font-medium text-white transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/18 border border-white/15 text-xs font-sans font-semibold text-white transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     <Terminal className="w-3.5 h-3.5 text-[#dfc088]" />
                     {L(lang, 'Open', 'باز کن')}

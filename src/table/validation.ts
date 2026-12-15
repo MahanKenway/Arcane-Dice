@@ -1,11 +1,18 @@
 import {
   IKOL_CO_PLAYER_PEER_ID,
   type PlayerTablePermissions,
+  type SpellTemplateShape,
   type TableAtmospherePreset,
+  type TableChatMessage,
   type TableCombatEntry,
+  type TableCombatFxEvent,
+  type TableCombatFxKind,
   type TableCombatState,
   type TableDrawing,
   type TableFogShape,
+  type TableHandout,
+  type TableHandoutCategory,
+  type TableHandoutRarity,
   type TableMapConfig,
   type TableMapProp,
   type TablePin,
@@ -13,6 +20,7 @@ import {
   type TableSharedRoll,
   type TableSoundscapeMood,
   type TableSoundscapeState,
+  type TableSpellTemplate,
   type TableToken,
   type TableTokenStats5e,
   type TableWallSegment,
@@ -404,6 +412,7 @@ export function createDefaultRoomState(roomId: string): TableRoomState {
     tokens: [],
     props: [],
     pins: [],
+    spellTemplates: [],
     drawings: [],
     walls: [],
     fogEnabled: false,
@@ -412,6 +421,8 @@ export function createDefaultRoomState(roomId: string): TableRoomState {
     combat: createDefaultCombatState(),
     soundscape: createDefaultSoundscapeState(),
     recentRolls: [],
+    chatMessages: [],
+    handouts: [],
     playerPermissions: {},
   };
 }
@@ -789,11 +800,142 @@ export function sanitizeFogShape(raw: unknown): TableFogShape | null {
   };
 }
 
+export function sanitizeSpellTemplate(raw: unknown): TableSpellTemplate | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const t = raw as Record<string, unknown>;
+  const id = typeof t.id === 'string' ? t.id.slice(0, 64) : '';
+  if (!id) return null;
+  const validShapes = new Set<SpellTemplateShape>(['circle', 'cone', 'line', 'cube']);
+  const shape: SpellTemplateShape =
+    typeof t.shape === 'string' && validShapes.has(t.shape as SpellTemplateShape)
+      ? (t.shape as SpellTemplateShape)
+      : 'circle';
+
+  return {
+    id,
+    label: String(t.label || 'Spell AoE').slice(0, 48),
+    shape,
+    x: clampNum(t.x, -50000, 50000, 0),
+    y: clampNum(t.y, -50000, 50000, 0),
+    sizeFt: clampNum(t.sizeFt, 5, 300, 20),
+    widthFt: t.widthFt !== undefined ? clampNum(t.widthFt, 5, 100, 5) : undefined,
+    rotationDeg: clampNum(t.rotationDeg, -360, 360, 0),
+    color: String(t.color || '#f97316').slice(0, 32),
+    opacity: clampNum(t.opacity, 0.1, 0.85, 0.32),
+    ownerPeerId: String(t.ownerPeerId || '').slice(0, 64),
+    createdAt: Number.isFinite(Number(t.createdAt)) ? Number(t.createdAt) : Date.now(),
+  };
+}
+
+export function sanitizeCombatFx(raw: unknown): TableCombatFxEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const f = raw as Record<string, unknown>;
+  const id = typeof f.id === 'string' ? f.id.slice(0, 64) : '';
+  if (!id) return null;
+  const validKinds = new Set<TableCombatFxKind>(['slash', 'spell', 'heal', 'miss', 'hit']);
+  const kind: TableCombatFxKind =
+    typeof f.kind === 'string' && validKinds.has(f.kind as TableCombatFxKind)
+      ? (f.kind as TableCombatFxKind)
+      : 'hit';
+
+  return {
+    id,
+    kind,
+    x: clampNum(f.x, -50000, 50000, 0),
+    y: clampNum(f.y, -50000, 50000, 0),
+    targetX: f.targetX !== undefined ? clampNum(f.targetX, -50000, 50000, 0) : undefined,
+    targetY: f.targetY !== undefined ? clampNum(f.targetY, -50000, 50000, 0) : undefined,
+    color: String(f.color || '#dfc088').slice(0, 32),
+    label: typeof f.label === 'string' ? f.label.slice(0, 40) : undefined,
+    isCrit: Boolean(f.isCrit),
+    timestamp: Number.isFinite(Number(f.timestamp)) ? Number(f.timestamp) : Date.now(),
+  };
+}
+
+export function sanitizeChatMessage(raw: unknown): TableChatMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  const id = typeof m.id === 'string' ? m.id.slice(0, 64) : '';
+  const text = typeof m.text === 'string' ? m.text.trim().slice(0, 1000) : '';
+  if (!id || !text) return null;
+
+  return {
+    id,
+    senderPeerId: String(m.senderPeerId || '').slice(0, 64),
+    senderName: String(m.senderName || 'Adventurer').slice(0, 40),
+    senderColor: String(m.senderColor || '#dfc088').slice(0, 32),
+    senderRole: m.senderRole === 'gm' ? 'gm' : 'player',
+    text,
+    recipientPeerId:
+      typeof m.recipientPeerId === 'string' && m.recipientPeerId.trim()
+        ? m.recipientPeerId.trim().slice(0, 64)
+        : undefined,
+    recipientName:
+      typeof m.recipientName === 'string' && m.recipientName.trim()
+        ? m.recipientName.trim().slice(0, 40)
+        : undefined,
+    timestamp: Number.isFinite(Number(m.timestamp)) ? Number(m.timestamp) : Date.now(),
+  };
+}
+
+export function sanitizeHandout(raw: unknown): TableHandout | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const h = raw as Record<string, unknown>;
+  const id = typeof h.id === 'string' ? h.id.slice(0, 64) : '';
+  const title = typeof h.title === 'string' ? h.title.trim().slice(0, 80) : '';
+  if (!id || !title) return null;
+
+  const validCats = new Set<TableHandoutCategory>(['item', 'letter', 'lore', 'map']);
+  const category: TableHandoutCategory =
+    typeof h.category === 'string' && validCats.has(h.category as TableHandoutCategory)
+      ? (h.category as TableHandoutCategory)
+      : 'lore';
+
+  const validRarity = new Set<TableHandoutRarity>(['common', 'uncommon', 'rare', 'legendary']);
+  const rarity: TableHandoutRarity =
+    typeof h.rarity === 'string' && validRarity.has(h.rarity as TableHandoutRarity)
+      ? (h.rarity as TableHandoutRarity)
+      : 'common';
+
+  const cleanImage = sanitizeSafeMediaUrl(h.imageUrl);
+
+  return {
+    id,
+    title,
+    category,
+    rarity,
+    description: String(h.description || '').slice(0, 3000),
+    imageUrl: cleanImage || undefined,
+    recipientPeerId:
+      typeof h.recipientPeerId === 'string' && h.recipientPeerId.trim()
+        ? h.recipientPeerId.trim().slice(0, 64)
+        : undefined,
+    recipientName:
+      typeof h.recipientName === 'string' && h.recipientName.trim()
+        ? h.recipientName.trim().slice(0, 40)
+        : undefined,
+    presentedAt:
+      h.presentedAt !== undefined && Number.isFinite(Number(h.presentedAt))
+        ? Number(h.presentedAt)
+        : undefined,
+    createdBy: String(h.createdBy || 'DM').slice(0, 40),
+    updatedAt: Number.isFinite(Number(h.updatedAt)) ? Number(h.updatedAt) : Date.now(),
+  };
+}
+
 export function sanitizeSharedRoll(raw: unknown): TableSharedRoll | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const id = typeof r.id === 'string' ? r.id.slice(0, 64) : '';
   if (!id) return null;
+
+  const outcomeValid =
+    r.attackOutcome === 'hit' ||
+    r.attackOutcome === 'miss' ||
+    r.attackOutcome === 'crit_hit' ||
+    r.attackOutcome === 'crit_miss'
+      ? r.attackOutcome
+      : undefined;
 
   return {
     id,
@@ -812,6 +954,12 @@ export function sanitizeSharedRoll(raw: unknown): TableSharedRoll | null {
     dcPassed: typeof r.dcPassed === 'boolean' ? r.dcPassed : undefined,
     isCriticalSuccess: Boolean(r.isCriticalSuccess),
     isCriticalFailure: Boolean(r.isCriticalFailure),
+    targetTokenId: typeof r.targetTokenId === 'string' ? r.targetTokenId.slice(0, 64) : undefined,
+    targetName: typeof r.targetName === 'string' ? r.targetName.slice(0, 48) : undefined,
+    targetAc: r.targetAc !== undefined ? clampNum(r.targetAc, 1, 99, 10) : undefined,
+    attackOutcome: outcomeValid,
+    suggestedDamage:
+      r.suggestedDamage !== undefined ? clampNum(r.suggestedDamage, 0, 10000, 0) : undefined,
     timestamp: Number.isFinite(Number(r.timestamp)) ? Number(r.timestamp) : Date.now(),
   };
 }
@@ -835,6 +983,12 @@ export function normalizeRoomState(raw: unknown, fallbackRoomId: string): TableR
     pins: Array.isArray(r.pins)
       ? r.pins.map(sanitizePin).filter((x): x is TablePin => Boolean(x))
       : [],
+    spellTemplates: Array.isArray(r.spellTemplates)
+      ? r.spellTemplates
+          .map(sanitizeSpellTemplate)
+          .filter((x): x is TableSpellTemplate => Boolean(x))
+          .slice(0, 40)
+      : [],
     drawings: Array.isArray(r.drawings)
       ? r.drawings.map(sanitizeDrawing).filter((x): x is TableDrawing => Boolean(x))
       : [],
@@ -850,6 +1004,15 @@ export function normalizeRoomState(raw: unknown, fallbackRoomId: string): TableR
     soundscape: sanitizeSoundscapeState(r.soundscape),
     recentRolls: Array.isArray(r.recentRolls)
       ? r.recentRolls.map(sanitizeSharedRoll).filter((x): x is TableSharedRoll => Boolean(x)).slice(0, 25)
+      : [],
+    chatMessages: Array.isArray(r.chatMessages)
+      ? r.chatMessages
+          .map(sanitizeChatMessage)
+          .filter((x): x is TableChatMessage => Boolean(x))
+          .slice(-120)
+      : [],
+    handouts: Array.isArray(r.handouts)
+      ? r.handouts.map(sanitizeHandout).filter((x): x is TableHandout => Boolean(x)).slice(0, 60)
       : [],
     playerPermissions: sanitizePlayerPermissionsMap(r.playerPermissions),
   };

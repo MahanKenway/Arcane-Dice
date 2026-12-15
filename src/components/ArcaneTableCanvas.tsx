@@ -1,13 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
-import { createUid, PIN_CATEGORY_META } from '../table/presets';
+import { createUid, isTokenInsideSpellTemplate, PIN_CATEGORY_META } from '../table/presets';
 import { computeVisibilityPolygon, distancePointToSegment } from '../table/visionMath';
 import {
   ATMOSPHERE_PRESETS,
   CHARACTER_3D_BY_ID,
   MODEL_3D_BY_ID,
-  parseTableRollMiniDice,
-  type MiniDieType,
 } from '../table/models3dCatalog';
 import { getOrRequestGlbTopDownSprite } from '../table/glbTopDownCache';
 import type {
@@ -15,6 +13,7 @@ import type {
   FogBrushMode,
   GridType,
   PlayerTablePermissions,
+  TableCombatFxEvent,
   TableDrawing,
   TableFogShape,
   TableMapProp,
@@ -22,6 +21,7 @@ import type {
   TablePin,
   TablePingEvent,
   TableRoomState,
+  TableSpellTemplate,
   TableToolMode,
   TableWallSegment,
   WallSegmentKind,
@@ -61,17 +61,23 @@ interface ArcaneTableCanvasProps {
   localPeerName: string;
   localPeerColor: string;
   selectedTokenId: string | null;
+  targetTokenId?: string | null;
   selectedPropId?: string | null;
   selectedPinId: string | null;
+  selectedTemplateId?: string | null;
   wallKind?: WallSegmentKind;
   activePings: TablePingEvent[];
+  activeFx?: TableCombatFxEvent[];
   participants: TableParticipant[];
   remoteCursors: Record<string, { x: number; y: number }>;
   onSelectToken: (tokenId: string | null) => void;
   onSelectProp?: (propId: string | null) => void;
   onSelectPin: (pinId: string | null) => void;
+  onSelectTemplate?: (templateId: string | null) => void;
   onPlaceTokenAt: (x: number, y: number) => void;
   onPlacePinAt: (x: number, y: number) => void;
+  onPlaceTemplateAt?: (x: number, y: number) => void;
+  onUpsertTemplate?: (template: TableSpellTemplate) => void;
   onMoveToken: (tokenId: string, x: number, y: number, commit: boolean) => void;
   onUpsertProp?: (prop: TableMapProp) => void;
   onMovePin: (pin: TablePin) => void;
@@ -254,17 +260,23 @@ export default function ArcaneTableCanvas({
   localPeerName,
   localPeerColor,
   selectedTokenId,
+  targetTokenId = null,
   selectedPropId = null,
   selectedPinId,
+  selectedTemplateId = null,
   wallKind = 'wall',
   activePings,
+  activeFx = [],
   participants,
   remoteCursors,
   onSelectToken,
   onSelectProp,
   onSelectPin,
+  onSelectTemplate,
   onPlaceTokenAt,
   onPlacePinAt,
+  onPlaceTemplateAt,
+  onUpsertTemplate,
   onMoveToken,
   onUpsertProp,
   onMovePin,
@@ -286,6 +298,7 @@ export default function ArcaneTableCanvas({
     grid: Konva.Layer;
     props: Konva.Layer;
     drawings: Konva.Layer;
+    templates: Konva.Layer;
     walls: Konva.Layer;
     tokens: Konva.Layer;
     pins: Konva.Layer;
@@ -299,10 +312,7 @@ export default function ArcaneTableCanvas({
   const altPressedRef = useRef(false);
   const shiftPressedRef = useRef(false);
   const pingAnimRef = useRef<Konva.Animation | null>(null);
-  const diceAnimRef = useRef<Konva.Animation | null>(null);
-  const diceClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const weatherCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [diceTick, setDiceTick] = useState(0);
   const hasFittedVisibleRef = useRef(false);
   const snapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinchStateRef = useRef<{
@@ -350,14 +360,19 @@ export default function ArcaneTableCanvas({
     localPeerName,
     localPeerColor,
     selectedTokenId,
+    targetTokenId,
     selectedPropId,
     selectedPinId,
+    selectedTemplateId,
     wallKind,
     onSelectToken,
     onSelectProp,
     onSelectPin,
+    onSelectTemplate,
     onPlaceTokenAt,
     onPlacePinAt,
+    onPlaceTemplateAt,
+    onUpsertTemplate,
     onMoveToken,
     onUpsertProp,
     onMovePin,
@@ -389,14 +404,19 @@ export default function ArcaneTableCanvas({
     localPeerName,
     localPeerColor,
     selectedTokenId,
+    targetTokenId,
     selectedPropId,
     selectedPinId,
+    selectedTemplateId,
     wallKind,
     onSelectToken,
     onSelectProp,
     onSelectPin,
+    onSelectTemplate,
     onPlaceTokenAt,
     onPlacePinAt,
+    onPlaceTemplateAt,
+    onUpsertTemplate,
     onMoveToken,
     onUpsertProp,
     onMovePin,
@@ -607,6 +627,7 @@ export default function ArcaneTableCanvas({
     const gridLayer = new Konva.Layer({ listening: false });
     const propsLayer = new Konva.Layer();
     const drawingsLayer = new Konva.Layer({ listening: false });
+    const templatesLayer = new Konva.Layer();
     const wallsLayer = new Konva.Layer();
     const tokensLayer = new Konva.Layer();
     const pinsLayer = new Konva.Layer();
@@ -617,6 +638,7 @@ export default function ArcaneTableCanvas({
     stage.add(gridLayer);
     stage.add(propsLayer);
     stage.add(drawingsLayer);
+    stage.add(templatesLayer);
     stage.add(wallsLayer);
     stage.add(tokensLayer);
     stage.add(pinsLayer);
@@ -629,6 +651,7 @@ export default function ArcaneTableCanvas({
       grid: gridLayer,
       props: propsLayer,
       drawings: drawingsLayer,
+      templates: templatesLayer,
       walls: wallsLayer,
       tokens: tokensLayer,
       pins: pinsLayer,
@@ -778,6 +801,7 @@ export default function ArcaneTableCanvas({
           p.onSelectToken(null);
           p.onSelectProp?.(null);
           p.onSelectPin(null);
+          p.onSelectTemplate?.(null);
         }
         return;
       }
@@ -803,6 +827,22 @@ export default function ArcaneTableCanvas({
       if (p.toolMode === 'pin' && clickedStageBg) {
         if (!p.permissions.pins) return;
         p.onPlacePinAt(scenePt.x, scenePt.y);
+        return;
+      }
+
+      if (p.toolMode === 'template' && clickedStageBg) {
+        if (!p.isGmView && !p.permissions.draw && !p.permissions.manageTokens) return;
+        const snapped = snapCoordToGrid(
+          scenePt.x,
+          scenePt.y,
+          p.roomState.map.gridSizePx,
+          snapActive,
+          2,
+          p.roomState.map.gridType,
+          p.roomState.map.offsetX,
+          p.roomState.map.offsetY
+        );
+        p.onPlaceTemplateAt?.(snapped.x, snapped.y);
         return;
       }
 
@@ -1880,6 +1920,19 @@ export default function ArcaneTableCanvas({
           );
         }
 
+        // Combat Target Crosshair Ring
+        if (token.id === targetTokenId) {
+          group.add(
+            new Konva.Circle({
+              radius: radius + 12,
+              stroke: '#fb7185',
+              strokeWidth: 2,
+              dash: [5, 5],
+              listening: false,
+            })
+          );
+        }
+
         if (token.shape === 'square') {
           group.add(
             new Konva.Rect({
@@ -2100,7 +2153,7 @@ export default function ArcaneTableCanvas({
             width: 144,
             text: token.name,
             align: 'center',
-            fontFamily: 'Plus Jakarta Sans, sans-serif',
+            fontFamily: 'Manrope, Vazirmatn, sans-serif',
             fontSize: 12,
             fontStyle: '600',
             fill: '#f4efe6',
@@ -2315,6 +2368,7 @@ export default function ArcaneTableCanvas({
     permissions.moveOwnTokens,
     localPeerId,
     selectedTokenId,
+    targetTokenId,
     toolMode,
   ]);
 
@@ -2416,7 +2470,7 @@ export default function ArcaneTableCanvas({
       label.add(
         new Konva.Text({
           text: pin.title || 'Map Pin',
-          fontFamily: 'Plus Jakarta Sans, sans-serif',
+          fontFamily: 'Manrope, Vazirmatn, sans-serif',
           fontSize: 11,
           fontStyle: '600',
           padding: 4,
@@ -2449,6 +2503,226 @@ export default function ArcaneTableCanvas({
 
     layers.pins.batchDraw();
   }, [roomState.pins, isGmView, permissions.pins, selectedPinId, toolMode]);
+
+  // Render Interactive AoE Spell Templates Layer
+  useEffect(() => {
+    const layers = layersRef.current;
+    if (!layers) return;
+    layers.templates.destroyChildren();
+
+    const gridPx = Math.max(24, roomState.map.gridSizePx || 70);
+    const feetPerSq = Math.max(1, roomState.map.feetPerSquare || 5);
+    const pxPerFt = gridPx / feetPerSq;
+
+    for (const tpl of roomState.spellTemplates) {
+      const canMove =
+        isGmView ||
+        tpl.ownerPeerId === localPeerId ||
+        permissions.draw ||
+        permissions.manageTokens;
+      const isSelected = tpl.id === selectedTemplateId;
+      const tplGroup = new Konva.Group({
+        x: tpl.x,
+        y: tpl.y,
+        draggable: canMove && (toolMode === 'select' || toolMode === 'template'),
+      });
+
+      const sizePx = Math.max(20, tpl.sizeFt * pxPerFt);
+      const fillOpacity = Math.min(0.45, Math.max(0.1, tpl.opacity || 0.24));
+      const color = tpl.color || '#f97316';
+
+      if (tpl.shape === 'circle') {
+        tplGroup.add(
+          new Konva.Circle({
+            radius: sizePx,
+            fill: color,
+            opacity: fillOpacity,
+            listening: true,
+          })
+        );
+        tplGroup.add(
+          new Konva.Circle({
+            radius: sizePx,
+            stroke: color,
+            strokeWidth: isSelected ? 3 : 2,
+            dash: [10, 6],
+            listening: false,
+          })
+        );
+      } else if (tpl.shape === 'cone') {
+        tplGroup.add(
+          new Konva.Wedge({
+            radius: sizePx,
+            angle: 53.1,
+            rotation: tpl.rotationDeg - 26.55,
+            fill: color,
+            opacity: fillOpacity,
+            listening: true,
+          })
+        );
+        tplGroup.add(
+          new Konva.Wedge({
+            radius: sizePx,
+            angle: 53.1,
+            rotation: tpl.rotationDeg - 26.55,
+            stroke: color,
+            strokeWidth: isSelected ? 3 : 2,
+            dash: [10, 6],
+            listening: false,
+          })
+        );
+      } else if (tpl.shape === 'line') {
+        const widthPx = Math.max(12, (tpl.widthFt || 5) * pxPerFt);
+        tplGroup.add(
+          new Konva.Rect({
+            x: 0,
+            y: -widthPx / 2,
+            width: sizePx,
+            height: widthPx,
+            rotation: tpl.rotationDeg,
+            fill: color,
+            opacity: fillOpacity,
+            listening: true,
+          })
+        );
+        tplGroup.add(
+          new Konva.Rect({
+            x: 0,
+            y: -widthPx / 2,
+            width: sizePx,
+            height: widthPx,
+            rotation: tpl.rotationDeg,
+            stroke: color,
+            strokeWidth: isSelected ? 3 : 2,
+            dash: [10, 6],
+            listening: false,
+          })
+        );
+      } else {
+        // cube centered on origin
+        tplGroup.add(
+          new Konva.Rect({
+            x: -sizePx / 2,
+            y: -sizePx / 2,
+            width: sizePx,
+            height: sizePx,
+            rotation: tpl.rotationDeg,
+            offsetX: 0,
+            offsetY: 0,
+            fill: color,
+            opacity: fillOpacity,
+            listening: true,
+          })
+        );
+        tplGroup.add(
+          new Konva.Rect({
+            x: -sizePx / 2,
+            y: -sizePx / 2,
+            width: sizePx,
+            height: sizePx,
+            rotation: tpl.rotationDeg,
+            stroke: color,
+            strokeWidth: isSelected ? 3 : 2,
+            dash: [10, 6],
+            listening: false,
+          })
+        );
+      }
+
+      // Compute hit count for live badge
+      const visibleTokens = roomState.tokens.filter((t) => !(t.hiddenFromPlayers && !isGmView));
+      const hitCount = visibleTokens.filter((t) =>
+        isTokenInsideSpellTemplate(t, tpl, roomState.map)
+      ).length;
+
+      const badge = new Konva.Label({ x: 0, y: -12, listening: false });
+      badge.add(
+        new Konva.Tag({
+          fill: 'rgba(9, 8, 16, 0.88)',
+          stroke: color,
+          strokeWidth: 1,
+          cornerRadius: 5,
+        })
+      );
+      badge.add(
+        new Konva.Text({
+          text: `${tpl.label} · ${tpl.sizeFt}ft${hitCount > 0 ? ` (${hitCount})` : ''}`,
+          fontFamily: 'Manrope, Vazirmatn, sans-serif',
+          fontSize: 11,
+          fontStyle: '600',
+          padding: 4,
+          fill: '#faf6ee',
+        })
+      );
+      tplGroup.add(badge);
+
+      // Rotation handle for directional shapes
+      if (canMove && tpl.shape !== 'circle' && (toolMode === 'select' || toolMode === 'template')) {
+        const handleDist = tpl.shape === 'cube' ? sizePx * 0.5 + 18 : sizePx + 14;
+        const rad = (tpl.rotationDeg * Math.PI) / 180;
+        const handle = new Konva.Circle({
+          x: Math.cos(rad) * handleDist,
+          y: Math.sin(rad) * handleDist,
+          radius: 8,
+          fill: '#faf6ee',
+          stroke: color,
+          strokeWidth: 2.5,
+          draggable: true,
+        });
+        handle.on('mousedown touchstart', (evt) => {
+          evt.cancelBubble = true;
+        });
+        handle.on('dragmove', (evt) => {
+          evt.cancelBubble = true;
+          const angleDeg = Math.round((Math.atan2(handle.y(), handle.x()) * 180) / Math.PI);
+          propsRef.current.onUpsertTemplate?.({
+            ...tpl,
+            rotationDeg: angleDeg,
+          });
+        });
+        handle.on('dragend', (evt) => {
+          evt.cancelBubble = true;
+          const angleDeg = Math.round((Math.atan2(handle.y(), handle.x()) * 180) / Math.PI);
+          propsRef.current.onUpsertTemplate?.({
+            ...tpl,
+            rotationDeg: angleDeg,
+          });
+        });
+        tplGroup.add(handle);
+      }
+
+      tplGroup.on('mousedown touchstart', (evt) => {
+        const me = evt.evt as MouseEvent;
+        if (me && typeof me.button === 'number' && me.button === 2) return;
+        evt.cancelBubble = true;
+        propsRef.current.onSelectTemplate?.(tpl.id);
+      });
+
+      tplGroup.on('dragend', () => {
+        propsRef.current.onUpsertTemplate?.({
+          ...tpl,
+          x: tplGroup.x(),
+          y: tplGroup.y(),
+        });
+        scheduleBackdropCapture();
+      });
+
+      layers.templates.add(tplGroup);
+    }
+
+    layers.templates.batchDraw();
+  }, [
+    roomState.spellTemplates,
+    roomState.tokens,
+    roomState.map.gridSizePx,
+    roomState.map.feetPerSquare,
+    isGmView,
+    localPeerId,
+    permissions.draw,
+    permissions.manageTokens,
+    selectedTemplateId,
+    toolMode,
+  ]);
 
   // Render Fog of War Layer cleanly inside isolated opacity Group (uniform matte fog without double-alpha seams)
   useEffect(() => {
@@ -2592,7 +2866,9 @@ export default function ArcaneTableCanvas({
     }
 
     layers.overlay
-      .find((n: Konva.Node) => n.name() === 'ping-node' || n.name() === 'cursor-node')
+      .find((n: Konva.Node) =>
+        n.name() === 'ping-node' || n.name() === 'cursor-node' || n.name() === 'fx-node'
+      )
       .forEach((n) => n.destroy());
 
     for (const [peerId, pos] of Object.entries(remoteCursors)) {
@@ -2618,7 +2894,7 @@ export default function ArcaneTableCanvas({
             x: 16,
             y: 12,
             text: peer.name,
-            fontFamily: 'Plus Jakarta Sans, sans-serif',
+            fontFamily: 'Manrope, Vazirmatn, sans-serif',
             fontSize: 11,
             fill: peer.color || '#bae6fd',
           })
@@ -2643,7 +2919,75 @@ export default function ArcaneTableCanvas({
       pingNodes.push({ ring, createdAt: ping.timestamp });
     }
 
-    if (pingNodes.length > 0) {
+    const fxAnimNodes: {
+      group: Konva.Group;
+      ring: Konva.Circle;
+      beam?: Konva.Line;
+      label?: Konva.Text;
+      createdAt: number;
+      baseScale: number;
+    }[] = [];
+
+    for (const fx of activeFx) {
+      const tx = fx.targetX ?? fx.x;
+      const ty = fx.targetY ?? fx.y;
+      const fxGroup = new Konva.Group({ name: 'fx-node', listening: false });
+
+      let beam: Konva.Line | undefined;
+      if (tx !== fx.x || ty !== fx.y) {
+        beam = new Konva.Line({
+          points: [fx.x, fx.y, tx, ty],
+          stroke: fx.color || '#f59e0b',
+          strokeWidth: fx.kind === 'spell' ? 4 : 2.5,
+          dash: fx.kind === 'miss' ? [6, 6] : undefined,
+          lineCap: 'round',
+          opacity: 0.9,
+        });
+        fxGroup.add(beam);
+      }
+
+      const ring = new Konva.Circle({
+        x: tx,
+        y: ty,
+        radius: 16,
+        stroke: fx.color || '#f59e0b',
+        strokeWidth: fx.isCrit ? 4 : 3,
+        fill: fx.kind === 'heal' ? 'rgba(52, 211, 153, 0.22)' : undefined,
+        opacity: 0.95,
+      });
+      fxGroup.add(ring);
+
+      let label: Konva.Text | undefined;
+      if (fx.label) {
+        label = new Konva.Text({
+          x: tx - 48,
+          y: ty - 34,
+          width: 96,
+          text: fx.label,
+          align: 'center',
+          fontFamily: 'Manrope, Vazirmatn, sans-serif',
+          fontSize: fx.isCrit ? 15 : 13,
+          fontStyle: '800',
+          fill: fx.color || '#faf0d7',
+          shadowColor: '#000000',
+          shadowBlur: 6,
+          shadowOpacity: 0.9,
+        });
+        fxGroup.add(label);
+      }
+
+      layers.overlay.add(fxGroup);
+      fxAnimNodes.push({
+        group: fxGroup,
+        ring,
+        beam,
+        label,
+        createdAt: fx.timestamp,
+        baseScale: fx.isCrit ? 1.35 : 1,
+      });
+    }
+
+    if (pingNodes.length > 0 || fxAnimNodes.length > 0) {
       const anim = new Konva.Animation(() => {
         const now = Date.now();
         for (const item of pingNodes) {
@@ -2652,248 +2996,26 @@ export default function ArcaneTableCanvas({
           item.ring.outerRadius(14 + age * 70);
           item.ring.opacity(1 - age);
         }
+        for (const fxItem of fxAnimNodes) {
+          const age = Math.min(1, Math.max(0, (now - fxItem.createdAt) / 900));
+          const ease = 1 - Math.pow(1 - age, 3);
+          fxItem.ring.radius((14 + ease * 48) * fxItem.baseScale);
+          fxItem.ring.opacity(Math.max(0, 1 - age));
+          if (fxItem.beam) {
+            fxItem.beam.opacity(Math.max(0, 0.9 * (1 - age * 1.15)));
+          }
+          if (fxItem.label) {
+            fxItem.label.y(fxItem.ring.y() - 30 - ease * 26);
+            fxItem.label.opacity(Math.max(0, 1 - Math.max(0, age - 0.3) / 0.7));
+          }
+        }
       }, layers.overlay);
       pingAnimRef.current = anim;
       anim.start();
     } else {
       layers.overlay.batchDraw();
     }
-  }, [activePings, remoteCursors, participants, localPeerId]);
-
-  // Render Miniature Tabletop Dice Chips on 2D Overlay for Recent Rolls (synced with Arcane Dice & Party)
-  useEffect(() => {
-    const layers = layersRef.current;
-    const stage = stageRef.current;
-    const container = containerRef.current;
-    if (!layers || !stage) return;
-
-    if (diceAnimRef.current) {
-      diceAnimRef.current.stop();
-      diceAnimRef.current = null;
-    }
-    if (diceClearTimerRef.current !== null) {
-      clearTimeout(diceClearTimerRef.current);
-      diceClearTimerRef.current = null;
-    }
-
-    layers.overlay
-      .find((n: Konva.Node) => n.name() === 'mini-dice-node')
-      .forEach((n) => n.destroy());
-
-    const latestRoll = roomState.recentRolls[0];
-    if (!latestRoll) {
-      layers.overlay.batchDraw();
-      return;
-    }
-
-    const ageMs = Date.now() - latestRoll.timestamp;
-    const maxVisibleMs = 10500;
-    if (ageMs > maxVisibleMs || ageMs < -3000) {
-      layers.overlay.batchDraw();
-      return;
-    }
-
-    const specs = parseTableRollMiniDice(latestRoll);
-    if (specs.length === 0) {
-      layers.overlay.batchDraw();
-      return;
-    }
-
-    // Center mini dice cleanly inside visible stage viewport & compensate slightly so dice stay compact (~34px)
-    const cw = container?.clientWidth || 900;
-    const ch = container?.clientHeight || 600;
-    const stScale = Math.max(0.2, stage.scaleX() || 1);
-    const invScale = Math.min(1.5, Math.max(0.75, 1 / stScale));
-
-    const mapW = Math.max(400, roomState.map.width * roomState.map.scale);
-    const mapH = Math.max(300, roomState.map.height * roomState.map.scale);
-    const viewCenterX = (cw / 2 - stage.x()) / stScale;
-    const viewCenterY = (ch / 2 - stage.y()) / stScale;
-    const anchorX = Math.max(
-      roomState.map.offsetX + 80,
-      Math.min(roomState.map.offsetX + mapW - 80, viewCenterX)
-    );
-    const anchorY = Math.max(
-      roomState.map.offsetY + 70,
-      Math.min(roomState.map.offsetY + mapH - 70, viewCenterY + 28)
-    );
-
-    const cluster = new Konva.Group({
-      x: anchorX,
-      y: anchorY,
-      scaleX: invScale,
-      scaleY: invScale,
-      name: 'mini-dice-node',
-      listening: false,
-    });
-
-    const accentColor = latestRoll.senderColor || '#dfc088';
-    const badgeLabel = `${latestRoll.senderName} · ${latestRoll.notation} = ${latestRoll.total}`;
-    const badgeW = Math.min(260, Math.max(120, badgeLabel.length * 6.8 + 22));
-
-    cluster.add(
-      new Konva.Rect({
-        x: -badgeW / 2,
-        y: -44,
-        width: badgeW,
-        height: 20,
-        cornerRadius: 6,
-        fill: 'rgba(10, 9, 17, 0.9)',
-        stroke: latestRoll.isCriticalSuccess
-          ? '#34d399'
-          : latestRoll.isCriticalFailure
-          ? '#fb7185'
-          : accentColor,
-        strokeWidth: 1.2,
-      })
-    );
-    cluster.add(
-      new Konva.Text({
-        x: -badgeW / 2,
-        y: -39,
-        width: badgeW,
-        text: badgeLabel,
-        align: 'center',
-        fontFamily: 'JetBrains Mono, monospace',
-        fontSize: 10.5,
-        fontStyle: '700',
-        fill: latestRoll.isCriticalSuccess
-          ? '#a7f3d0'
-          : latestRoll.isCriticalFailure
-          ? '#fecdd3'
-          : '#f8fafc',
-      })
-    );
-
-    const sidesForDieType = (t: MiniDieType): number => {
-      if (t === 'd4') return 3;
-      if (t === 'd6') return 4;
-      if (t === 'd8' || t === 'd10' || t === 'd100') return 4;
-      if (t === 'd12') return 5;
-      return 6;
-    };
-
-    const dieGroups: { node: Konva.Group; targetX: number; delayMs: number }[] = [];
-    const spacing = 38;
-    const maxPerRow = Math.min(specs.length, 6);
-
-    specs.forEach((die, idx) => {
-      const col = idx % maxPerRow;
-      const row = Math.floor(idx / maxPerRow);
-      const countInRow = Math.min(maxPerRow, specs.length - row * maxPerRow);
-      const targetX = (col - (countInRow - 1) / 2) * spacing;
-      const targetY = row * 38;
-
-      const dGroup = new Konva.Group({
-        x: targetX,
-        y: targetY,
-        scaleX: ageMs < 650 ? 0.45 : 1,
-        scaleY: ageMs < 650 ? 0.45 : 1,
-      });
-
-      const strokeHex = die.isCriticalSuccess
-        ? '#34d399'
-        : die.isCriticalFailure
-        ? '#fb7185'
-        : accentColor;
-      const fillHex = die.isCriticalSuccess
-        ? '#064e3b'
-        : die.isCriticalFailure
-        ? '#4c0519'
-        : '#181427';
-
-      const polySides = sidesForDieType(die.dieType);
-      const polyRot = die.dieType === 'd6' ? 45 : 0;
-
-      dGroup.add(
-        new Konva.Circle({
-          x: 0,
-          y: 3,
-          radius: 14,
-          fill: 'rgba(0,0,0,0.42)',
-        })
-      );
-      dGroup.add(
-        new Konva.RegularPolygon({
-          sides: polySides,
-          radius: 15.5,
-          rotation: polyRot,
-          fill: fillHex,
-          stroke: strokeHex,
-          strokeWidth: 1.8,
-        })
-      );
-      dGroup.add(
-        new Konva.Text({
-          x: -14,
-          y: die.dieType === 'd4' ? -3 : -6,
-          width: 28,
-          text: String(die.value),
-          align: 'center',
-          fontFamily: 'JetBrains Mono, monospace',
-          fontSize: die.value >= 100 ? 10 : 12,
-          fontStyle: '800',
-          fill: '#ffffff',
-        })
-      );
-
-      cluster.add(dGroup);
-      dieGroups.push({ node: dGroup, targetX, delayMs: idx * 35 });
-    });
-
-    layers.overlay.add(cluster);
-
-    if (ageMs < 750) {
-      const startTs = performance.now();
-      const anim = new Konva.Animation(() => {
-        const elapsed = performance.now() - startTs;
-        let allDone = true;
-        for (const item of dieGroups) {
-          const t = Math.max(0, Math.min(1, (elapsed - item.delayMs) / 480));
-          if (t < 1) allDone = false;
-          const easeOut = 1 - Math.pow(1 - t, 3);
-          const bounce = Math.sin(t * Math.PI) * (1 - t) * 14;
-          const s = 0.55 + easeOut * 0.45;
-          item.node.scale({ x: s, y: s });
-          item.node.y(item.node.y() * 0 + (Math.floor(dieGroups.indexOf(item) / maxPerRow) * 38) - bounce);
-          item.node.rotation((1 - easeOut) * -28);
-        }
-        if (allDone) {
-          anim.stop();
-          diceAnimRef.current = null;
-        }
-      }, layers.overlay);
-      diceAnimRef.current = anim;
-      anim.start();
-    } else {
-      layers.overlay.batchDraw();
-    }
-
-    const remainingMs = Math.max(250, maxVisibleMs - Math.max(0, ageMs));
-    diceClearTimerRef.current = setTimeout(() => {
-      diceClearTimerRef.current = null;
-      setDiceTick((n) => n + 1);
-    }, remainingMs);
-
-    return () => {
-      if (diceAnimRef.current) {
-        diceAnimRef.current.stop();
-        diceAnimRef.current = null;
-      }
-      if (diceClearTimerRef.current !== null) {
-        clearTimeout(diceClearTimerRef.current);
-        diceClearTimerRef.current = null;
-      }
-    };
-  }, [
-    roomState.recentRolls,
-    roomState.map.width,
-    roomState.map.height,
-    roomState.map.scale,
-    roomState.map.offsetX,
-    roomState.map.offsetY,
-    diceTick,
-  ]);
+  }, [activePings, activeFx, remoteCursors, participants, localPeerId]);
 
   // Ambient 2D Weather Particle Loop (syncs Rain, Snow, Ember, Starfield with 3D Diorama)
   const atmospherePresetId = roomState.map.atmospherePreset || 'obsidian';

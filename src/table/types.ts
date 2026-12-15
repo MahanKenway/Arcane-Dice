@@ -5,6 +5,7 @@ export type TableToolMode =
   | 'pan'
   | 'token'
   | 'pin'
+  | 'template'
   | 'measure'
   | 'draw'
   | 'eraser'
@@ -246,6 +247,67 @@ export interface TablePingEvent {
   timestamp: number;
 }
 
+export type SpellTemplateShape = 'circle' | 'cone' | 'line' | 'cube';
+
+export interface TableSpellTemplate {
+  id: string;
+  label: string;
+  shape: SpellTemplateShape;
+  x: number;
+  y: number;
+  sizeFt: number;
+  widthFt?: number;
+  rotationDeg: number;
+  color: string;
+  opacity: number;
+  ownerPeerId: string;
+  createdAt: number;
+}
+
+export type TableCombatFxKind = 'slash' | 'spell' | 'heal' | 'miss' | 'hit';
+
+export interface TableCombatFxEvent {
+  id: string;
+  kind: TableCombatFxKind;
+  x: number;
+  y: number;
+  targetX?: number;
+  targetY?: number;
+  color: string;
+  label?: string;
+  isCrit?: boolean;
+  timestamp: number;
+}
+
+export interface TableChatMessage {
+  id: string;
+  senderPeerId: string;
+  senderName: string;
+  senderColor: string;
+  senderRole: 'gm' | 'player';
+  text: string;
+  recipientPeerId?: string;
+  recipientName?: string;
+  timestamp: number;
+}
+
+export type TableHandoutCategory = 'item' | 'letter' | 'lore' | 'map';
+export type TableHandoutRarity = 'common' | 'uncommon' | 'rare' | 'legendary';
+
+export interface TableHandout {
+  id: string;
+  title: string;
+  category: TableHandoutCategory;
+  rarity: TableHandoutRarity;
+  description: string;
+  imageUrl?: string;
+  recipientPeerId?: string;
+  recipientName?: string;
+  presentedAt?: number;
+  createdBy: string;
+  updatedAt: number;
+}
+
 export interface TableSharedRoll {
   id: string;
   senderName: string;
@@ -258,6 +320,11 @@ export interface TableSharedRoll {
   dcPassed?: boolean;
   isCriticalSuccess?: boolean;
   isCriticalFailure?: boolean;
+  targetTokenId?: string;
+  targetName?: string;
+  targetAc?: number;
+  attackOutcome?: 'hit' | 'miss' | 'crit_hit' | 'crit_miss';
+  suggestedDamage?: number;
   timestamp: number;
 }
 
@@ -312,6 +379,7 @@ export interface TableRoomState {
   tokens: TableToken[];
   props: TableMapProp[];
   pins: TablePin[];
+  spellTemplates: TableSpellTemplate[];
   drawings: TableDrawing[];
   walls: TableWallSegment[];
   fogEnabled: boolean;
@@ -320,6 +388,8 @@ export interface TableRoomState {
   combat: TableCombatState;
   soundscape: TableSoundscapeState;
   recentRolls: TableSharedRoll[];
+  chatMessages: TableChatMessage[];
+  handouts: TableHandout[];
   playerPermissions: Record<string, PlayerTablePermissions>;
 }
 
@@ -479,6 +549,45 @@ export type TableWsClientMessage =
       roomId: string;
       toPeerId: string;
       signal: WebRtcSignal;
+    }
+  | {
+      type: 'template:upsert';
+      roomId: string;
+      template: TableSpellTemplate;
+    }
+  | {
+      type: 'template:delete';
+      roomId: string;
+      templateId: string;
+    }
+  | {
+      type: 'template:clear';
+      roomId: string;
+    }
+  | {
+      type: 'chat:send';
+      roomId: string;
+      message: TableChatMessage;
+    }
+  | {
+      type: 'handout:upsert';
+      roomId: string;
+      handout: TableHandout;
+    }
+  | {
+      type: 'handout:delete';
+      roomId: string;
+      handoutId: string;
+    }
+  | {
+      type: 'fx:emit';
+      roomId: string;
+      fx: TableCombatFxEvent;
+    }
+  | {
+      type: 'room:import';
+      roomId: string;
+      state: TableRoomState;
     }
   | {
       type: 'ping';
@@ -664,6 +773,53 @@ export type TableWsServerMessage =
       type: 'webrtc:signal';
       fromPeerId: string;
       signal: WebRtcSignal;
+      seq?: number;
+    }
+  | {
+      type: 'template:upserted';
+      template: TableSpellTemplate;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'template:deleted';
+      templateId: string;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'template:cleared';
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'chat:sent';
+      message: TableChatMessage;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'handout:upserted';
+      handout: TableHandout;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'handout:deleted';
+      handoutId: string;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'fx:emitted';
+      fx: TableCombatFxEvent;
+      fromPeerId: string;
+      seq?: number;
+    }
+  | {
+      type: 'room:imported';
+      state: TableRoomState;
+      fromPeerId: string;
       seq?: number;
     }
   | {

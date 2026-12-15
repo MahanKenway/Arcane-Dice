@@ -8,7 +8,15 @@ import magePortrait from '../assets/images/token_mage_portrait_1797002713490.jpg
 import clericPortrait from '../assets/images/token_cleric_portrait_1797002714478.jpg';
 import goblinPortrait from '../assets/images/token_goblin_portrait_1797002714990.jpg';
 import constructPortrait from '../assets/images/token_construct_portrait_1797002715684.jpg';
-import type { PinCategory, TableRoomState, TableToken, TableTokenStats5e } from './types';
+import type {
+  PinCategory,
+  SpellTemplateShape,
+  TableMapConfig,
+  TableRoomState,
+  TableSpellTemplate,
+  TableToken,
+  TableTokenStats5e,
+} from './types';
 import {
   createDefaultCombatState,
   createDefaultSoundscapeState,
@@ -273,6 +281,112 @@ export const DND_CONDITIONS = [
   'Invisible',
 ] as const;
 
+export interface SpellTemplatePreset {
+  id: string;
+  label: string;
+  faLabel: string;
+  shape: SpellTemplateShape;
+  sizeFt: number;
+  widthFt?: number;
+  color: string;
+}
+
+export const SPELL_TEMPLATE_PRESETS: SpellTemplatePreset[] = [
+  {
+    id: 'fireball',
+    label: 'Fireball (20ft)',
+    faLabel: 'گوی آتش (۲۰ فوت)',
+    shape: 'circle',
+    sizeFt: 20,
+    color: '#f97316',
+  },
+  {
+    id: 'burning-hands',
+    label: 'Burning Hands (15ft)',
+    faLabel: 'مخروط شعله (۱۵ فوت)',
+    shape: 'cone',
+    sizeFt: 15,
+    color: '#fb923c',
+  },
+  {
+    id: 'lightning-bolt',
+    label: 'Lightning Bolt (100ft)',
+    faLabel: 'صاعقه خطی (۱۰۰ فوت)',
+    shape: 'line',
+    sizeFt: 100,
+    widthFt: 5,
+    color: '#38bdf8',
+  },
+  {
+    id: 'spirit-guardians',
+    label: 'Spirit Guardians (15ft)',
+    faLabel: 'ارواح نگهبان (۱۵ فوت)',
+    shape: 'circle',
+    sizeFt: 15,
+    color: '#facc15',
+  },
+  {
+    id: 'entangle',
+    label: 'Entangle (20ft Cube)',
+    faLabel: 'پیچک گیرانداز (۲۰ فوت)',
+    shape: 'cube',
+    sizeFt: 20,
+    color: '#34d399',
+  },
+  {
+    id: 'fog-cloud',
+    label: 'Fog Cloud (20ft)',
+    faLabel: 'ابر مه (۲۰ فوت)',
+    shape: 'circle',
+    sizeFt: 20,
+    color: '#94a3b8',
+  },
+];
+
+export function isTokenInsideSpellTemplate(
+  token: Pick<TableToken, 'x' | 'y' | 'sizeUnits'>,
+  template: Pick<TableSpellTemplate, 'shape' | 'x' | 'y' | 'sizeFt' | 'widthFt' | 'rotationDeg'>,
+  map: Pick<TableMapConfig, 'gridSizePx' | 'feetPerSquare'>
+): boolean {
+  const pxPerFt = map.gridSizePx / Math.max(1, map.feetPerSquare || 5);
+  const tokenR = Math.max(8, (token.sizeUnits * map.gridSizePx) * 0.42);
+  const dx = token.x - template.x;
+  const dy = token.y - template.y;
+
+  if (template.shape === 'circle') {
+    const radPx = template.sizeFt * pxPerFt;
+    return Math.hypot(dx, dy) <= radPx + tokenR;
+  }
+
+  const rad = (-template.rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+
+  if (template.shape === 'cone') {
+    const lenPx = template.sizeFt * pxPerFt;
+    const dist = Math.hypot(lx, ly);
+    if (dist > lenPx + tokenR) return false;
+    if (dist <= tokenR) return true;
+    const angle = Math.abs(Math.atan2(ly, lx));
+    // Standard 5e cone (~53.1 deg total, 26.6 deg half-angle)
+    const halfAngle = (26.6 * Math.PI) / 180;
+    const angularPad = Math.atan2(tokenR, Math.max(1, dist));
+    return angle <= halfAngle + angularPad;
+  }
+
+  if (template.shape === 'line') {
+    const lenPx = template.sizeFt * pxPerFt;
+    const halfW = ((template.widthFt || 5) * pxPerFt) / 2;
+    return lx >= -tokenR && lx <= lenPx + tokenR && Math.abs(ly) <= halfW + tokenR;
+  }
+
+  // Cube centered on template origin
+  const halfSide = (template.sizeFt * pxPerFt) / 2;
+  return Math.abs(lx) <= halfSide + tokenR && Math.abs(ly) <= halfSide + tokenR;
+}
+
 export const PIN_CATEGORY_META: Record<
   PinCategory,
   { label: string; color: string; shortCode: string }
@@ -367,6 +481,7 @@ export function createDefaultTableRoomState(roomId: string): TableRoomState {
         updatedAt: Date.now(),
       },
     ],
+    spellTemplates: [],
     drawings: [],
     walls: [],
     fogEnabled: false,
@@ -375,6 +490,8 @@ export function createDefaultTableRoomState(roomId: string): TableRoomState {
     combat: createDefaultCombatState(),
     soundscape: createDefaultSoundscapeState(),
     recentRolls: [],
+    chatMessages: [],
+    handouts: [],
     playerPermissions: {},
   };
 }

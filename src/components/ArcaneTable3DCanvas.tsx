@@ -19,8 +19,6 @@ import {
   CHARACTER_3D_BY_ID,
   MODEL_3D_ARCHITECTURAL,
   MODEL_3D_BY_ID,
-  parseTableRollMiniDice,
-  type MiniDieType,
   type WeatherParticleKind,
 } from '../table/models3dCatalog';
 import {
@@ -38,6 +36,7 @@ import {
 import { createUid } from '../table/presets';
 import type {
   PlayerTablePermissions,
+  TableCombatFxEvent,
   TableMapProp,
   TableParticipant,
   TablePin,
@@ -63,9 +62,12 @@ interface ArcaneTable3DCanvasProps {
   localPeerName: string;
   localPeerColor: string;
   selectedTokenId: string | null;
+  targetTokenId?: string | null;
   selectedPropId?: string | null;
   selectedPinId: string | null;
+  selectedTemplateId?: string | null;
   activePings: TablePingEvent[];
+  activeFx?: TableCombatFxEvent[];
   participants: TableParticipant[];
   remoteCursors: Record<string, { x: number; y: number }>;
   drawerOpen?: boolean;
@@ -75,6 +77,7 @@ interface ArcaneTable3DCanvasProps {
   onSelectPin: (pinId: string | null) => void;
   onPlaceTokenAt: (x: number, y: number) => void;
   onPlacePinAt: (x: number, y: number) => void;
+  onPlaceTemplateAt?: (x: number, y: number) => void;
   onMoveToken: (tokenId: string, x: number, y: number, commit: boolean) => void;
   onUpsertProp?: (prop: TableMapProp) => void;
   onMovePin: (pin: TablePin) => void;
@@ -150,67 +153,6 @@ function buildPedestalLatheGeometry(): THREE.LatheGeometry {
   return new THREE.LatheGeometry(pts, 28);
 }
 
-function buildMiniDieGeometry(dieType: MiniDieType): THREE.BufferGeometry {
-  switch (dieType) {
-    case 'd4':
-      return new THREE.TetrahedronGeometry(0.22);
-    case 'd6':
-      return new THREE.BoxGeometry(0.3, 0.3, 0.3);
-    case 'd8':
-      return new THREE.OctahedronGeometry(0.21);
-    case 'd10':
-    case 'd100': {
-      const geo = new THREE.OctahedronGeometry(0.21);
-      geo.scale(1.0, 0.72, 1.0);
-      return geo;
-    }
-    case 'd12':
-      return new THREE.DodecahedronGeometry(0.21);
-    case 'd20':
-    default:
-      return new THREE.IcosahedronGeometry(0.22);
-  }
-}
-
-function createMiniDieLabelTexture(
-  valueText: string,
-  accentColor: string,
-  isCritSuccess: boolean,
-  isCritFailure: boolean
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 72;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = isCritSuccess
-      ? 'rgba(16, 48, 30, 0.92)'
-      : isCritFailure
-      ? 'rgba(58, 16, 24, 0.92)'
-      : 'rgba(12, 11, 20, 0.9)';
-    ctx.strokeStyle = isCritSuccess
-      ? '#4ade80'
-      : isCritFailure
-      ? '#fb7185'
-      : accentColor || '#dfc088';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.roundRect(14, 10, 100, 52, 14);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = isCritSuccess ? '#bbf7d0' : isCritFailure ? '#fecdd3' : '#faf6ee';
-    ctx.font = 'bold 30px Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(valueText, 64, 37);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 export default function ArcaneTable3DCanvas({
   canvasRef,
   isActive = true,
@@ -223,9 +165,12 @@ export default function ArcaneTable3DCanvas({
   localPeerName,
   localPeerColor,
   selectedTokenId,
+  targetTokenId = null,
   selectedPropId = null,
   selectedPinId,
+  selectedTemplateId = null,
   activePings,
+  activeFx = [],
   participants,
   remoteCursors,
   drawerOpen = false,
@@ -235,6 +180,7 @@ export default function ArcaneTable3DCanvas({
   onSelectPin,
   onPlaceTokenAt,
   onPlacePinAt,
+  onPlaceTemplateAt,
   onMoveToken,
   onUpsertProp,
   onMovePin,
@@ -267,9 +213,12 @@ export default function ArcaneTable3DCanvas({
     localPeerName,
     localPeerColor,
     selectedTokenId,
+    targetTokenId,
     selectedPropId,
     selectedPinId,
+    selectedTemplateId,
     activePings,
+    activeFx,
     participants,
     remoteCursors,
     onSelectToken,
@@ -277,6 +226,7 @@ export default function ArcaneTable3DCanvas({
     onSelectPin,
     onPlaceTokenAt,
     onPlacePinAt,
+    onPlaceTemplateAt,
     onMoveToken,
     onUpsertProp,
     onMovePin,
@@ -297,9 +247,12 @@ export default function ArcaneTable3DCanvas({
     localPeerName,
     localPeerColor,
     selectedTokenId,
+    targetTokenId,
     selectedPropId,
     selectedPinId,
+    selectedTemplateId,
     activePings,
+    activeFx,
     participants,
     remoteCursors,
     onSelectToken,
@@ -307,6 +260,7 @@ export default function ArcaneTable3DCanvas({
     onSelectPin,
     onPlaceTokenAt,
     onPlacePinAt,
+    onPlaceTemplateAt,
     onMoveToken,
     onUpsertProp,
     onMovePin,
@@ -317,6 +271,27 @@ export default function ArcaneTable3DCanvas({
     onCursorCoordsChange,
   };
 
+  interface TokenEntry3D {
+    root: THREE.Group;
+    mini: THREE.Group;
+    selMesh: THREE.Mesh;
+    tgtMesh: THREE.Mesh;
+    haloMesh: THREE.Mesh;
+    hudSprite: THREE.Sprite;
+    lastHudKey: string;
+    token: TableToken;
+  }
+
+  interface PropEntry3D {
+    root: THREE.Group;
+    selRing: THREE.Mesh;
+  }
+
+  interface PinEntry3D {
+    root: THREE.Group;
+    gem: THREE.Mesh;
+  }
+
   const sceneRefs = useRef<{
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
@@ -325,6 +300,7 @@ export default function ArcaneTable3DCanvas({
     hemiLight: THREE.HemisphereLight;
     keyLight: THREE.DirectionalLight;
     rimLight: THREE.DirectionalLight;
+    isSoftwareGl: boolean;
     skyBackdropTex: THREE.Texture | null;
     weatherPoints: THREE.Points | null;
     weatherKind: WeatherParticleKind;
@@ -335,15 +311,25 @@ export default function ArcaneTable3DCanvas({
     propsGroup: THREE.Group;
     tokensGroup: THREE.Group;
     drawingsGroup: THREE.Group;
+    templatesGroup: THREE.Group;
     pinsGroup: THREE.Group;
     pingsGroup: THREE.Group;
+    fxGroup: THREE.Group;
     cursorsGroup: THREE.Group;
     rulerGroup: THREE.Group;
     weatherGroup: THREE.Group;
-    miniDiceGroup: THREE.Group;
     tokenMeshes: Map<string, THREE.Group>;
+    tokenEntries: Map<string, TokenEntry3D>;
     propMeshes: Map<string, THREE.Group>;
+    propEntries: Map<string, PropEntry3D>;
     pinMeshes: Map<string, THREE.Group>;
+    pinEntries: Map<string, PinEntry3D>;
+    tokenHitProxies: THREE.Object3D[];
+    propHitProxies: THREE.Object3D[];
+    pinHitProxies: THREE.Object3D[];
+    doorHitProxies: THREE.Object3D[];
+    sharedHitMat: THREE.MeshBasicMaterial;
+    sharedPedestalGeo: THREE.LatheGeometry;
     tokenMixers: THREE.AnimationMixer[];
     wallOccludeMeshes: Array<{
       mesh: THREE.Mesh;
@@ -360,21 +346,10 @@ export default function ArcaneTable3DCanvas({
       baseIntensity: number;
       phase: number;
     }>;
-    miniDiceAnim: {
-      rollId: string;
-      startedAtMs: number;
-      expiresAtMs: number;
-      items: Array<{
-        dieGroup: THREE.Group;
-        startPos: THREE.Vector3;
-        targetPos: THREE.Vector3;
-        startRot: THREE.Euler;
-        targetRot: THREE.Euler;
-      }>;
-    } | null;
     turnHaloMesh: THREE.Mesh | null;
     camAnim: CameraAnimState;
     requestRender: (frames?: number) => void;
+    markShadowDirty: () => void;
   } | null>(null);
 
   const dragRef = useRef<DragState3D | null>(null);
@@ -479,12 +454,14 @@ export default function ArcaneTable3DCanvas({
     const rendererString = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
     const isSoftwareGl = /SwiftShader|llvmpipe|Software/i.test(rendererString);
 
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.setSize(container.clientWidth || 800, container.clientHeight || 600);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = isSoftwareGl ? 1.16 : 1.08;
     renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
@@ -498,22 +475,25 @@ export default function ArcaneTable3DCanvas({
     const aspect = (container.clientWidth || 800) / Math.max(1, container.clientHeight || 600);
     const camera = new THREE.PerspectiveCamera(42, aspect, 0.25, 220);
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.62;
-    roomEnv.dispose();
-    pmrem.dispose();
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    if (!isSoftwareGl) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envTarget = pmrem.fromScene(roomEnv, 0.04);
+      scene.environment = envTarget.texture;
+      scene.environmentIntensity = 0.62;
+      roomEnv.dispose();
+      pmrem.dispose();
+    }
 
     // Three-point tabletop diorama lighting
-    const hemiLight = new THREE.HemisphereLight(0xa3bce8, 0x1a1524, 0.65);
+    const hemiLight = new THREE.HemisphereLight(0xa3bce8, 0x1a1524, isSoftwareGl ? 0.92 : 0.65);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffe7c4, 1.85);
+    const keyLight = new THREE.DirectionalLight(0xffe7c4, isSoftwareGl ? 1.95 : 1.85);
     keyLight.position.set(14, 24, 16);
     keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.mapSize.set(isSoftwareGl ? 512 : 1024, isSoftwareGl ? 512 : 1024);
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 90;
     const d = 28;
@@ -525,12 +505,12 @@ export default function ArcaneTable3DCanvas({
     keyLight.shadow.normalBias = 0.024;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x7c9cf5, 0.48);
+    const rimLight = new THREE.DirectionalLight(0x7c9cf5, isSoftwareGl ? 0.62 : 0.48);
     rimLight.position.set(-16, 12, -18);
     scene.add(rimLight);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI * 0.45;
     controls.minPolarAngle = 0.12;
@@ -555,27 +535,29 @@ export default function ArcaneTable3DCanvas({
     const propsGroup = new THREE.Group();
     const tokensGroup = new THREE.Group();
     const drawingsGroup = new THREE.Group();
+    const templatesGroup = new THREE.Group();
     const pinsGroup = new THREE.Group();
     const pingsGroup = new THREE.Group();
+    const fxGroup = new THREE.Group();
     const cursorsGroup = new THREE.Group();
     const rulerGroup = new THREE.Group();
     const weatherGroup = new THREE.Group();
-    const miniDiceGroup = new THREE.Group();
 
     scene.add(
       boardGroup,
       gridGroup,
       drawingsGroup,
+      templatesGroup,
       fogGroup,
       wallsGroup,
       propsGroup,
       tokensGroup,
       pinsGroup,
       pingsGroup,
+      fxGroup,
       cursorsGroup,
       rulerGroup,
-      weatherGroup,
-      miniDiceGroup
+      weatherGroup
     );
 
     const camAnim: CameraAnimState = {
@@ -584,26 +566,96 @@ export default function ArcaneTable3DCanvas({
       targetLook: initialPose.look.clone(),
     };
 
-    let renderFramesRemaining = 60;
+    const sharedHitMat = new THREE.MeshBasicMaterial({ visible: false });
+    sharedHitMat.userData = { sharedResource: true };
+    const sharedPedestalGeo = buildPedestalLatheGeometry();
+    sharedPedestalGeo.userData = { sharedResource: true };
+
+    let renderFramesRemaining = 24;
     let rafId = 0;
+    let rafScheduled = false;
+    let fencePending = false;
     let disposed = false;
     const clock = new THREE.Clock();
 
-    const requestRender = (frames = 40) => {
+    let lastReportedZoom = -1;
+    let lastZoomEmitMs = 0;
+    let lastCamSig = '';
+    let lastAmbientStepMs = 0;
+    let wallFadeActive = false;
+
+    const gl2 = gl as WebGL2RenderingContext;
+    const supportsFenceSync = typeof gl2.fenceSync === 'function';
+
+    const afterDraw = (delayMs: number, done: () => void) => {
+      if (!isSoftwareGl || !supportsFenceSync) {
+        if (delayMs > 0) {
+          setTimeout(() => {
+            if (!disposed) requestAnimationFrame(done);
+          }, delayMs);
+        } else {
+          requestAnimationFrame(done);
+        }
+        return;
+      }
+      const fence = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!fence) {
+        requestAnimationFrame(done);
+        return;
+      }
+      gl2.flush();
+      const startedAt = performance.now();
+      const poll = () => {
+        if (disposed) {
+          gl2.deleteSync(fence);
+          return;
+        }
+        const status = gl2.getSyncParameter(fence, gl2.SYNC_STATUS);
+        if (status === gl2.SIGNALED || status === gl2.WAIT_FAILED) {
+          gl2.deleteSync(fence);
+          const remainingDelay = Math.max(0, delayMs - (performance.now() - startedAt));
+          if (remainingDelay > 4) {
+            setTimeout(() => {
+              if (!disposed) requestAnimationFrame(done);
+            }, remainingDelay);
+          } else {
+            requestAnimationFrame(done);
+          }
+        } else {
+          setTimeout(poll, 10);
+        }
+      };
+      setTimeout(poll, 4);
+    };
+
+    const scheduleTick = () => {
+      if (disposed || rafScheduled || fencePending || !propsRef.current.isActive) return;
+      rafScheduled = true;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const requestRender = (frames = 20) => {
       renderFramesRemaining = Math.max(renderFramesRemaining, frames);
-      if (!rafId && !disposed) {
-        rafId = requestAnimationFrame(tick);
+      scheduleTick();
+    };
+
+    const markShadowDirty = () => {
+      if (!isSoftwareGl && renderer.shadowMap.enabled) {
+        renderer.shadowMap.needsUpdate = true;
       }
     };
 
     const tick = () => {
       rafId = 0;
-      if (disposed) return;
+      rafScheduled = false;
+      if (disposed || !propsRef.current.isActive) return;
 
+      const nowMs = performance.now();
       const delta = Math.min(0.05, clock.getDelta());
       const elapsed = clock.elapsedTime;
       const refs = sceneRefs.current;
       let needsAnotherFrame = renderFramesRemaining > 0;
+      let hasInteractiveMotion = renderFramesRemaining > 0 || camAnim.active || Boolean(dragRef.current) || Boolean(measureAnchorRef.current);
       if (renderFramesRemaining > 0) renderFramesRemaining--;
 
       if (camAnim.active) {
@@ -623,17 +675,30 @@ export default function ArcaneTable3DCanvas({
 
       if (controls.update()) {
         needsAnotherFrame = true;
+        hasInteractiveMotion = true;
       }
 
-      // Report zoom percentage nicely based on reference isometric span
+      // Report zoom percentage ONLY when it actually changes and throttled (>=120ms)
       const dist = camera.position.distanceTo(controls.target);
       const { map } = propsRef.current.roomState;
       const span = Math.max(
         12,
-        Math.min(44, Math.max(map.width, map.height) / Math.max(16, map.gridSizePx) * 0.72)
+        Math.min(44, (Math.max(map.width, map.height) / Math.max(16, map.gridSizePx)) * 0.72)
       );
       const refDist = span * 1.1;
-      propsRef.current.onZoomChange(Math.round((refDist / Math.max(2, dist)) * 100));
+      const nextZoom = Math.round((refDist / Math.max(2, dist)) * 100);
+      if (
+        nextZoom !== lastReportedZoom &&
+        (nowMs - lastZoomEmitMs >= 120 || !camAnim.active)
+      ) {
+        lastReportedZoom = nextZoom;
+        lastZoomEmitMs = nowMs;
+        propsRef.current.onZoomChange(nextZoom);
+      }
+
+      const camSig = `${camera.position.x.toFixed(2)},${camera.position.y.toFixed(2)},${camera.position.z.toFixed(2)},${controls.target.x.toFixed(2)},${controls.target.z.toFixed(2)}`;
+      const camMoved = camSig !== lastCamSig;
+      lastCamSig = camSig;
 
       if (refs) {
         // Animate swinging doors smoothly
@@ -642,16 +707,18 @@ export default function ArcaneTable3DCanvas({
           if (Math.abs(diff) > 0.004) {
             dPivot.pivot.rotation.y += diff * Math.min(1, delta * 10);
             needsAnotherFrame = true;
+            hasInteractiveMotion = true;
           } else {
             dPivot.pivot.rotation.y = dPivot.targetAngle;
           }
         }
 
-        // Camera-angle wall occlusion fade so tall walls never hide minis
-        if (refs.wallOccludeMeshes.length > 0) {
+        // Camera-angle wall occlusion fade ONLY when camera moved or a wall is still fading
+        if (refs.wallOccludeMeshes.length > 0 && (camMoved || wallFadeActive)) {
           const camDirX = controls.target.x - camera.position.x;
           const camDirZ = controls.target.z - camera.position.z;
           const camLenSq = camDirX * camDirX + camDirZ * camDirZ || 1;
+          let stillFading = false;
           for (const wItem of refs.wallOccludeMeshes) {
             const toWallX = wItem.midX - camera.position.x;
             const toWallZ = wItem.midZ - camera.position.z;
@@ -666,41 +733,60 @@ export default function ArcaneTable3DCanvas({
               mat.transparent = desiredOpacity < 0.99;
               mat.opacity += (desiredOpacity - mat.opacity) * Math.min(1, delta * 10);
               mat.depthWrite = mat.opacity > 0.9;
+              stillFading = true;
               needsAnotherFrame = true;
+              hasInteractiveMotion = true;
+            } else if (mat.opacity !== desiredOpacity) {
+              mat.opacity = desiredOpacity;
+              mat.transparent = desiredOpacity < 0.99;
+              mat.depthWrite = desiredOpacity > 0.9;
             }
           }
+          wallFadeActive = stillFading;
         }
 
-        // Subtle animated turn halo, rigged char animations, weather & mini dice
-        if (propsRef.current.isActive) {
-          if (refs.turnHaloMesh) {
+        // Subtle animated turn halo, rigged char animations, weather & pings/FX
+        const ambientIntervalMs = isSoftwareGl ? 90 : 16;
+        const shouldStepAmbient = nowMs - lastAmbientStepMs >= ambientIntervalMs;
+        if (shouldStepAmbient) {
+          lastAmbientStepMs = nowMs;
+        }
+
+        if (refs.turnHaloMesh && refs.turnHaloMesh.visible) {
+          if (shouldStepAmbient) {
             refs.turnHaloMesh.rotation.z = elapsed * 0.7;
-            needsAnotherFrame = true;
           }
-          if (refs.tokenMixers.length > 0) {
+          needsAnotherFrame = true;
+        }
+        if (refs.tokenMixers.length > 0) {
+          if (shouldStepAmbient) {
+            const mixerStep = isSoftwareGl ? 0.09 : delta;
             for (const mixer of refs.tokenMixers) {
-              mixer.update(delta);
+              mixer.update(mixerStep);
             }
-            needsAnotherFrame = true;
           }
-          if (refs.flickerLights.length > 0) {
-            for (const fl of refs.flickerLights) {
-              fl.light.intensity =
-                fl.baseIntensity *
-                (0.92 +
-                  Math.sin(elapsed * 7.3 + fl.phase) * 0.06 +
-                  Math.cos(elapsed * 13.1 + fl.phase * 1.7) * 0.04);
-            }
-            needsAnotherFrame = true;
+          needsAnotherFrame = true;
+        }
+        if (!isSoftwareGl && refs.flickerLights.length > 0) {
+          for (const fl of refs.flickerLights) {
+            fl.light.intensity =
+              fl.baseIntensity *
+              (0.92 +
+                Math.sin(elapsed * 7.3 + fl.phase) * 0.06 +
+                Math.cos(elapsed * 13.1 + fl.phase * 1.7) * 0.04);
           }
-          if (refs.weatherPoints && refs.weatherKind !== 'none') {
+          needsAnotherFrame = true;
+        }
+        if (refs.weatherPoints && refs.weatherKind !== 'none') {
+          if (shouldStepAmbient) {
+            const wDelta = isSoftwareGl ? 0.09 : delta;
             const posAttr = refs.weatherPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
             if (posAttr) {
               const arr = posAttr.array as Float32Array;
               if (refs.weatherKind === 'rain') {
                 for (let i = 0; i < arr.length; i += 3) {
-                  arr[i + 1] -= delta * 15;
-                  arr[i] += delta * 1.2;
+                  arr[i + 1] -= wDelta * 15;
+                  arr[i] += wDelta * 1.2;
                   if (arr[i + 1] < 0) {
                     arr[i + 1] = 18;
                     arr[i] = ((i * 19) % 48) - 24;
@@ -709,83 +795,92 @@ export default function ArcaneTable3DCanvas({
                 posAttr.needsUpdate = true;
               } else if (refs.weatherKind === 'snow') {
                 for (let i = 0; i < arr.length; i += 3) {
-                  arr[i + 1] -= delta * 2.1;
-                  arr[i] += Math.sin(elapsed * 1.3 + i) * delta * 0.6;
+                  arr[i + 1] -= wDelta * 2.1;
+                  arr[i] += Math.sin(elapsed * 1.3 + i) * wDelta * 0.6;
                   if (arr[i + 1] < 0) arr[i + 1] = 16;
                 }
                 posAttr.needsUpdate = true;
               } else if (refs.weatherKind === 'ember') {
                 for (let i = 0; i < arr.length; i += 3) {
-                  arr[i + 1] += delta * 1.85;
-                  arr[i] += Math.cos(elapsed * 2 + i) * delta * 0.55;
+                  arr[i + 1] += wDelta * 1.85;
+                  arr[i] += Math.cos(elapsed * 2 + i) * wDelta * 0.55;
                   if (arr[i + 1] > 14) arr[i + 1] = 0.1;
                 }
                 posAttr.needsUpdate = true;
               } else if (refs.weatherKind === 'stars') {
                 refs.weatherGroup.rotation.y = elapsed * 0.015;
               }
-              needsAnotherFrame = true;
             }
           }
-          if (refs.miniDiceAnim) {
-            const nowMs = Date.now();
-            const anim = refs.miniDiceAnim;
-            if (nowMs >= anim.expiresAtMs) {
-              disposeObject3D(refs.miniDiceGroup);
-              refs.miniDiceGroup.clear();
-              refs.miniDiceAnim = null;
-            } else {
-              const t = Math.min(1, (nowMs - anim.startedAtMs) / 720);
-              const ease = 1 - Math.pow(1 - t, 3);
-              const bounce = t < 1 ? Math.abs(Math.sin(t * Math.PI * 2.5)) * (1 - t) * 0.85 : 0;
-              for (const item of anim.items) {
-                item.dieGroup.position.lerpVectors(item.startPos, item.targetPos, ease);
-                item.dieGroup.position.y += bounce;
-                const mesh = item.dieGroup.children[0];
-                if (mesh) {
-                  mesh.rotation.set(
-                    THREE.MathUtils.lerp(item.startRot.x, item.targetRot.x, ease),
-                    THREE.MathUtils.lerp(item.startRot.y, item.targetRot.y, ease),
-                    THREE.MathUtils.lerp(item.startRot.z, item.targetRot.z, ease)
-                  );
-                }
-              }
-              needsAnotherFrame = true;
-            }
-          }
-          if (propsRef.current.activePings.length > 0) {
-            for (const child of refs.pingsGroup.children) {
-              const createdAt = Number(child.userData.timestamp || 0);
-              const age = (Date.now() - createdAt) / 1000;
-              const pulse = (age * 1.35) % 1;
-              child.scale.setScalar(0.5 + pulse * 2.1);
-              child.traverse((obj) => {
-                const m = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
-                if (m && 'opacity' in m) {
-                  m.opacity = Math.max(0.05, 0.88 * (1 - pulse));
-                }
-              });
-            }
+          if (!isSoftwareGl) {
             needsAnotherFrame = true;
           }
         }
+        if (propsRef.current.activePings.length > 0) {
+          const wallNow = Date.now();
+          for (const child of refs.pingsGroup.children) {
+            const createdAt = Number(child.userData.timestamp || 0);
+            const age = (wallNow - createdAt) / 1000;
+            const pulse = (age * 1.35) % 1;
+            child.scale.setScalar(0.5 + pulse * 2.1);
+            child.traverse((obj) => {
+              const m = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+              if (m && 'opacity' in m) {
+                m.opacity = Math.max(0.05, 0.88 * (1 - pulse));
+              }
+            });
+          }
+          needsAnotherFrame = true;
+        }
+        if (refs.fxGroup.children.length > 0) {
+          const wallNow = Date.now();
+          for (const child of refs.fxGroup.children) {
+            const createdAt = Number(child.userData.timestamp || 0);
+            const age = Math.min(1, Math.max(0, (wallNow - createdAt) / 900));
+            const ease = 1 - Math.pow(1 - age, 3);
+            const baseScale = Number(child.userData.baseScale || 1);
+            child.scale.setScalar((0.6 + ease * 1.9) * baseScale);
+            child.traverse((obj) => {
+              const m = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+              if (m && 'opacity' in m) {
+                m.opacity = Math.max(0, 0.9 * (1 - age));
+              }
+            });
+          }
+          needsAnotherFrame = true;
+        }
       }
 
-      if (propsRef.current.isActive) {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
 
-      if (needsAnotherFrame && !disposed) {
-        rafId = requestAnimationFrame(tick);
+      if (needsAnotherFrame && !disposed && propsRef.current.isActive) {
+        const idleAmbientDelay =
+          isSoftwareGl &&
+          !hasInteractiveMotion &&
+          propsRef.current.activePings.length === 0 &&
+          (refs?.fxGroup.children.length ?? 0) === 0
+            ? 90
+            : 0;
+        if (isSoftwareGl && supportsFenceSync) {
+          fencePending = true;
+          afterDraw(idleAmbientDelay, () => {
+            fencePending = false;
+            scheduleTick();
+          });
+        } else if (idleAmbientDelay > 0) {
+          afterDraw(idleAmbientDelay, scheduleTick);
+        } else {
+          scheduleTick();
+        }
       }
     };
 
     const onControlChange = () => {
-      requestRender(25);
+      requestRender(isSoftwareGl ? 2 : 25);
     };
     const onControlStart = () => {
       camAnim.active = false;
-      requestRender(30);
+      requestRender(isSoftwareGl ? 2 : 30);
     };
     controls.addEventListener('change', onControlChange);
     controls.addEventListener('start', onControlStart);
@@ -798,6 +893,7 @@ export default function ArcaneTable3DCanvas({
       hemiLight,
       keyLight,
       rimLight,
+      isSoftwareGl,
       skyBackdropTex: null,
       weatherPoints: null,
       weatherKind: 'none',
@@ -808,23 +904,33 @@ export default function ArcaneTable3DCanvas({
       propsGroup,
       tokensGroup,
       drawingsGroup,
+      templatesGroup,
       pinsGroup,
       pingsGroup,
+      fxGroup,
       cursorsGroup,
       rulerGroup,
       weatherGroup,
-      miniDiceGroup,
       tokenMeshes: new Map(),
+      tokenEntries: new Map(),
       propMeshes: new Map(),
+      propEntries: new Map(),
       pinMeshes: new Map(),
+      pinEntries: new Map(),
+      tokenHitProxies: [],
+      propHitProxies: [],
+      pinHitProxies: [],
+      doorHitProxies: [],
+      sharedHitMat,
+      sharedPedestalGeo,
       tokenMixers: [],
       wallOccludeMeshes: [],
       doorPivots: [],
       flickerLights: [],
-      miniDiceAnim: null,
       turnHaloMesh: null,
       camAnim,
       requestRender,
+      markShadowDirty,
     };
 
     const resizeObserver = new ResizeObserver(() => {
@@ -849,13 +955,28 @@ export default function ArcaneTable3DCanvas({
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
-    // Raycasted 3D Pointer Interaction (Select, Drag Tokens/Props/Pins, Toggle Doors, Ping, Measure)
+    // Raycasted 3D Pointer Interaction (Fast flat proxy hitboxes, throttled hover, zero per-frame alloc)
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
     const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     const planeHit = new THREE.Vector3();
     let pointerDownClient = { x: 0, y: 0 };
     let lastMoveEmit = 0;
+    let lastCoordsEmitMs = 0;
+    let lastHoverCheckMs = 0;
+    let lastCoordsX = Number.NaN;
+    let lastCoordsY = Number.NaN;
+
+    const getInteractiveProxies = (): THREE.Object3D[] => {
+      const refs = sceneRefs.current;
+      if (!refs) return [];
+      return [
+        ...refs.tokenHitProxies,
+        ...refs.propHitProxies,
+        ...refs.pinHitProxies,
+        ...refs.doorHitProxies,
+      ];
+    };
 
     const getNdc = (clientX: number, clientY: number) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -866,8 +987,7 @@ export default function ArcaneTable3DCanvas({
     const intersectFloor = (clientX: number, clientY: number): THREE.Vector3 | null => {
       getNdc(clientX, clientY);
       raycaster.setFromCamera(ndc, camera);
-      const hit = raycaster.ray.intersectPlane(groundPlane, planeHit);
-      return hit ? hit.clone() : null;
+      return raycaster.ray.intersectPlane(groundPlane, planeHit);
     };
 
     const findInteractiveMeta = (
@@ -996,6 +1116,22 @@ export default function ArcaneTable3DCanvas({
         return;
       }
 
+      if (p.toolMode === 'template' && mapCoords) {
+        const snapOn = shouldSnap3D(p.snapOverride, p.roomState.map.snapToGrid);
+        const snapped = snapMapCoords(
+          mapCoords.x,
+          mapCoords.y,
+          p.roomState.map.gridSizePx,
+          snapOn,
+          2,
+          p.roomState.map.gridType,
+          p.roomState.map.offsetX,
+          p.roomState.map.offsetY
+        );
+        p.onPlaceTemplateAt?.(snapped.x, snapped.y);
+        return;
+      }
+
       if (p.toolMode === 'measure' && mapCoords) {
         const snapOn = shouldSnap3D(p.snapOverride, p.roomState.map.snapToGrid);
         const snapped = snapMapCoords(
@@ -1018,13 +1154,7 @@ export default function ArcaneTable3DCanvas({
 
       getNdc(e.clientX, e.clientY);
       raycaster.setFromCamera(ndc, camera);
-      const targets = [
-        ...tokensGroup.children,
-        ...propsGroup.children,
-        ...pinsGroup.children,
-        ...wallsGroup.children,
-      ];
-      const hits = raycaster.intersectObjects(targets, true);
+      const hits = raycaster.intersectObjects(getInteractiveProxies(), false);
       if (hits.length === 0) return;
 
       const meta = findInteractiveMeta(hits[0].object);
@@ -1159,6 +1289,14 @@ export default function ArcaneTable3DCanvas({
 
     const onPointerMove = (e: PointerEvent) => {
       const p = propsRef.current;
+      if (!p.isActive) return;
+
+      const isDraggingOrMeasuring = Boolean(dragRef.current || measureAnchorRef.current);
+      if (!isDraggingOrMeasuring && e.target !== renderer.domElement) {
+        return;
+      }
+
+      const now = performance.now();
       const floorHit = intersectFloor(e.clientX, e.clientY);
 
       if (floorHit) {
@@ -1169,10 +1307,17 @@ export default function ArcaneTable3DCanvas({
           p.roomState.map.height,
           p.roomState.map.gridSizePx
         );
-        p.onCursorCoordsChange({ x: Math.round(mc.x), y: Math.round(mc.y) });
-        const now = Date.now();
-        if (now - lastMoveEmit > 60) {
-          lastMoveEmit = now;
+        const rx = Math.round(mc.x);
+        const ry = Math.round(mc.y);
+        if ((rx !== lastCoordsX || ry !== lastCoordsY) && now - lastCoordsEmitMs > 80) {
+          lastCoordsX = rx;
+          lastCoordsY = ry;
+          lastCoordsEmitMs = now;
+          p.onCursorCoordsChange({ x: rx, y: ry });
+        }
+        const wallNow = Date.now();
+        if (wallNow - lastMoveEmit > 80) {
+          lastMoveEmit = wallNow;
           p.onEmitCursor(mc.x, mc.y);
         }
       }
@@ -1281,41 +1426,47 @@ export default function ArcaneTable3DCanvas({
               grp.position.z = wPos.z;
             }
           }
-          refs.requestRender(10);
+          refs.markShadowDirty();
+          refs.requestRender(isSoftwareGl ? 2 : 6);
         }
         return;
       }
 
-      // Subtle hover hint when hovering interactive pieces
+      // Throttled hover raycast on flat proxy hitboxes (zero GLB triangle traversal, skip while orbiting)
       if (p.toolMode === 'select') {
+        if (e.buttons !== 0 || now - lastHoverCheckMs < 65) return;
+        lastHoverCheckMs = now;
         getNdc(e.clientX, e.clientY);
         raycaster.setFromCamera(ndc, camera);
-        const hits = raycaster.intersectObjects(
-          [...tokensGroup.children, ...propsGroup.children, ...wallsGroup.children, ...pinsGroup.children],
-          true
-        );
+        const hits = raycaster.intersectObjects(getInteractiveProxies(), false);
         const meta = hits.length > 0 ? findInteractiveMeta(hits[0].object) : null;
         if (meta) {
           renderer.domElement.style.cursor = 'pointer';
+          let nextHover: string | null = null;
           if (meta.kind === 'door') {
-            setHoverInfo('Click door to open / close');
+            nextHover = 'Click door to open / close';
           } else if (meta.kind === 'token') {
             const tok = p.roomState.tokens.find((t) => t.id === meta.id);
-            setHoverInfo(tok ? `${tok.name} · HP ${tok.hpCurrent}/${tok.hpMax}` : null);
+            nextHover = tok ? `${tok.name} · HP ${tok.hpCurrent}/${tok.hpMax}` : null;
           } else if (meta.kind === 'prop') {
             const pr = p.roomState.props.find((x) => x.id === meta.id);
-            setHoverInfo(pr ? `${pr.name} (3D Prop)` : null);
+            nextHover = pr ? `${pr.name} (3D Prop)` : null;
           } else {
             const pn = p.roomState.pins.find((x) => x.id === meta.id);
-            setHoverInfo(pn ? pn.title : null);
+            nextHover = pn ? pn.title : null;
           }
+          setHoverInfo((prev) => (prev === nextHover ? prev : nextHover));
         } else {
           renderer.domElement.style.cursor = 'grab';
-          setHoverInfo(null);
+          setHoverInfo((prev) => (prev === null ? prev : null));
         }
       } else {
         renderer.domElement.style.cursor = p.toolMode === 'pan' ? 'grab' : 'crosshair';
       }
+    };
+
+    const onPointerLeave = () => {
+      setHoverInfo((prev) => (prev === null ? prev : null));
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -1335,6 +1486,7 @@ export default function ArcaneTable3DCanvas({
         renderer.domElement.style.cursor = 'grab';
 
         if (drag.moved) {
+          sceneRefs.current?.markShadowDirty();
           if (drag.kind === 'token') {
             p.onMoveToken(drag.id, drag.currentMapX, drag.currentMapY, true);
             clearRulerVisual();
@@ -1361,10 +1513,7 @@ export default function ArcaneTable3DCanvas({
       ) {
         getNdc(e.clientX, e.clientY);
         raycaster.setFromCamera(ndc, camera);
-        const hits = raycaster.intersectObjects(
-          [...tokensGroup.children, ...propsGroup.children, ...pinsGroup.children, ...wallsGroup.children],
-          true
-        );
+        const hits = raycaster.intersectObjects(getInteractiveProxies(), false);
         if (hits.length === 0) {
           p.onSelectToken(null);
           p.onSelectProp?.(null);
@@ -1374,10 +1523,11 @@ export default function ArcaneTable3DCanvas({
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
 
-    requestRender(60);
+    requestRender(isSoftwareGl ? 6 : 24);
 
     return () => {
       disposed = true;
@@ -1386,6 +1536,7 @@ export default function ArcaneTable3DCanvas({
       controls.removeEventListener('change', onControlChange);
       controls.removeEventListener('start', onControlStart);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
@@ -1395,7 +1546,9 @@ export default function ArcaneTable3DCanvas({
         sceneRefs.current.skyBackdropTex.dispose();
       }
       disposeObject3D(scene);
-      envTarget.dispose();
+      sharedHitMat.dispose();
+      sharedPedestalGeo.dispose();
+      envTarget?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -1407,7 +1560,8 @@ export default function ArcaneTable3DCanvas({
   // Trigger render when becoming active again
   useEffect(() => {
     if (isActive) {
-      sceneRefs.current?.requestRender(30);
+      sceneRefs.current?.markShadowDirty();
+      sceneRefs.current?.requestRender(12);
     }
   }, [isActive]);
 
@@ -1494,7 +1648,8 @@ export default function ArcaneTable3DCanvas({
       });
     }
 
-    refs.requestRender(20);
+    refs.markShadowDirty();
+    refs.requestRender(12);
     return () => {
       cancelled = true;
     };
@@ -1650,6 +1805,7 @@ export default function ArcaneTable3DCanvas({
     refs.wallsGroup.clear();
     refs.wallOccludeMeshes = [];
     refs.doorPivots = [];
+    refs.doorHitProxies = [];
 
     const { map } = roomState;
     const gridPx = Math.max(16, map.gridSizePx);
@@ -1692,7 +1848,7 @@ export default function ArcaneTable3DCanvas({
           leftJamb.receiveShadow = true;
           const rightJamb = new THREE.Mesh(
             new THREE.BoxGeometry(sideSpan, wallHeight, wallThick),
-            jambMat.clone()
+            jambMat
           );
           rightJamb.position.set(doorSpan / 2 + sideSpan / 2, wallHeight / 2, 0);
           rightJamb.castShadow = true;
@@ -1710,13 +1866,14 @@ export default function ArcaneTable3DCanvas({
           targetAngle: wall.open ? Math.PI * 0.48 : 0,
         });
 
-        // Subtle hitbox & fallback slab while CC0 door_wood.glb loads
         const hitBox = new THREE.Mesh(
-          new THREE.BoxGeometry(doorSpan, wallHeight * 0.92, wallThick * 0.7),
-          new THREE.MeshBasicMaterial({ visible: false })
+          new THREE.BoxGeometry(doorSpan, wallHeight * 0.92, wallThick * 0.9),
+          refs.sharedHitMat
         );
         hitBox.position.set(doorSpan / 2, (wallHeight * 0.92) / 2, 0);
+        hitBox.userData = { vttKind: 'door', vttId: wall.id };
         hingePivot.add(hitBox);
+        refs.doorHitProxies.push(hitBox);
 
         loadNormalizedGlb(MODEL_3D_ARCHITECTURAL.doorWood)
           .then((proto) => {
@@ -1727,7 +1884,8 @@ export default function ArcaneTable3DCanvas({
             doorModel.scale.set(sx, sy, 0.95);
             doorModel.position.set(doorSpan / 2, 0, 0);
             hingePivot.add(doorModel);
-            refs.requestRender(15);
+            refs.markShadowDirty();
+            refs.requestRender(10);
           })
           .catch(() => {
             if (cancelled) return;
@@ -1738,6 +1896,7 @@ export default function ArcaneTable3DCanvas({
             slab.position.set(doorSpan / 2, (wallHeight * 0.9) / 2, 0);
             slab.castShadow = true;
             hingePivot.add(slab);
+            refs.markShadowDirty();
           });
 
         wallGrp.add(hingePivot);
@@ -1771,7 +1930,6 @@ export default function ArcaneTable3DCanvas({
         wallGrp.add(sill, glass);
         refs.wallOccludeMeshes.push({ mesh: sill, midX, midZ, baseOpacity: 1 });
       } else {
-        // Stone masonry wall with sculpted top stone coping
         const baseColor = wall.color ? new THREE.Color(wall.color) : new THREE.Color(0x3a3449);
         const wallMat = new THREE.MeshStandardMaterial({
           color: baseColor,
@@ -1807,13 +1965,14 @@ export default function ArcaneTable3DCanvas({
       refs.wallsGroup.add(wallGrp);
     }
 
-    refs.requestRender(20);
+    refs.markShadowDirty();
+    refs.requestRender(12);
     return () => {
       cancelled = true;
     };
   }, [roomState.walls, roomState.map.width, roomState.map.height, roomState.map.gridSizePx]);
 
-  // 7. Sync Real CC0 GLB 3D Props & Image Decals
+  // 7. Sync Real CC0 GLB 3D Props & Image Decals (decoupled from selectedPropId)
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs) return;
@@ -1822,11 +1981,14 @@ export default function ArcaneTable3DCanvas({
     disposeObject3D(refs.propsGroup);
     refs.propsGroup.clear();
     refs.propMeshes.clear();
+    refs.propEntries.clear();
+    refs.propHitProxies = [];
     refs.flickerLights = [];
 
     const { map } = roomState;
     const gridPx = Math.max(16, map.gridSizePx);
-    let activeLightBudget = 6;
+    let activeLightBudget = refs.isSoftwareGl ? 0 : 2;
+    const curSelectedPropId = propsRef.current.selectedPropId;
 
     for (const prop of roomState.props) {
       if (prop.hiddenFromPlayers && !isGmView) continue;
@@ -1834,7 +1996,6 @@ export default function ArcaneTable3DCanvas({
       const elevY = ((prop.elevationFt || 0) / Math.max(1, map.feetPerSquare)) * 1.0;
       const wSq = Math.max(0.25, prop.width / gridPx);
       const hSq = Math.max(0.25, prop.height / gridPx);
-      const isSelected = prop.id === selectedPropId;
       const effectiveOpacity = prop.hiddenFromPlayers ? prop.opacity * 0.45 : prop.opacity;
 
       const propGroup = new THREE.Group();
@@ -1842,35 +2003,35 @@ export default function ArcaneTable3DCanvas({
       propGroup.rotation.y = -THREE.MathUtils.degToRad(prop.rotation || 0);
       propGroup.userData = { vttKind: 'prop', vttId: prop.id };
 
-      if (isSelected) {
-        const ringGeo = new THREE.RingGeometry(
-          Math.max(wSq, hSq) * 0.48,
-          Math.max(wSq, hSq) * 0.56,
-          32
-        );
-        ringGeo.rotateX(-Math.PI / 2);
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: 0xf4ce7a,
-          side: THREE.DoubleSide,
-        });
-        const ring = new THREE.Mesh(ringGeo, ringMat);
-        ring.position.y = 0.02;
-        propGroup.add(ring);
-      }
+      const ringGeo = new THREE.RingGeometry(
+        Math.max(wSq, hSq) * 0.48,
+        Math.max(wSq, hSq) * 0.56,
+        24
+      );
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xf4ce7a,
+        side: THREE.DoubleSide,
+      });
+      const selRing = new THREE.Mesh(ringGeo, ringMat);
+      selRing.position.y = 0.02;
+      selRing.visible = prop.id === curSelectedPropId;
+      propGroup.add(selRing);
+
+      const hitRadius = Math.max(0.38, Math.max(wSq, hSq) * 0.42);
+      const hitMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(hitRadius, hitRadius, 1.1, 10),
+        refs.sharedHitMat
+      );
+      hitMesh.position.y = 0.55;
+      hitMesh.userData = { vttKind: 'prop', vttId: prop.id };
+      propGroup.add(hitMesh);
+      refs.propHitProxies.push(hitMesh);
 
       const catalogItem = prop.model3dId ? MODEL_3D_BY_ID[prop.model3dId] : undefined;
       const modelUrl = prop.model3dUrl || catalogItem?.modelUrl;
 
       if (modelUrl) {
-        // Invisible cylinder hitbox so clicking thin models is effortless
-        const hitRadius = Math.max(0.38, Math.max(wSq, hSq) * 0.42);
-        const hitMesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(hitRadius, hitRadius, 1.1, 12),
-          new THREE.MeshBasicMaterial({ visible: false })
-        );
-        hitMesh.position.y = 0.55;
-        propGroup.add(hitMesh);
-
         loadNormalizedGlb(modelUrl)
           .then((proto) => {
             if (cancelled) return;
@@ -1902,13 +2063,13 @@ export default function ArcaneTable3DCanvas({
               }
             }
 
-            refs.requestRender(15);
+            refs.markShadowDirty();
+            refs.requestRender(10);
           })
           .catch(() => {
             // Leave fallback selection ring cleanly if GLB fails to load
           });
       } else {
-        // 2D uploaded map prop decal rendered cleanly onto tabletop plane
         const planeGeo = new THREE.PlaneGeometry(wSq, hSq);
         planeGeo.rotateX(-Math.PI / 2);
         const decalMat = new THREE.MeshStandardMaterial({
@@ -1933,15 +2094,17 @@ export default function ArcaneTable3DCanvas({
           tex.needsUpdate = true;
           decalMat.map = tex;
           decalMat.needsUpdate = true;
-          refs.requestRender(10);
+          refs.requestRender(6);
         });
       }
 
       refs.propsGroup.add(propGroup);
       refs.propMeshes.set(prop.id, propGroup);
+      refs.propEntries.set(prop.id, { root: propGroup, selRing });
     }
 
-    refs.requestRender(20);
+    refs.markShadowDirty();
+    refs.requestRender(12);
     return () => {
       cancelled = true;
     };
@@ -1951,11 +2114,20 @@ export default function ArcaneTable3DCanvas({
     roomState.map.height,
     roomState.map.gridSizePx,
     roomState.map.feetPerSquare,
-    selectedPropId,
     isGmView,
   ]);
 
-  // 8. Sync Hero & Monster Miniatures (CC0 3D Model OR Portrait Standee)
+  // Fast prop selection highlight toggle (no GLB rebuild)
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    for (const [id, entry] of refs.propEntries.entries()) {
+      entry.selRing.visible = id === selectedPropId;
+    }
+    refs.requestRender(4);
+  }, [selectedPropId]);
+
+  // 8. Sync Hero & Monster Miniatures (decoupled from selectedTokenId, targetTokenId, and combat turn!)
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs) return;
@@ -1964,6 +2136,8 @@ export default function ArcaneTable3DCanvas({
     disposeObject3D(refs.tokensGroup);
     refs.tokensGroup.clear();
     refs.tokenMeshes.clear();
+    refs.tokenEntries.clear();
+    refs.tokenHitProxies = [];
     refs.tokenMixers = [];
     refs.turnHaloMesh = null;
 
@@ -1973,15 +2147,16 @@ export default function ArcaneTable3DCanvas({
       combat.active && combat.entries.length > 0
         ? combat.entries[Math.min(combat.currentTurnIndex, combat.entries.length - 1)]?.tokenId
         : null;
-
-    const baseGeo = buildPedestalLatheGeometry();
+    const curSelectedTokenId = propsRef.current.selectedTokenId;
+    const curTargetTokenId = propsRef.current.targetTokenId;
 
     for (const token of roomState.tokens) {
       if (token.hiddenFromPlayers && !isGmView) continue;
       const wp = mapToWorld(token.x, token.y, map.width, map.height, gridPx);
       const elevY = ((token.elevationFt || 0) / Math.max(1, map.feetPerSquare)) * 1.0;
       const sizeScale = Math.max(0.45, token.sizeUnits || 1);
-      const isSelected = token.id === selectedTokenId;
+      const isSelected = token.id === curSelectedTokenId;
+      const isTarget = token.id === curTargetTokenId;
       const isActiveTurn = activeTurnTokenId === token.id;
       const isGhost = token.hiddenFromPlayers && isGmView;
 
@@ -1992,7 +2167,7 @@ export default function ArcaneTable3DCanvas({
       // Ground contact shadow & flying altitude drop line when elevated
       if (Math.abs(elevY) > 0.05) {
         const shadowDisc = new THREE.Mesh(
-          new THREE.CircleGeometry(0.42 * sizeScale, 24),
+          new THREE.CircleGeometry(0.42 * sizeScale, 20),
           new THREE.MeshBasicMaterial({
             color: 0x000000,
             transparent: true,
@@ -2022,39 +2197,53 @@ export default function ArcaneTable3DCanvas({
         root.add(tether);
       }
 
-      // Active turn golden rune halo on the floor
+      // Active turn golden rune halo on the floor (always created, toggled via .visible)
+      const haloGeo = new THREE.RingGeometry(0.5 * sizeScale, 0.63 * sizeScale, 6);
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: 0xf4ce7a,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const haloMesh = new THREE.Mesh(haloGeo, haloMat);
+      haloMesh.rotation.x = -Math.PI / 2;
+      haloMesh.position.y = 0.022;
+      haloMesh.visible = isActiveTurn;
+      root.add(haloMesh);
       if (isActiveTurn) {
-        const haloGeo = new THREE.RingGeometry(0.5 * sizeScale, 0.63 * sizeScale, 6);
-        const haloMat = new THREE.MeshBasicMaterial({
-          color: 0xf4ce7a,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.9,
-        });
-        const haloMesh = new THREE.Mesh(haloGeo, haloMat);
-        haloMesh.rotation.x = -Math.PI / 2;
-        haloMesh.position.y = 0.022;
-        root.add(haloMesh);
         refs.turnHaloMesh = haloMesh;
       }
 
-      if (isSelected) {
-        const selGeo = new THREE.RingGeometry(0.46 * sizeScale, 0.54 * sizeScale, 32);
-        selGeo.rotateX(-Math.PI / 2);
-        const selMesh = new THREE.Mesh(
-          selGeo,
-          new THREE.MeshBasicMaterial({
-            color: 0xffffff,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.9,
-          })
-        );
-        selMesh.position.y = 0.025;
-        root.add(selMesh);
-      }
+      const selGeo = new THREE.RingGeometry(0.46 * sizeScale, 0.54 * sizeScale, 24);
+      selGeo.rotateX(-Math.PI / 2);
+      const selMesh = new THREE.Mesh(
+        selGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.9,
+        })
+      );
+      selMesh.position.y = 0.025;
+      selMesh.visible = isSelected;
+      root.add(selMesh);
 
-      // Sculpted Miniature Assembly (pedestal + collar + 3D GLB model OR portrait standee)
+      const tgtGeo = new THREE.RingGeometry(0.56 * sizeScale, 0.65 * sizeScale, 24);
+      tgtGeo.rotateX(-Math.PI / 2);
+      const tgtMesh = new THREE.Mesh(
+        tgtGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xfb7185,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.92,
+        })
+      );
+      tgtMesh.position.y = 0.026;
+      tgtMesh.visible = isTarget;
+      root.add(tgtMesh);
+
       const mini = new THREE.Group();
       mini.position.y = elevY;
       mini.rotation.y = -THREE.MathUtils.degToRad(token.rotation || 0);
@@ -2067,7 +2256,7 @@ export default function ArcaneTable3DCanvas({
         transparent: isGhost,
         opacity: isGhost ? 0.55 : 1,
       });
-      const pedestal = new THREE.Mesh(baseGeo.clone(), pedestalMat);
+      const pedestal = new THREE.Mesh(refs.sharedPedestalGeo, pedestalMat);
       pedestal.scale.set(sizeScale, Math.min(1.5, sizeScale), sizeScale);
       pedestal.castShadow = true;
       pedestal.receiveShadow = true;
@@ -2081,7 +2270,7 @@ export default function ArcaneTable3DCanvas({
         opacity: isGhost ? 0.55 : 1,
       });
       const collar = new THREE.Mesh(
-        new THREE.TorusGeometry(0.39 * sizeScale, 0.028 * Math.min(1.5, sizeScale), 10, 32),
+        new THREE.TorusGeometry(0.39 * sizeScale, 0.028 * Math.min(1.5, sizeScale), 8, 24),
         collarMat
       );
       collar.rotation.x = Math.PI / 2;
@@ -2092,7 +2281,7 @@ export default function ArcaneTable3DCanvas({
       const charSpec = token.model3dId ? CHARACTER_3D_BY_ID[token.model3dId] : undefined;
       const charModelUrl = token.model3dUrl || charSpec?.modelUrl;
 
-      // Floating HP & Name Plaque Sprite
+      const hudKey = `${token.name}|${token.hpCurrent}|${token.hpMax}|${isSelected ? 1 : 0}|${isActiveTurn ? 1 : 0}`;
       const hudTex = createTokenHudSpriteTexture(token, isSelected, isActiveTurn);
       const hudMat = new THREE.SpriteMaterial({
         map: hudTex,
@@ -2105,15 +2294,17 @@ export default function ArcaneTable3DCanvas({
       hudSprite.renderOrder = 10;
       mini.add(hudSprite);
 
-      if (charModelUrl) {
-        // Invisible cylinder hitbox so selecting/dragging characters feels crisp
-        const hitMesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.42 * sizeScale, 0.42 * sizeScale, 1.35 * sizeScale, 12),
-          new THREE.MeshBasicMaterial({ visible: false })
-        );
-        hitMesh.position.y = baseTopY + 0.67 * sizeScale;
-        mini.add(hitMesh);
+      // Unified lightweight proxy hitbox for both GLB figures and portrait standees
+      const hitMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.42 * sizeScale, 0.42 * sizeScale, 1.35 * sizeScale, 10),
+        refs.sharedHitMat
+      );
+      hitMesh.position.y = baseTopY + 0.67 * sizeScale;
+      hitMesh.userData = { vttKind: 'token', vttId: token.id };
+      mini.add(hitMesh);
+      refs.tokenHitProxies.push(hitMesh);
 
+      if (charModelUrl) {
         loadNormalizedGlb(charModelUrl)
           .then((proto) => {
             if (cancelled) return;
@@ -2130,7 +2321,7 @@ export default function ArcaneTable3DCanvas({
             const actualH = Math.max(0.75, proto.size.y * scaleVal);
             hudSprite.position.y = baseTopY + actualH + 0.28 * Math.min(1.5, sizeScale);
 
-            if (proto.animations && proto.animations.length > 0) {
+            if (proto.animations && proto.animations.length > 0 && !refs.isSoftwareGl) {
               const idleClip =
                 proto.animations.find((c) => /idle|stand|breath/i.test(c.name)) ||
                 proto.animations[0];
@@ -2143,13 +2334,13 @@ export default function ArcaneTable3DCanvas({
               }
             }
 
-            refs.requestRender(20);
+            refs.markShadowDirty();
+            refs.requestRender(12);
           })
           .catch(() => {
             // Leave sculpted pedestal cleanly if GLB fails
           });
       } else {
-        // Standee framed portrait medallion
         const cardW = 0.72 * sizeScale;
         const cardH = 0.82 * sizeScale;
         hudSprite.position.y = baseTopY + cardH + 0.34 * Math.min(1.6, sizeScale);
@@ -2196,7 +2387,7 @@ export default function ArcaneTable3DCanvas({
             if (portraitMat.map) portraitMat.map.dispose();
             portraitMat.map = loadedTex;
             portraitMat.needsUpdate = true;
-            refs.requestRender(10);
+            refs.requestRender(6);
           });
         }
       }
@@ -2204,42 +2395,88 @@ export default function ArcaneTable3DCanvas({
       root.add(mini);
       refs.tokensGroup.add(root);
       refs.tokenMeshes.set(token.id, root);
+      refs.tokenEntries.set(token.id, {
+        root,
+        mini,
+        selMesh,
+        tgtMesh,
+        haloMesh,
+        hudSprite,
+        lastHudKey: hudKey,
+        token,
+      });
     }
 
-    baseGeo.dispose();
-    refs.requestRender(20);
+    refs.markShadowDirty();
+    refs.requestRender(12);
 
     return () => {
       cancelled = true;
     };
   }, [
     roomState.tokens,
-    roomState.combat,
     roomState.map.width,
     roomState.map.height,
     roomState.map.gridSizePx,
     roomState.map.feetPerSquare,
-    selectedTokenId,
     isGmView,
   ]);
 
-  // 9. Sync Map Pins as 3D Beacons
+  // Fast token selection / target / combat turn highlight update (zero GLB rebuild)
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    const { combat } = roomState;
+    const activeTurnTokenId =
+      combat.active && combat.entries.length > 0
+        ? combat.entries[Math.min(combat.currentTurnIndex, combat.entries.length - 1)]?.tokenId
+        : null;
+
+    let nextTurnHalo: THREE.Mesh | null = null;
+    for (const [id, entry] of refs.tokenEntries.entries()) {
+      const isSelected = id === selectedTokenId;
+      const isTarget = id === targetTokenId;
+      const isActiveTurn = activeTurnTokenId === id;
+
+      entry.selMesh.visible = isSelected;
+      entry.tgtMesh.visible = isTarget;
+      entry.haloMesh.visible = isActiveTurn;
+      if (isActiveTurn) nextTurnHalo = entry.haloMesh;
+
+      const nextHudKey = `${entry.token.name}|${entry.token.hpCurrent}|${entry.token.hpMax}|${isSelected ? 1 : 0}|${isActiveTurn ? 1 : 0}`;
+      if (nextHudKey !== entry.lastHudKey) {
+        entry.lastHudKey = nextHudKey;
+        const mat = entry.hudSprite.material as THREE.SpriteMaterial;
+        const nextTex = createTokenHudSpriteTexture(entry.token, isSelected, isActiveTurn);
+        if (mat.map) mat.map.dispose();
+        mat.map = nextTex;
+        mat.needsUpdate = true;
+      }
+    }
+    refs.turnHaloMesh = nextTurnHalo;
+    refs.requestRender(6);
+  }, [selectedTokenId, targetTokenId, roomState.combat]);
+
+  // 9. Sync Map Pins as 3D Beacons (decoupled from selectedPinId)
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs) return;
     disposeObject3D(refs.pinsGroup);
     refs.pinsGroup.clear();
     refs.pinMeshes.clear();
+    refs.pinEntries.clear();
+    refs.pinHitProxies = [];
 
     const { map } = roomState;
     const gridPx = Math.max(16, map.gridSizePx);
+    const curSelectedPinId = propsRef.current.selectedPinId;
 
     for (const pin of roomState.pins) {
       if (pin.gmOnly && !isGmView) continue;
       const wp = mapToWorld(pin.x, pin.y, map.width, map.height, gridPx);
       const meta = PIN_CATEGORY_META[pin.category];
       const color = new THREE.Color(pin.color || meta?.color || '#dfc088');
-      const isSelected = pin.id === selectedPinId;
+      const isSelected = pin.id === curSelectedPinId;
 
       const pinGrp = new THREE.Group();
       pinGrp.position.set(wp.x, 0, wp.z);
@@ -2253,7 +2490,7 @@ export default function ArcaneTable3DCanvas({
       pinGrp.add(stem);
 
       const gem = new THREE.Mesh(
-        new THREE.OctahedronGeometry(isSelected ? 0.22 : 0.17, 0),
+        new THREE.OctahedronGeometry(0.17, 0),
         new THREE.MeshStandardMaterial({
           color,
           emissive: color,
@@ -2263,22 +2500,46 @@ export default function ArcaneTable3DCanvas({
         })
       );
       gem.position.y = 0.72;
+      gem.scale.setScalar(isSelected ? 1.28 : 1);
       gem.castShadow = true;
       pinGrp.add(gem);
 
+      const hitMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.28, 1.0, 8),
+        refs.sharedHitMat
+      );
+      hitMesh.position.y = 0.5;
+      hitMesh.userData = { vttKind: 'pin', vttId: pin.id };
+      pinGrp.add(hitMesh);
+      refs.pinHitProxies.push(hitMesh);
+
       refs.pinsGroup.add(pinGrp);
       refs.pinMeshes.set(pin.id, pinGrp);
+      refs.pinEntries.set(pin.id, { root: pinGrp, gem });
     }
 
-    refs.requestRender(10);
+    refs.markShadowDirty();
+    refs.requestRender(8);
   }, [
     roomState.pins,
     roomState.map.width,
     roomState.map.height,
     roomState.map.gridSizePx,
-    selectedPinId,
     isGmView,
   ]);
+
+  // Fast pin selection highlight toggle
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    for (const [id, entry] of refs.pinEntries.entries()) {
+      const isSelected = id === selectedPinId;
+      entry.gem.scale.setScalar(isSelected ? 1.28 : 1);
+      const mat = entry.gem.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = isSelected ? 0.6 : 0.28;
+    }
+    refs.requestRender(4);
+  }, [selectedPinId]);
 
   // 10. Sync Active Pings & Remote Party Cursors
   useEffect(() => {
@@ -2346,6 +2607,156 @@ export default function ArcaneTable3DCanvas({
     roomState.map.gridSizePx,
   ]);
 
+  // 10b. Sync 3D AoE Spell Templates
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    disposeObject3D(refs.templatesGroup);
+    refs.templatesGroup.clear();
+
+    const { map, spellTemplates } = roomState;
+    const gridPx = Math.max(16, map.gridSizePx);
+    const feetPerSq = Math.max(1, map.feetPerSquare || 5);
+
+    for (const tpl of spellTemplates) {
+      const wp = mapToWorld(tpl.x, tpl.y, map.width, map.height, gridPx);
+      const sizeUnits = Math.max(0.5, tpl.sizeFt / feetPerSq);
+      const isSelected = tpl.id === selectedTemplateId;
+      const color = new THREE.Color(tpl.color || '#f97316');
+
+      const tplRoot = new THREE.Group();
+      tplRoot.position.set(wp.x, 0.028, wp.z);
+      tplRoot.rotation.y = -((tpl.rotationDeg || 0) * Math.PI) / 180;
+
+      const fillMat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: Math.min(0.45, Math.max(0.14, tpl.opacity || 0.25)),
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        side: THREE.DoubleSide,
+      });
+
+      const edgeMat = new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity: isSelected ? 0.98 : 0.78,
+      });
+
+      let mesh: THREE.Mesh;
+      if (tpl.shape === 'circle') {
+        const geo = new THREE.CircleGeometry(sizeUnits, 40);
+        geo.rotateX(-Math.PI / 2);
+        mesh = new THREE.Mesh(geo, fillMat);
+        const ringGeo = new THREE.RingGeometry(Math.max(0.1, sizeUnits - 0.08), sizeUnits, 40);
+        ringGeo.rotateX(-Math.PI / 2);
+        tplRoot.add(
+          new THREE.Mesh(
+            ringGeo,
+            new THREE.MeshBasicMaterial({
+              color,
+              transparent: true,
+              opacity: isSelected ? 0.95 : 0.75,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+            })
+          )
+        );
+      } else if (tpl.shape === 'cone') {
+        const halfRad = (26.55 * Math.PI) / 180;
+        const geo = new THREE.CircleGeometry(sizeUnits, 24, -halfRad, halfRad * 2);
+        geo.rotateX(-Math.PI / 2);
+        mesh = new THREE.Mesh(geo, fillMat);
+        const edges = new THREE.EdgesGeometry(geo);
+        tplRoot.add(new THREE.LineSegments(edges, edgeMat));
+      } else if (tpl.shape === 'line') {
+        const widthUnits = Math.max(0.5, (tpl.widthFt || 5) / feetPerSq);
+        const geo = new THREE.PlaneGeometry(sizeUnits, widthUnits);
+        geo.rotateX(-Math.PI / 2);
+        geo.translate(sizeUnits / 2, 0, 0);
+        mesh = new THREE.Mesh(geo, fillMat);
+        const edges = new THREE.EdgesGeometry(geo);
+        tplRoot.add(new THREE.LineSegments(edges, edgeMat));
+      } else {
+        const geo = new THREE.PlaneGeometry(sizeUnits, sizeUnits);
+        geo.rotateX(-Math.PI / 2);
+        mesh = new THREE.Mesh(geo, fillMat);
+        const edges = new THREE.EdgesGeometry(geo);
+        tplRoot.add(new THREE.LineSegments(edges, edgeMat));
+      }
+
+      tplRoot.add(mesh);
+      refs.templatesGroup.add(tplRoot);
+    }
+
+    refs.requestRender(15);
+  }, [
+    roomState.spellTemplates,
+    roomState.map.width,
+    roomState.map.height,
+    roomState.map.gridSizePx,
+    roomState.map.feetPerSquare,
+    selectedTemplateId,
+  ]);
+
+  // 10c. Sync Transient 3D Combat FX Bursts
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    disposeObject3D(refs.fxGroup);
+    refs.fxGroup.clear();
+
+    const { map } = roomState;
+    const gridPx = Math.max(16, map.gridSizePx);
+
+    for (const fx of activeFx) {
+      const tx = fx.targetX ?? fx.x;
+      const ty = fx.targetY ?? fx.y;
+      const wp = mapToWorld(tx, ty, map.width, map.height, gridPx);
+      const color = new THREE.Color(fx.color || '#f59e0b');
+
+      const grp = new THREE.Group();
+      grp.position.set(wp.x, 0.04, wp.z);
+      grp.userData = {
+        timestamp: fx.timestamp,
+        baseScale: fx.isCrit ? 1.35 : 1,
+      };
+
+      const ringGeo = new THREE.RingGeometry(0.32, 0.5, 28);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      grp.add(new THREE.Mesh(ringGeo, ringMat));
+
+      if (fx.kind === 'spell' || fx.kind === 'heal') {
+        const pillarGeo = new THREE.CylinderGeometry(0.28, 0.36, 1.5, 16, 1, true);
+        pillarGeo.translate(0, 0.75, 0);
+        grp.add(
+          new THREE.Mesh(
+            pillarGeo,
+            new THREE.MeshBasicMaterial({
+              color,
+              transparent: true,
+              opacity: 0.45,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+            })
+          )
+        );
+      }
+
+      refs.fxGroup.add(grp);
+    }
+
+    refs.requestRender(activeFx.length > 0 ? 70 : 8);
+  }, [activeFx, roomState.map.width, roomState.map.height, roomState.map.gridSizePx]);
+
   // 11. Synced Atmosphere, Day/Night Weather & Custom Sky Backdrop
   useEffect(() => {
     const refs = sceneRefs.current;
@@ -2397,12 +2808,13 @@ export default function ArcaneTable3DCanvas({
     refs.weatherKind = preset.weatherKind;
 
     if (preset.weatherKind !== 'none') {
-      const count =
-        preset.weatherKind === 'rain'
-          ? 260
-          : preset.weatherKind === 'stars'
-          ? 240
-          : 180;
+      const count = refs.isSoftwareGl
+        ? 64
+        : preset.weatherKind === 'rain'
+        ? 220
+        : preset.weatherKind === 'stars'
+        ? 180
+        : 140;
       const positions = new Float32Array(count * 3);
       for (let i = 0; i < count; i++) {
         if (preset.weatherKind === 'stars') {
@@ -2447,118 +2859,6 @@ export default function ArcaneTable3DCanvas({
       cancelled = true;
     };
   }, [roomState.map.atmospherePreset, roomState.map.customBackdropUrl]);
-
-  // 12. Miniature 3D Table Dice (Synced with Arcane Dice & Party Rolls)
-  const latestRoll = roomState.recentRolls[0] || null;
-  useEffect(() => {
-    const refs = sceneRefs.current;
-    if (!refs) return;
-
-    if (!latestRoll || Date.now() - latestRoll.timestamp > 12000) {
-      disposeObject3D(refs.miniDiceGroup);
-      refs.miniDiceGroup.clear();
-      refs.miniDiceAnim = null;
-      return;
-    }
-
-    if (refs.miniDiceAnim?.rollId === latestRoll.id) return;
-
-    disposeObject3D(refs.miniDiceGroup);
-    refs.miniDiceGroup.clear();
-
-    const specs = parseTableRollMiniDice(latestRoll);
-    const { map } = roomState;
-    const gridPx = Math.max(16, map.gridSizePx);
-    const halfW = (map.width / gridPx) * 0.42;
-    const halfD = (map.height / gridPx) * 0.42;
-
-    const anchorX = THREE.MathUtils.clamp(refs.controls.target.x, -halfW, halfW);
-    const anchorZ = THREE.MathUtils.clamp(refs.controls.target.z, -halfD, halfD);
-
-    const animItems: NonNullable<typeof refs.miniDiceAnim>['items'] = [];
-    const cols = Math.min(4, Math.max(1, specs.length));
-    const spacing = 0.54;
-
-    specs.forEach((spec, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      const tx = anchorX + (col - (cols - 1) / 2) * spacing;
-      const tz = anchorZ + (row - Math.floor((specs.length - 1) / cols) / 2) * spacing;
-      const ty = 0.2;
-
-      const dieGroup = new THREE.Group();
-      const startPos = new THREE.Vector3(tx + (idx % 2 === 0 ? -0.7 : 0.7), 2.4 + idx * 0.15, tz - 0.8);
-      const targetPos = new THREE.Vector3(tx, ty, tz);
-      dieGroup.position.copy(startPos);
-
-      const baseColor = spec.isCriticalSuccess
-        ? 0x166534
-        : spec.isCriticalFailure
-        ? 0x7f1d1d
-        : 0x1a152a;
-      const edgeColor = spec.isCriticalSuccess
-        ? 0x4ade80
-        : spec.isCriticalFailure
-        ? 0xfb7185
-        : new THREE.Color(latestRoll.senderColor || '#dfc088').getHex();
-
-      const geo = buildMiniDieGeometry(spec.dieType);
-      const mat = new THREE.MeshStandardMaterial({
-        color: baseColor,
-        roughness: 0.28,
-        metalness: 0.72,
-        emissive: spec.isCriticalSuccess ? 0x14532d : spec.isCriticalFailure ? 0x450a0a : 0x0d0a16,
-        emissiveIntensity: 0.45,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = true;
-
-      const wire = new THREE.LineSegments(
-        new THREE.EdgesGeometry(geo),
-        new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: 0.88 })
-      );
-      mesh.add(wire);
-      dieGroup.add(mesh);
-
-      const labelTex = createMiniDieLabelTexture(
-        String(spec.value),
-        latestRoll.senderColor || '#dfc088',
-        spec.isCriticalSuccess,
-        spec.isCriticalFailure
-      );
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: labelTex,
-          transparent: true,
-          depthTest: false,
-        })
-      );
-      sprite.position.set(0, 0.36, 0);
-      sprite.scale.set(0.46, 0.26, 1);
-      sprite.renderOrder = 15;
-      dieGroup.add(sprite);
-
-      refs.miniDiceGroup.add(dieGroup);
-
-      animItems.push({
-        dieGroup,
-        startPos,
-        targetPos,
-        startRot: new THREE.Euler(idx * 1.4, idx * 2.1, idx * 0.9),
-        targetRot: new THREE.Euler(0.2 * idx, 0.5 * idx, 0.1 * idx),
-      });
-    });
-
-    const nowMs = Date.now();
-    refs.miniDiceAnim = {
-      rollId: latestRoll.id,
-      startedAtMs: nowMs,
-      expiresAtMs: latestRoll.timestamp + 11500,
-      items: animItems,
-    };
-
-    refs.requestRender(90);
-  }, [latestRoll?.id, roomState.map.width, roomState.map.height, roomState.map.gridSizePx]);
 
   if (webglUnavailable) {
     return (
