@@ -294,15 +294,15 @@ export default function ArcaneTableCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
   const layersRef = useRef<{
-    map: Konva.Layer;
-    grid: Konva.Layer;
-    props: Konva.Layer;
-    drawings: Konva.Layer;
-    templates: Konva.Layer;
-    walls: Konva.Layer;
-    tokens: Konva.Layer;
-    pins: Konva.Layer;
-    fog: Konva.Layer;
+    map: Konva.Group & { batchDraw: () => void };
+    grid: Konva.Group & { batchDraw: () => void };
+    props: Konva.Group & { batchDraw: () => void };
+    drawings: Konva.Group & { batchDraw: () => void };
+    templates: Konva.Group & { batchDraw: () => void };
+    walls: Konva.Group & { batchDraw: () => void };
+    tokens: Konva.Group & { batchDraw: () => void };
+    pins: Konva.Group & { batchDraw: () => void };
+    fog: Konva.Group & { batchDraw: () => void };
     overlay: Konva.Layer;
   } | null>(null);
 
@@ -623,26 +623,37 @@ export default function ArcaneTableCanvas({
       draggable: false,
     });
 
-    const mapLayer = new Konva.Layer({ listening: false });
-    const gridLayer = new Konva.Layer({ listening: false });
-    const propsLayer = new Konva.Layer();
-    const drawingsLayer = new Konva.Layer({ listening: false });
-    const templatesLayer = new Konva.Layer();
-    const wallsLayer = new Konva.Layer();
-    const tokensLayer = new Konva.Layer();
-    const pinsLayer = new Konva.Layer();
-    const fogLayer = new Konva.Layer({ listening: false });
+    const makeGroupBucket = (
+      parentLayer: Konva.Layer,
+      listening = true
+    ): Konva.Group & { batchDraw: () => void } => {
+      const grp = new Konva.Group({ listening }) as Konva.Group & { batchDraw: () => void };
+      grp.batchDraw = () => {
+        parentLayer.batchDraw();
+      };
+      parentLayer.add(grp);
+      return grp;
+    };
+
+    // Consolidate into 4 real Konva Layers (within Konva's 3-5 layer recommendation)
+    const backdropRoot = new Konva.Layer({ listening: false });
+    const surfaceRoot = new Konva.Layer();
+    const entitiesRoot = new Konva.Layer();
     const overlayLayer = new Konva.Layer({ listening: false });
 
-    stage.add(mapLayer);
-    stage.add(gridLayer);
-    stage.add(propsLayer);
-    stage.add(drawingsLayer);
-    stage.add(templatesLayer);
-    stage.add(wallsLayer);
-    stage.add(tokensLayer);
-    stage.add(pinsLayer);
-    stage.add(fogLayer);
+    const mapLayer = makeGroupBucket(backdropRoot, false);
+    const gridLayer = makeGroupBucket(backdropRoot, false);
+    const propsLayer = makeGroupBucket(surfaceRoot, true);
+    const drawingsLayer = makeGroupBucket(surfaceRoot, false);
+    const templatesLayer = makeGroupBucket(surfaceRoot, true);
+    const wallsLayer = makeGroupBucket(surfaceRoot, true);
+    const tokensLayer = makeGroupBucket(entitiesRoot, true);
+    const pinsLayer = makeGroupBucket(entitiesRoot, true);
+    const fogLayer = makeGroupBucket(overlayLayer, false);
+
+    stage.add(backdropRoot);
+    stage.add(surfaceRoot);
+    stage.add(entitiesRoot);
     stage.add(overlayLayer);
 
     stageRef.current = stage;
@@ -2836,6 +2847,7 @@ export default function ArcaneTableCanvas({
     }
 
     layers.fog.add(fogGroup);
+    layers.fog.moveToBottom();
     layers.fog.batchDraw();
     scheduleBackdropCapture();
   }, [

@@ -289,8 +289,29 @@ app.post("/api/video-download", async (req, res) => {
 
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
+    process.env.DISABLE_HMR = process.env.DISABLE_HMR || "true";
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
+      plugins: [
+        {
+          name: "disable-hmr-client-connect",
+          enforce: "post",
+          transform(code, id) {
+            if (id.includes("vite/dist/client/client.mjs")) {
+              return {
+                code: code.replace(
+                  "let wsTransport = createWebSocketModuleRunnerTransport({",
+                  "let wsTransport = { async connect() {}, async disconnect() {}, async send() {} }; if (false) createWebSocketModuleRunnerTransport({"
+                ),
+                map: null,
+              };
+            }
+          },
+        },
+      ],
       appType: "spa",
     });
     app.use(vite.middlewares);

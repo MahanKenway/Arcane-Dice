@@ -1608,6 +1608,8 @@ export default function App() {
                 soundFx.click(soundEnabled);
                 setIsSettingsOpen(true);
               }}
+              aria-label={L(lang, 'Customize dice & table', 'شخصی‌سازی تاس و صفحه')}
+              title={L(lang, 'Customize', 'شخصی‌سازی')}
               className={cn(
                 'h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-semibold tracking-[0.015em] transition-colors cursor-pointer whitespace-nowrap shrink-0',
                 isSettingsOpen
@@ -1625,6 +1627,8 @@ export default function App() {
                 soundFx.click(soundEnabled);
                 setIsHistoryOpen(true);
               }}
+              aria-label={L(lang, 'Roll history', 'تاریخچه تاس‌ها')}
+              title={L(lang, 'History', 'تاس‌های قبلی')}
               className={cn(
                 'h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-1.5 text-xs font-sans font-semibold tracking-[0.015em] transition-colors cursor-pointer whitespace-nowrap shrink-0',
                 isHistoryOpen

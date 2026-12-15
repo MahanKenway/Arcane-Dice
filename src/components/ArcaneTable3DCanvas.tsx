@@ -576,7 +576,8 @@ export default function ArcaneTable3DCanvas({
     let rafScheduled = false;
     let fencePending = false;
     let disposed = false;
-    const clock = new THREE.Clock();
+    let prevTickMs = performance.now();
+    const mountStartMs = prevTickMs;
 
     let lastReportedZoom = -1;
     let lastZoomEmitMs = 0;
@@ -651,8 +652,9 @@ export default function ArcaneTable3DCanvas({
       if (disposed || !propsRef.current.isActive) return;
 
       const nowMs = performance.now();
-      const delta = Math.min(0.05, clock.getDelta());
-      const elapsed = clock.elapsedTime;
+      const delta = Math.min(0.05, Math.max(0, (nowMs - prevTickMs) / 1000));
+      prevTickMs = nowMs;
+      const elapsed = (nowMs - mountStartMs) / 1000;
       const refs = sceneRefs.current;
       let needsAnotherFrame = renderFramesRemaining > 0;
       let hasInteractiveMotion = renderFramesRemaining > 0 || camAnim.active || Boolean(dragRef.current) || Boolean(measureAnchorRef.current);
